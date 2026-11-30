@@ -25,6 +25,7 @@ import {
 } from '../../engine/gradeMath';
 import { compareLomloeCodes, resolveBookCurriculum } from '../../engine/lomloe';
 import { getCanonicalItemOrder } from '../../engine/tabLayout';
+import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import type {
   ColorMode,
   ColumnEditorMode,
@@ -54,6 +55,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
   presetFolderId = null,
   onOpenRubricBuilder,
 }) => {
+  const device = useDeviceProfile();
   const {
     workspace,
     activeBook,
@@ -602,7 +604,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
             <input
               type="text"
               required
-              autoFocus
+              autoFocus={!device.isTouch}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"

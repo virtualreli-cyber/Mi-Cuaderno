@@ -77,14 +77,20 @@ export const PersonalNotePopover: React.FC<PersonalNotePopoverProps> = ({
       setDraft(editor.target.initialNotes ?? editor.target.student.notes ?? '');
       setTags(editor.target.student.tags ?? []);
     }
-    requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (ta) {
-        ta.focus();
-        const len = ta.value.length;
-        ta.setSelectionRange(len, len);
-      }
-    });
+    const isTouch =
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(pointer: coarse)').matches ||
+        window.matchMedia('(hover: none)').matches);
+    if (!isTouch) {
+      requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.focus({ preventScroll: true });
+          const len = ta.value.length;
+          ta.setSelectionRange(len, len);
+        }
+      });
+    }
   }, [editor]);
 
   const commitNoteText = (textToSave: string) => {

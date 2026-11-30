@@ -313,6 +313,42 @@ export const Modal: React.FC<ModalProps> = ({
     };
   }, [open, isNested, dockId, claimActiveModal, releaseActiveModal]);
 
+  const closeCleanly = useCallback(() => {
+    if (device.isTouch && typeof document !== 'undefined') {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable)
+      ) {
+        active.blur();
+      }
+    }
+    onCloseRef.current();
+  }, [device.isTouch]);
+
+  // Blur any focused form control inside a touch modal before React unmounts it on close,
+  // preventing iPadOS WebKit from leaving the virtual keyboard viewport / hit-test layer desynced.
+  useLayoutEffect(() => {
+    if (!open || !useTouchDivDialog) return;
+    return () => {
+      if (typeof document === 'undefined') return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable) &&
+        active.closest(`[data-modal-id="${dockId}"]`)
+      ) {
+        active.blur();
+      }
+    };
+  }, [open, useTouchDivDialog, dockId]);
+
   // Reset only transient menu & floating rect on close (keep persisted dock mode & width!)
   useEffect(() => {
     if (!open) {
@@ -631,6 +667,17 @@ export const Modal: React.FC<ModalProps> = ({
     Math.min(Math.round(device.viewportHeight * 0.9), device.visualViewportHeight - 16)
   );
   const maxVisibleFloatingW = Math.max(280, device.viewportWidth - 16);
+  const touchMaxH = useTouchPortalOverlay
+    ? device.isKeyboardOpen
+      ? Math.max(220, Math.floor(device.visualViewportHeight - (isMobileSheet ? 8 : 16)))
+      : Math.max(
+          280,
+          Math.floor(
+            (device.visualViewportHeight || device.viewportHeight) *
+              (isMobileSheet ? 0.92 : isTabletPortraitSheet ? 0.88 : 0.9)
+          )
+        )
+    : null;
 
   const dialogStyle: React.CSSProperties = dockedRight
     ? {
@@ -640,9 +687,9 @@ export const Modal: React.FC<ModalProps> = ({
         bottom: 0,
         left: 'auto',
         width: Math.min(dockWidth, maxVisibleFloatingW),
-        height: `calc(100dvh - ${TOPBAR_HEIGHT}px)`,
-        maxWidth: '100dvw',
-        maxHeight: `calc(100dvh - ${TOPBAR_HEIGHT}px)`,
+        height: `calc(100% - ${TOPBAR_HEIGHT}px)`,
+        maxWidth: '100%',
+        maxHeight: `calc(100% - ${TOPBAR_HEIGHT}px)`,
         margin: 0,
         zIndex: 45,
       }
@@ -650,15 +697,15 @@ export const Modal: React.FC<ModalProps> = ({
       ? isMobileSheet
         ? {
             position: 'relative',
-            width: '100dvw',
-            maxWidth: '100dvw',
-            maxHeight: '92dvh',
+            width: '100%',
+            maxWidth: '100%',
+            maxHeight: `${touchMaxH}px`,
             margin: 0,
           }
         : {
             position: 'relative',
             maxWidth: `${maxVisibleFloatingW}px`,
-            maxHeight: isTabletPortraitSheet ? '88dvh' : '90dvh',
+            maxHeight: `${touchMaxH}px`,
             margin: 0,
           }
       : isMobileSheet
@@ -773,19 +820,20 @@ export const Modal: React.FC<ModalProps> = ({
       )}
 
       <div
-        style={
-          isMobileSheet || dockedRight
-            ? { paddingBottom: 'var(--safe-bottom)' }
-            : undefined
-        }
+        style={{
+          ...(isMobileSheet || dockedRight ? { paddingBottom: 'var(--safe-bottom)' } : {}),
+          ...(touchMaxH ? { maxHeight: `${touchMaxH}px` } : {}),
+        }}
         className={`flex flex-col ${
           dockedRight || floatingRect
             ? 'h-full min-h-0'
-            : isMobileSheet
-              ? 'max-h-[92dvh] min-h-0'
-              : isTabletPortraitSheet
-                ? 'max-h-[86dvh] min-h-0'
-                : 'max-h-[90dvh] min-h-0'
+            : useTouchPortalOverlay
+              ? 'min-h-0'
+              : isMobileSheet
+                ? 'max-h-[92dvh] min-h-0'
+                : isTabletPortraitSheet
+                  ? 'max-h-[86dvh] min-h-0'
+                  : 'max-h-[90dvh] min-h-0'
         } ${dockedRight ? 'rounded-none' : isMobileSheet ? 'rounded-t-2xl' : 'rounded-2xl'} overflow-hidden bg-white`}
       >
         <header
@@ -938,7 +986,7 @@ export const Modal: React.FC<ModalProps> = ({
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={closeCleanly}
               aria-label="Cerrar diálogo"
               className={`${
                 device.isTouch ? 'w-10 h-10 flex items-center justify-center' : 'p-1.5'
@@ -993,16 +1041,19 @@ export const Modal: React.FC<ModalProps> = ({
           onPointerUp={(e) => {
             if (closedBy !== 'any') return;
             if (pressedOutsideRef.current && e.target === e.currentTarget) {
-              onCloseRef.current();
+              closeCleanly();
             }
             pressedOutsideRef.current = false;
           }}
           style={{
             position: 'fixed',
-            inset: 0,
+            top: 0,
+            left: 0,
+            right: 0,
+            height: device.isKeyboardOpen ? `${device.visualViewportHeight}px` : '100%',
             zIndex: isNested ? 80 : 70,
           }}
-          className={`bg-slate-900/40 backdrop-blur-[2px] flex overflow-y-auto overscroll-contain ${
+          className={`bg-slate-900/40 backdrop-blur-[2px] flex overflow-hidden overscroll-contain ${
             isMobileSheet
               ? 'items-end justify-center p-0'
               : 'items-center justify-center p-2 sm:p-4'

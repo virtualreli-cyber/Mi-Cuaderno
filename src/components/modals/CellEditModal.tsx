@@ -62,7 +62,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
 
   const focusDesktopInput = () => {
     if (!device.isTouch || showTouchKeyboard) {
-      inputRef.current?.focus();
+      inputRef.current?.focus({ preventScroll: true });
     }
   };
 
@@ -403,7 +403,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
                   const next = !showTouchKeyboard;
                   setShowTouchKeyboard(next);
                   if (next) {
-                    window.setTimeout(() => inputRef.current?.focus(), 20);
+                    window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 20);
                   } else {
                     inputRef.current?.blur();
                   }

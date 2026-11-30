@@ -6,6 +6,7 @@ import {
   buildRestoreOriginalGradeTargets,
   type CommentAppendSeparator,
 } from '../../engine/gradeMath';
+import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { cellKey, type ClassBook, type ColumnEntity } from '../../types/gradebook';
 import { Modal } from '../common/Modal';
 
@@ -53,6 +54,7 @@ export const BatchAdjustGradeModal: React.FC<BatchAdjustGradeModalProps> = ({
   onApply,
   onRestoreOriginal,
 }) => {
+  const device = useDeviceProfile();
   const [deltaDraft, setDeltaDraft] = useState<string>('-1');
   const [comment, setComment] = useState('');
   const [separator, setSeparator] = useState<CommentAppendSeparator>('NEWLINE');
@@ -149,7 +151,7 @@ export const BatchAdjustGradeModal: React.FC<BatchAdjustGradeModalProps> = ({
     e.preventDefault();
     if (!hasComment) {
       setCommentError(true);
-      commentRef.current?.focus();
+      commentRef.current?.focus({ preventScroll: true });
       return;
     }
     if (!canSubmit) return;
@@ -194,7 +196,7 @@ export const BatchAdjustGradeModal: React.FC<BatchAdjustGradeModalProps> = ({
                 id="batch-adjust-delta"
                 type="text"
                 inputMode="decimal"
-                autoFocus
+                autoFocus={!device.isTouch}
                 value={deltaDraft}
                 onFocus={(e) => {
                   deltaSelectOnMouseUpRef.current = true;

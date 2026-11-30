@@ -9,9 +9,21 @@
 }
 
 html,
-body,
-#root {
+body {
+  width: 100%;
   height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+#root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
   overscroll-behavior: none;
 }
 
@@ -188,6 +200,17 @@ dialog::backdrop {
 
 /* Touch-only ergonomic upgrades (strictly gated on pointer: coarse / hover: none — desktop untouched!) */
 @media (pointer: coarse), (hover: none) {
+  /* Lock root document to the viewport on iPadOS/iOS so virtual keyboard & edge swipes
+     cannot scroll the page canvas behind the app shell and desync WebKit hit-testing */
+  html,
+  body {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
   button,
   a,
   [role="button"] {
@@ -216,6 +239,13 @@ dialog::backdrop {
     -webkit-user-select: text !important;
     user-select: text !important;
     -webkit-touch-callout: default !important;
+  }
+
+  /* Prevent iPadOS / iOS WebKit automatic viewport zoom/pan on <16px text inputs */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]):not(.text-lg):not(.text-xl):not(.text-2xl):not(.text-3xl),
+  textarea:not(.text-lg):not(.text-xl):not(.text-2xl):not(.text-3xl),
+  select:not(.text-lg):not(.text-xl):not(.text-2xl):not(.text-3xl) {
+    font-size: 16px;
   }
 
   .touch-zoom-pill {

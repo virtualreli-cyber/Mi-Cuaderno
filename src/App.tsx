@@ -10,6 +10,7 @@ import { Sidebar } from './components/layout/Sidebar';
 import { TabStrip } from './components/layout/TabStrip';
 import { TopBar } from './components/layout/TopBar';
 import { useDeviceProfile } from './hooks/useDeviceProfile';
+import { useIOSViewportStabilizer } from './hooks/useIOSViewportStabilizer';
 import { LomloeModal } from './components/lomloe/LomloeModal';
 import { AuthModal, ViewSettingsModal } from './components/modals/AuthAndViewModals';
 import { BackupModal } from './components/modals/BackupModal';
@@ -37,6 +38,7 @@ import type {
 
 const CuadernoShell: React.FC = () => {
   usePreventGlobalBrowserZoom();
+  useIOSViewportStabilizer();
   const device = useDeviceProfile();
   const { activeBook, activeTab } = useGradebook();
   const dockedWidth = useModalDockWidth();
@@ -132,7 +134,7 @@ const CuadernoShell: React.FC = () => {
       <div
         inert={hasBlockingTouchModal || undefined}
         aria-hidden={hasBlockingTouchModal || undefined}
-        className="h-dvh w-dvw overflow-hidden flex flex-col bg-slate-50 text-slate-900"
+        className="h-full w-full overflow-hidden flex flex-col bg-slate-50 text-slate-900"
       >
         <TopBar
         searchQuery={searchQuery}

@@ -92,15 +92,28 @@ export function useDeviceProfile(): DeviceProfile {
     const mqCoarse = window.matchMedia('(pointer: coarse)');
     const mqHover = window.matchMedia('(hover: none)');
 
+    let orientationTimer: number | null = null;
+    const onOrientationOrShow = () => {
+      update();
+      if (orientationTimer !== null) window.clearTimeout(orientationTimer);
+      orientationTimer = window.setTimeout(() => {
+        orientationTimer = null;
+        update();
+      }, 220);
+    };
+
     window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', update);
+    window.addEventListener('orientationchange', onOrientationOrShow);
+    window.addEventListener('pageshow', onOrientationOrShow);
     window.visualViewport?.addEventListener('resize', update);
     mqCoarse.addEventListener?.('change', update);
     mqHover.addEventListener?.('change', update);
 
     return () => {
+      if (orientationTimer !== null) window.clearTimeout(orientationTimer);
       window.removeEventListener('resize', update);
-      window.removeEventListener('orientationchange', update);
+      window.removeEventListener('orientationchange', onOrientationOrShow);
+      window.removeEventListener('pageshow', onOrientationOrShow);
       window.visualViewport?.removeEventListener('resize', update);
       mqCoarse.removeEventListener?.('change', update);
       mqHover.removeEventListener?.('change', update);

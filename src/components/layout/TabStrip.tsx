@@ -156,7 +156,7 @@ export const TabStrip: React.FC<TabStripProps> = ({ onEditTab, onOpenTemplateCop
         <form onSubmit={handleCreate} className="flex items-center gap-1 mb-1">
           <input
             type="text"
-            autoFocus
+            autoFocus={!device.isTouch}
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
             placeholder="Nombre pestaña..."

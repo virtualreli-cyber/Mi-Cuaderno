@@ -604,7 +604,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         // Returned to the same committed zoom: smoothly release any residual scale
         if (tableEl) {
           const startScale = fromVisualZoom / fromLayoutZoom;
-          tableEl.style.scale = '1';
+          tableEl.style.scale = '';
           const prefersReduced =
             typeof window !== 'undefined' &&
             window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -621,12 +621,14 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             const cleanup = () => {
               if (activeZoomAnimRef.current !== anim) return;
               activeZoomAnimRef.current = null;
+              tableEl.style.scale = '';
               tableEl.style.willChange = '';
               tableEl.style.transformOrigin = '';
             };
             anim.onfinish = cleanup;
             anim.oncancel = cleanup;
           } else {
+            tableEl.style.scale = '';
             tableEl.style.willChange = '';
             tableEl.style.transformOrigin = '';
           }
@@ -678,7 +680,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       pinchCommitMetaRef.current = null;
       pendingZoomTransitionRef.current = null;
       const ratio = gridZoom / pinchMeta.fromLayoutZoom;
-      tableEl.style.scale = '1';
+      tableEl.style.scale = '';
       tableEl.style.willChange = '';
       tableEl.style.transformOrigin = '';
       if (wrapper) {
@@ -703,7 +705,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       wrapper.scrollTop = Math.round(baseST * ratio);
     }
 
-    tableEl.style.scale = '1';
+    tableEl.style.scale = '';
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -715,6 +717,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       Math.abs(startScale - 1) <= 0.002 ||
       typeof tableEl.animate !== 'function'
     ) {
+      tableEl.style.scale = '';
       tableEl.style.willChange = '';
       tableEl.style.transformOrigin = '';
       return;
@@ -737,6 +740,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     const cleanup = () => {
       if (activeZoomAnimRef.current !== anim) return;
       activeZoomAnimRef.current = null;
+      tableEl.style.scale = '';
       tableEl.style.willChange = '';
       tableEl.style.transformOrigin = '';
     };
@@ -1820,6 +1824,18 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   }, []);
 
   useEffect(() => {
+    const scrollWrapperToRow = (targetEl: Element | null) => {
+      const wrapper = wrapperRef.current;
+      if (!wrapper || !targetEl) return;
+      const wRect = wrapper.getBoundingClientRect();
+      const tRect = targetEl.getBoundingClientRect();
+      const nextTop = Math.max(
+        0,
+        wrapper.scrollTop + (tRect.top - wRect.top) - (wRect.height - tRect.height) / 2
+      );
+      wrapper.scrollTo({ top: nextTop, behavior: 'smooth' });
+    };
+
     const onHighlightStudent = (e: Event) => {
       const studentId = (e as CustomEvent<{ studentId?: string }>).detail?.studentId;
       if (!studentId) return;
@@ -1828,7 +1844,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         const rowEl = wrapperRef.current?.querySelector(
           `[data-student-row="${CSS.escape(studentId)}"]`
         );
-        rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        scrollWrapperToRow(rowEl ?? null);
       });
     };
 
@@ -1846,7 +1862,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           const grpEl = wrapperRef.current?.querySelector(
             `[data-group-header="${CSS.escape(groupName)}"]`
           );
-          grpEl?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          scrollWrapperToRow(grpEl ?? null);
         });
       });
     };
@@ -4734,7 +4750,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       >
                         <input
                           type="text"
-                          autoFocus
+                          autoFocus={!device.isTouch}
                           value={newFolderTitle}
                           onChange={(e) => setNewFolderTitle(e.target.value)}
                           placeholder="Nombre carpeta..."
@@ -5398,7 +5414,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                               onTouchEnd={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                e.currentTarget.focus();
+                                e.currentTarget.focus({ preventScroll: true });
                               }}
                               onDoubleClick={(e) => e.stopPropagation()}
                               onFocus={(e) => {
@@ -7940,7 +7956,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             style={{
               top: groupColAction.top,
               left: groupColAction.left,
-              maxHeight: `calc(100dvh - ${groupColAction.top + 12}px)`,
+              maxHeight: `${Math.max(180, (device.visualViewportHeight || device.viewportHeight) - groupColAction.top - 12)}px`,
             }}
             role="dialog"
             aria-label={`Acciones del grupo ${groupColAction.bucketName} en ${title}`}
@@ -8092,7 +8108,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
-                    autoFocus={colEntity.type !== 'RUBRIC'}
+                    autoFocus={!device.isTouch && colEntity.type !== 'RUBRIC'}
                     value={groupColGradeDraft}
                     onFocus={(e) => {
                       e.currentTarget.select();
@@ -8235,7 +8251,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           style={{
             top: criterionPicker.top,
             left: criterionPicker.left,
-            maxHeight: `calc(100dvh - ${criterionPicker.top + 12}px)`,
+            maxHeight: `${Math.max(180, (device.visualViewportHeight || device.viewportHeight) - criterionPicker.top - 12)}px`,
           }}
           role="dialog"
           aria-label={`Valorar criterio ${criterionPicker.criterion.title}`}

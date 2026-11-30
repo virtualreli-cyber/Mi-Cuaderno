@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getRubricLevelPastelColor } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
+import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { getEducamosSnappedGrade, isCellOutdatedForEducamos } from '../../engine/educamos';
 import {
   applyCounterDelta,
@@ -128,6 +129,7 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
   initialStudentId,
   groupBatch = null,
 }) => {
+  const device = useDeviceProfile();
   const {
     workspace,
     activeBook,
@@ -592,7 +594,7 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
                 id="rubric-manual-grade-input"
                 type="text"
                 inputMode="decimal"
-                autoFocus
+                autoFocus={!device.isTouch}
                 value={manualDraft}
                 onFocus={(e) => {
                   manualSelectOnMouseUpRef.current = true;
