@@ -7,7 +7,7 @@ import {
   type StudentEntity,
 } from '../types/gradebook';
 
-export type EducamosColumnState = 'PENDING' | 'SYNCED' | 'OUTDATED';
+export type EducamosColumnState = 'PENDING' | 'SYNCED' | 'OUTDATED' | 'EXCLUDED';
 
 export interface EducamosDirtyStudent {
   student: StudentEntity;
@@ -47,6 +47,7 @@ export function isCellOutdatedForEducamos(
   studentId: string,
   cell: CellEntity | undefined
 ): boolean {
+  if (col.excludeFromEducamos) return false;
   if (col.educamos?.status !== 'DONE') return false;
   const snapped = getEducamosSnappedGrade(col, studentId);
   const current = normalizeEducamosGrade(cell?.grade ?? null, col.decimals);
@@ -58,6 +59,9 @@ export function getColumnEducamosSummary(
   students: StudentEntity[],
   cells: Record<string, CellEntity>
 ): EducamosColumnSummary {
+  if (col.excludeFromEducamos) {
+    return { state: 'EXCLUDED', dirtyStudents: [], dirtyCount: 0 };
+  }
   if (col.educamos?.status !== 'DONE') {
     return { state: 'PENDING', dirtyStudents: [], dirtyCount: 0 };
   }

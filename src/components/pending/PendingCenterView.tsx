@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  Ban,
   Building2,
   Calculator,
   CalendarClock,
@@ -165,6 +166,7 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
   // Per-card expanded state for large missing-student lists
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [showMutedPanel, setShowMutedPanel] = useState(false);
+  const [showMutedEducamosPanel, setShowMutedEducamosPanel] = useState(false);
   const [showCompletedTasks, setShowCompletedTasks] = useState(false);
 
   // Inline quick grade inputs keyed by `${bookId}::${columnId}::${studentId}`
@@ -634,6 +636,18 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => {
+              updateColumn(item.column.id, { excludeFromEducamos: true }, item.bookId);
+              showToast(`«${item.column.title}» marcada como «No Educamos»`);
+            }}
+            title="Excluir esta columna de Educamos (no contará ni aparecerá en pendientes de Educamos)"
+            className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-colors"
+          >
+            <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>No Educamos</span>
+          </button>
+          <button
+            type="button"
             onClick={() =>
               handleJumpToGrid({
                 bookId: item.bookId,
@@ -749,6 +763,18 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
         >
           <Check className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Marcar pasada</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            updateColumn(item.column.id, { excludeFromEducamos: true }, item.bookId);
+            showToast(`«${item.column.title}» marcada como «No Educamos»`);
+          }}
+          title="Excluir esta columna de Educamos (no contará ni aparecerá en pendientes de Educamos)"
+          className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-colors"
+        >
+          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>No Educamos</span>
         </button>
         <button
           type="button"
@@ -2329,52 +2355,114 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             </div>
           )}
 
-          {/* Discreet footer for manually muted missing-grade columns (if any) */}
-          {snapshot.mutedColumns.length > 0 && (
-            <div className="pt-4 border-t border-slate-200/80">
-              <button
-                type="button"
-                onClick={() => setShowMutedPanel((v) => !v)}
-                className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5"
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>
-                  {snapshot.mutedColumns.length}{' '}
-                  {snapshot.mutedColumns.length === 1
-                    ? 'columna omitida de «Por evaluar»'
-                    : 'columnas omitidas de «Por evaluar»'}
-                </span>
-                {showMutedPanel ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-              </button>
+          {/* Discreet footers for excluded Educamos columns & muted missing-grade columns */}
+          {(snapshot.mutedEducamosColumns.length > 0 || snapshot.mutedColumns.length > 0) && (
+            <div className="pt-4 border-t border-slate-200/80 space-y-3">
+              {snapshot.mutedEducamosColumns.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMutedEducamosPanel((v) => !v)}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>
+                      {snapshot.mutedEducamosColumns.length}{' '}
+                      {snapshot.mutedEducamosColumns.length === 1
+                        ? 'columna marcada como «No Educamos»'
+                        : 'columnas marcadas como «No Educamos»'}
+                    </span>
+                    {showMutedEducamosPanel ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
 
-              {showMutedPanel && (
-                <div className="mt-2 space-y-1.5">
-                  {snapshot.mutedColumns.map((m) => (
-                    <div
-                      key={`muted::${m.bookId}::${m.column.id}`}
-                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-bold text-slate-700">{m.bookName}</span>
-                        <span className="text-slate-400">·</span>
-                        <span className="text-slate-600 truncate">{m.column.title}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          updateColumn(m.column.id, { ignorePendingMissing: false }, m.bookId);
-                          showToast(`«${m.column.title}» restaurada en «Por evaluar»`);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold shrink-0"
-                      >
-                        Restaurar
-                      </button>
+                  {showMutedEducamosPanel && (
+                    <div className="mt-2 space-y-1.5">
+                      {snapshot.mutedEducamosColumns.map((m) => (
+                        <div
+                          key={`muted-ed::${m.bookId}::${m.column.id}`}
+                          className="px-3 py-2 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="font-bold text-slate-700">{m.bookName}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-500">{m.tabTitle}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-700 font-medium truncate">
+                              {m.column.title}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateColumn(
+                                m.column.id,
+                                { excludeFromEducamos: undefined },
+                                m.bookId
+                              );
+                              showToast(`«${m.column.title}» reactivada para Educamos`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 font-semibold shrink-0"
+                          >
+                            Activar Educamos
+                          </button>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
+                </div>
+              )}
+
+              {snapshot.mutedColumns.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMutedPanel((v) => !v)}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>
+                      {snapshot.mutedColumns.length}{' '}
+                      {snapshot.mutedColumns.length === 1
+                        ? 'columna omitida de «Por evaluar»'
+                        : 'columnas omitidas de «Por evaluar»'}
+                    </span>
+                    {showMutedPanel ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {showMutedPanel && (
+                    <div className="mt-2 space-y-1.5">
+                      {snapshot.mutedColumns.map((m) => (
+                        <div
+                          key={`muted::${m.bookId}::${m.column.id}`}
+                          className="px-3 py-2 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-bold text-slate-700">{m.bookName}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600 truncate">{m.column.title}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateColumn(m.column.id, { ignorePendingMissing: false }, m.bookId);
+                              showToast(`«${m.column.title}» restaurada en «Por evaluar»`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold shrink-0"
+                          >
+                            Restaurar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

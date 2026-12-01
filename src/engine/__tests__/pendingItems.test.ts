@@ -213,4 +213,30 @@ describe('pendingItems engine', () => {
     const withLocked = collectPendingItems(ws, { includeLockedTabs: true });
     expect(withLocked.educamosPending).toHaveLength(1);
   });
+
+  it('excludes columns marked as excludeFromEducamos from Educamos pending/outdated and lists them in mutedEducamosColumns for 1-click restore', () => {
+    const ws = makeMinimalWorkspace();
+    const book = ws.classes[0];
+    const tab = book.tabs[0];
+    const col = tab.columns.find((c) => c.type === 'NUMERIC')!;
+    for (const st of book.students) {
+      book.cells[cellKey(st.id, col.id)] = { grade: 8, comment: '' };
+    }
+
+    const before = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(before.educamosPending.map((x) => x.column.id)).toContain(col.id);
+    expect(before.mutedEducamosColumns).toHaveLength(0);
+
+    col.excludeFromEducamos = true;
+    const afterExclude = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(afterExclude.educamosPending).toHaveLength(0);
+    expect(afterExclude.educamosOutdated).toHaveLength(0);
+    expect(afterExclude.mutedEducamosColumns.map((x) => x.column.id)).toEqual([col.id]);
+    expect(afterExclude.counts.immediateTotal).toBe(0);
+
+    col.excludeFromEducamos = undefined;
+    const afterRestore = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(afterRestore.educamosPending.map((x) => x.column.id)).toEqual([col.id]);
+    expect(afterRestore.mutedEducamosColumns).toHaveLength(0);
+  });
 });

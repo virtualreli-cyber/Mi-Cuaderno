@@ -289,6 +289,7 @@ function hydrateBook(
                   typeof c.educamos.updatedAt === 'string' ? c.educamos.updatedAt : undefined,
               }
             : undefined,
+        excludeFromEducamos: c.excludeFromEducamos ? true : undefined,
         ignorePendingMissing: c.ignorePendingMissing ? true : undefined,
         averageConfig:
           c.type === 'AVERAGE'

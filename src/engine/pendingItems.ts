@@ -127,6 +127,10 @@ export interface PendingMutedColumn extends PendingColumnContext {
   kind: 'MUTED_MISSING';
 }
 
+export interface PendingMutedEducamosColumn extends PendingColumnContext {
+  kind: 'MUTED_EDUCAMOS';
+}
+
 export interface PendingSnapshot {
   educamosOutdated: PendingEducamosOutdatedColumn[];
   educamosPending: PendingEducamosUnsyncedColumn[];
@@ -136,6 +140,7 @@ export interface PendingSnapshot {
   overdueEmpty: PendingOverdueEmptyColumn[];
   missingLomloe: PendingMissingLomloeColumn[];
   mutedColumns: PendingMutedColumn[];
+  mutedEducamosColumns: PendingMutedEducamosColumn[];
   activeManualTasks: PendingTaskItem[];
   completedManualTasks: PendingTaskItem[];
   counts: {
@@ -182,6 +187,7 @@ export function isCounterColumn(col: ColumnEntity): boolean {
  * - Purely negative/non-positive penalty scales (`maxValue <= 0`) are internal trackers.
  */
 export function isAutoEducamosCandidate(col: ColumnEntity): boolean {
+  if (col.excludeFromEducamos) return false;
   if (col.type === 'AVERAGE') return false;
   if (isCounterColumn(col)) return false;
   if (col.maxValue <= 0) return false;
@@ -287,6 +293,7 @@ export function collectPendingItems(
   const overdueEmpty: PendingOverdueEmptyColumn[] = [];
   const missingLomloe: PendingMissingLomloeColumn[] = [];
   const mutedColumns: PendingMutedColumn[] = [];
+  const mutedEducamosColumns: PendingMutedEducamosColumn[] = [];
 
   const immediateCountByBookId: Record<string, number> = {};
   const incBook = (bookId: string, delta = 1) => {
@@ -431,7 +438,9 @@ export function collectPendingItems(
 
         // 1. Educamos tracking
         const educamosSummary = getColumnEducamosSummary(col, book.students, book.cells);
-        if (educamosSummary.state === 'OUTDATED') {
+        if (educamosSummary.state === 'EXCLUDED') {
+          mutedEducamosColumns.push({ ...baseCtx, kind: 'MUTED_EDUCAMOS' });
+        } else if (educamosSummary.state === 'OUTDATED') {
           const sortedDirty = [...educamosSummary.dirtyStudents].sort(
             (a, b) =>
               a.student.lastName.localeCompare(b.student.lastName, 'es') ||
@@ -613,6 +622,7 @@ export function collectPendingItems(
     overdueEmpty,
     missingLomloe,
     mutedColumns,
+    mutedEducamosColumns,
     activeManualTasks,
     completedManualTasks,
     counts: {

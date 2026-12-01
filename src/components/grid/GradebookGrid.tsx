@@ -3508,75 +3508,128 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           }}
           className="px-1 py-1 relative overflow-hidden"
         >
-          {/* Discreet 1-click Educamos status & update button */}
-          <button
-            type="button"
-            data-educamos-col-btn={col.id}
-            aria-expanded={isEducamosMenuOpen}
-            onMouseDown={(e) => e.stopPropagation()}
-            onPointerDown={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (educamosSummary.state === 'PENDING') {
-                setColumnEducamosStatus(col.id, 'DONE');
-                setEducamosMenu(null);
-                showCopyToast('Columna marcada como subida a Educamos');
-                return;
-              }
-              if (educamosSummary.state === 'SYNCED') {
-                setColumnEducamosStatus(col.id, 'PENDING');
-                setEducamosMenu(null);
-                showCopyToast('Columna desmarcada de Educamos');
-                return;
-              }
-              const r = e.currentTarget.getBoundingClientRect();
-              setEducamosMenu((prev) =>
-                prev?.colId === col.id
-                  ? null
-                  : {
-                      colId: col.id,
-                      rect: {
-                        top: r.top,
-                        bottom: r.bottom,
-                        left: r.left,
-                        right: r.right,
-                      },
+          {/* Discreet 1-click Educamos status & No-Educamos toggle cluster */}
+          <div className="absolute top-1 left-1 z-20 flex items-center gap-0.5">
+            {educamosSummary.state === 'EXCLUDED' ? (
+              <button
+                type="button"
+                data-educamos-exclude-btn={col.id}
+                aria-pressed={true}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateColumn(col.id, { excludeFromEducamos: undefined });
+                  setEducamosMenu(null);
+                  showCopyToast('Columna reactivada para Educamos');
+                }}
+                title="No Educamos: esta columna no cuenta para Educamos · 1 clic para volver a activarla"
+                aria-label={`No Educamos en ${col.title} (pulsar para volver a incluir en Educamos)`}
+                className="h-5 px-1.5 rounded-md border border-slate-300/90 bg-slate-200/90 hover:bg-emerald-600 hover:border-emerald-700 hover:text-white text-slate-500 flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all opacity-90 hover:opacity-100"
+              >
+                <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                <span className="line-through">E</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  data-educamos-col-btn={col.id}
+                  aria-expanded={isEducamosMenuOpen}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (educamosSummary.state === 'PENDING') {
+                      setColumnEducamosStatus(col.id, 'DONE');
+                      setEducamosMenu(null);
+                      showCopyToast('Columna marcada como subida a Educamos');
+                      return;
                     }
-              );
-            }}
-            title={
-              educamosSummary.state === 'SYNCED'
-                ? 'Educamos: columna subida y al día · 1 clic para desmarcar'
-                : educamosSummary.state === 'OUTDATED'
-                  ? `Educamos: ${educamosSummary.dirtyCount} celda(s) modificada(s) · Pulsa para actualizar toda la columna o celdas sueltas`
-                  : 'Educamos: pendiente · 1 clic para marcar como subida'
-            }
-            aria-label={
-              educamosSummary.state === 'SYNCED'
-                ? `Educamos: ${col.title} subida (pulsar para desmarcar)`
-                : educamosSummary.state === 'OUTDATED'
-                  ? `Educamos: ${col.title} con ${educamosSummary.dirtyCount} cambios pendientes`
-                  : `Educamos: marcar ${col.title} como subida`
-            }
-            className={`absolute top-1 left-1 z-20 h-5 px-1.5 rounded-md border flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all ${
-              educamosSummary.state === 'SYNCED'
-                ? 'bg-emerald-600 border-emerald-700/30 text-white opacity-100 hover:bg-emerald-700'
-                : educamosSummary.state === 'OUTDATED'
-                  ? 'bg-orange-500 border-orange-600/40 text-white ring-2 ring-orange-200 opacity-100 hover:bg-orange-600'
-                  : `bg-white/90 border-slate-300/80 text-slate-600 hover:bg-slate-800 hover:text-white ${
-                      isColSelected || isEducamosMenuOpen || device.isTouch
-                        ? 'opacity-95'
-                        : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
-                    }`
-            }`}
-          >
-            <span>E</span>
-            {educamosSummary.state === 'SYNCED' && <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />}
-            {educamosSummary.state === 'OUTDATED' && (
-              <span className="tabular-nums">·{educamosSummary.dirtyCount}</span>
+                    if (educamosSummary.state === 'SYNCED') {
+                      setColumnEducamosStatus(col.id, 'PENDING');
+                      setEducamosMenu(null);
+                      showCopyToast('Columna desmarcada de Educamos');
+                      return;
+                    }
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setEducamosMenu((prev) =>
+                      prev?.colId === col.id
+                        ? null
+                        : {
+                            colId: col.id,
+                            rect: {
+                              top: r.top,
+                              bottom: r.bottom,
+                              left: r.left,
+                              right: r.right,
+                            },
+                          }
+                    );
+                  }}
+                  title={
+                    educamosSummary.state === 'SYNCED'
+                      ? 'Educamos: columna subida y al día · 1 clic para desmarcar'
+                      : educamosSummary.state === 'OUTDATED'
+                        ? `Educamos: ${educamosSummary.dirtyCount} celda(s) modificada(s) · Pulsa para actualizar toda la columna o celdas sueltas`
+                        : 'Educamos: pendiente · 1 clic para marcar como subida'
+                  }
+                  aria-label={
+                    educamosSummary.state === 'SYNCED'
+                      ? `Educamos: ${col.title} subida (pulsar para desmarcar)`
+                      : educamosSummary.state === 'OUTDATED'
+                        ? `Educamos: ${col.title} con ${educamosSummary.dirtyCount} cambios pendientes`
+                        : `Educamos: marcar ${col.title} como subida`
+                  }
+                  className={`h-5 px-1.5 rounded-md border flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all ${
+                    educamosSummary.state === 'SYNCED'
+                      ? 'bg-emerald-600 border-emerald-700/30 text-white opacity-100 hover:bg-emerald-700'
+                      : educamosSummary.state === 'OUTDATED'
+                        ? 'bg-orange-500 border-orange-600/40 text-white ring-2 ring-orange-200 opacity-100 hover:bg-orange-600'
+                        : `bg-white/90 border-slate-300/80 text-slate-600 hover:bg-slate-800 hover:text-white ${
+                            isColSelected || isEducamosMenuOpen || device.isTouch
+                              ? 'opacity-95'
+                              : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
+                          }`
+                  }`}
+                >
+                  <span>E</span>
+                  {educamosSummary.state === 'SYNCED' && (
+                    <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                  )}
+                  {educamosSummary.state === 'OUTDATED' && (
+                    <span className="tabular-nums">·{educamosSummary.dirtyCount}</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-educamos-exclude-btn={col.id}
+                  aria-pressed={false}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateColumn(col.id, { excludeFromEducamos: true });
+                    setEducamosMenu(null);
+                    showCopyToast('Columna marcada como «No Educamos»');
+                  }}
+                  title="No Educamos: excluir esta columna de Educamos (1 clic)"
+                  aria-label={`Marcar ${col.title} como No Educamos`}
+                  className={`h-5 w-5 rounded-md border border-slate-300/80 bg-white/90 hover:bg-slate-700 hover:border-slate-700 hover:text-white text-slate-400 flex items-center justify-center shadow-2xs transition-opacity ${
+                    isColSelected || isEducamosMenuOpen || device.isTouch
+                      ? 'opacity-85'
+                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  }`}
+                >
+                  <Ban className="w-2.5 h-2.5" aria-hidden="true" />
+                </button>
+              </>
             )}
-          </button>
+          </div>
 
           {/* Discreet 1-click Copy Column button (ALWAYS alphabetical by Apellidos!) */}
           <button
@@ -10572,6 +10625,19 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   </button>
                 </>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  updateColumn(targetCol.id, { excludeFromEducamos: true });
+                  setEducamosMenu(null);
+                  showCopyToast('Columna marcada como «No Educamos»');
+                }}
+                className="w-full py-1.5 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 font-medium flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Marcar como «No Educamos»</span>
+              </button>
             </div>
           </div>,
           document.body

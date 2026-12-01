@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowRight,
+  Ban,
   Calculator,
   Check,
   Copy,
@@ -102,6 +103,8 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
 
   // LOMLOE criteria settings
   const [lomloeCriteriaIds, setLomloeCriteriaIds] = useState<string[]>([]);
+  // Educamos inclusion toggle (false = counts for Educamos by default)
+  const [excludeFromEducamos, setExcludeFromEducamos] = useState(false);
 
   // Copy to same/another class, tab & folder
   const [copyClassId, setCopyClassId] = useState('');
@@ -199,6 +202,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       setRubricId(editingColumn.rubricId ?? workspace.rubrics[0]?.id ?? '');
       setRubricShowPercentage(Boolean(editingColumn.rubricShowPercentage));
       setLomloeCriteriaIds(editingColumn.lomloeCriteriaIds ?? []);
+      setExcludeFromEducamos(Boolean(editingColumn.excludeFromEducamos));
     } else {
       const idx = activeTab?.columns.length ?? 0;
       const defaultTitle =
@@ -249,6 +253,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       setRubricId(workspace.rubrics[0]?.id ?? '');
       setRubricShowPercentage(false);
       setLomloeCriteriaIds([]);
+      setExcludeFromEducamos(false);
     }
 
     const defaultTargetBook = activeBook ?? workspace.classes[0];
@@ -376,6 +381,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       rubricId: type === 'RUBRIC' ? rubricId : undefined,
       rubricShowPercentage: type === 'RUBRIC' ? rubricShowPercentage : undefined,
       lomloeCriteriaIds,
+      excludeFromEducamos: excludeFromEducamos ? true : undefined,
     };
 
     if (editingColumn) {
@@ -983,6 +989,57 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
             </div>
           );
         })()}
+
+        {/* Educamos inclusion toggle (available when creating AND editing a column) */}
+        <div
+          className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5 transition-colors ${
+            excludeFromEducamos
+              ? 'border-slate-300 bg-slate-100/80'
+              : 'border-emerald-200/90 bg-emerald-50/50'
+          }`}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 font-bold text-slate-900">
+              {excludeFromEducamos ? (
+                <Ban className="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true" />
+              ) : (
+                <span className="w-4 h-4 rounded-md bg-emerald-600 text-white text-[10px] font-black inline-flex items-center justify-center shrink-0">
+                  E
+                </span>
+              )}
+              <span>{excludeFromEducamos ? 'No Educamos (excluida)' : 'Pasar a Educamos'}</span>
+            </div>
+            <div className="text-[11px] text-slate-600 mt-0.5">
+              {excludeFromEducamos
+                ? 'Esta columna no cuenta para Educamos ni aparecerá en los pendientes de Educamos.'
+                : 'Por defecto se incluye en el seguimiento y en los pendientes de Educamos.'}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!excludeFromEducamos}
+            data-column-modal-educamos-toggle="true"
+            onClick={() => setExcludeFromEducamos((v) => !v)}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0 ${
+              excludeFromEducamos
+                ? 'bg-white border-slate-300 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-800'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {excludeFromEducamos ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                <span>Activar Educamos</span>
+              </>
+            ) : (
+              <>
+                <Ban className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
+                <span>Marcar «No Educamos»</span>
+              </>
+            )}
+          </button>
+        </div>
 
         {/* Extra controls when editing existing column: lock, reorder, move/copy */}
         {editingColumn && (

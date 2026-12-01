@@ -203,6 +203,8 @@ export interface ColumnEntity {
   lomloeCriteriaIds?: string[];
   /** Seguimiento de exportación/actualización de notas hacia Educamos */
   educamos?: EducamosColumnTracking;
+  /** Si es true, esta columna se excluye de Educamos ("No Educamos") y no aparece en pendientes de Educamos */
+  excludeFromEducamos?: boolean;
   /** Opcional: omitir esta columna del aviso de alumnos pendientes de evaluar (p. ej. tareas voluntarias o recuperaciones) */
   ignorePendingMissing?: boolean;
 }

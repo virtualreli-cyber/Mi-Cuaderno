@@ -160,4 +160,32 @@ describe('educamos tracking engine', () => {
     // Real change in recalculated average marks cell outdated
     expect(isCellOutdatedForEducamos(doneAvg, 's1', makeCell(7.5))).toBe(true);
   });
+
+  it('returns EXCLUDED state and suppresses outdated flags when excludeFromEducamos is true, and restores previous state when re-enabled', () => {
+    const students = [makeStudent('s1', 'García', 'Ana')];
+    const baseCol = makeColumn();
+    const initialCells: Record<string, CellEntity> = {
+      [cellKey('s1', baseCol.id)]: makeCell(7),
+    };
+    const doneCol = makeColumn({
+      educamos: createEducamosDoneTracking(baseCol, students, initialCells),
+    });
+    const editedCells: Record<string, CellEntity> = {
+      [cellKey('s1', baseCol.id)]: makeCell(9),
+    };
+
+    const excludedCol = { ...doneCol, excludeFromEducamos: true };
+    expect(getColumnEducamosSummary(excludedCol, students, editedCells)).toEqual({
+      state: 'EXCLUDED',
+      dirtyStudents: [],
+      dirtyCount: 0,
+    });
+    expect(isCellOutdatedForEducamos(excludedCol, 's1', editedCells[cellKey('s1', baseCol.id)])).toBe(
+      false
+    );
+
+    // Re-enabling restores OUTDATED tracking cleanly
+    const reenabledCol = { ...excludedCol, excludeFromEducamos: undefined };
+    expect(getColumnEducamosSummary(reenabledCol, students, editedCells).state).toBe('OUTDATED');
+  });
 });
