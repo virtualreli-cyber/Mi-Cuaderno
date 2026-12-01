@@ -367,13 +367,13 @@ export function computeRubricPercentage(
   let hasAnySelection = false;
 
   for (const crit of rubric.criteria) {
+    const w = Math.max(0, crit.weight);
+    totalWeight += w;
     const sel = evalData.selections?.[crit.id];
     if (!sel?.levelId) continue;
     const lvl = rubric.levels.find((l) => l.id === sel.levelId);
     if (!lvl) continue;
     hasAnySelection = true;
-    const w = Math.max(0, crit.weight);
-    totalWeight += w;
     weightedPct += lvl.percentage * w;
   }
 

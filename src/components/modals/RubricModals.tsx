@@ -119,6 +119,7 @@ interface RubricGraderModalProps {
   students: StudentEntity[];
   initialStudentId: string | null;
   groupBatch?: { groupName: string; studentIds: string[] } | null;
+  bookId?: string;
 }
 
 export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
@@ -128,11 +129,12 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
   students,
   initialStudentId,
   groupBatch = null,
+  bookId,
 }) => {
   const device = useDeviceProfile();
   const {
     workspace,
-    activeBook,
+    activeBook: ctxActiveBook,
     setCellData,
     setCellRubricEval,
     setRubricEvalForStudents,
@@ -142,6 +144,11 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
     updateSettings,
     markCellEducamosUpdated,
   } = useGradebook();
+  const activeBook =
+    (bookId
+      ? workspace.classes.find((c) => c.id === bookId) ??
+        workspace.templates.find((t) => t.id === bookId)
+      : ctxActiveBook) ?? ctxActiveBook;
   const [studentId, setStudentId] = useState<string | null>(initialStudentId);
   const [selections, setSelections] = useState<RubricCellEval['selections']>({});
   const [comment, setComment] = useState('');
@@ -328,13 +335,21 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
           comment,
           touchedCriteriaIds:
             mixedCriteriaIds.size > 0 ? Array.from(touchedCriteriaIds) : undefined,
+          bookId,
         }
       );
       return;
     }
     if (!studentId) return;
     const preserveManual = hasActiveManualOverride && !forceRubricCalc;
-    setCellRubricEval(studentId, column.id, { rubricId: rubric.id, selections }, comment, preserveManual);
+    setCellRubricEval(
+      studentId,
+      column.id,
+      { rubricId: rubric.id, selections },
+      comment,
+      preserveManual,
+      bookId
+    );
   };
 
   const applyManualGrade = () => {
@@ -345,14 +360,27 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
       const clamped = clampGradeForColumn(parsed, column);
       if (clamped !== null) {
         if (selectionModified) {
-          setCellRubricEval(studentId, column.id, { rubricId: rubric.id, selections }, comment, false);
+          setCellRubricEval(
+            studentId,
+            column.id,
+            { rubricId: rubric.id, selections },
+            comment,
+            false,
+            bookId
+          );
         }
-        setCellData(studentId, column.id, clamped, comment);
+        setCellData(studentId, column.id, clamped, comment, { bookId });
         setSelectionModified(false);
       }
     }
     setShowManualInput(false);
   };
+
+  const evaluatedCriteriaCount = rubric.criteria.filter(
+    (c) => Boolean(selections[c.id]?.levelId)
+  ).length;
+  const hasUnevaluatedCriteria =
+    evaluatedCriteriaCount > 0 && evaluatedCriteriaCount < rubric.criteria.length;
 
   const navigate = (delta: number) => {
     commitCurrent();
@@ -388,6 +416,14 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
           {displayPct !== null && (
             <span className="ml-1.5 text-xs font-semibold text-blue-700 opacity-85">
               ({Number.isInteger(displayPct) ? displayPct : displayPct.toFixed(1)}%)
+            </span>
+          )}
+          {hasUnevaluatedCriteria && !hasActiveManualOverride && (
+            <span
+              title="Los criterios sin marcar cuentan como 0 por defecto"
+              className="ml-1.5 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold"
+            >
+              {evaluatedCriteriaCount}/{rubric.criteria.length} · sin marcar = 0
             </span>
           )}
           {pendingAdj !== 0 && !hasActiveManualOverride && (
@@ -459,7 +495,7 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
               type="button"
               role="switch"
               aria-checked={showAsPercent}
-              onClick={() => updateColumn(column.id, { rubricShowPercentage: !showAsPercent })}
+              onClick={() => updateColumn(column.id, { rubricShowPercentage: !showAsPercent }, bookId)}
               title="Por defecto las rúbricas muestran la nota traducida de 0 a 10. Activa para mostrar % en la tabla (al copiar siempre se copia 0–10)."
               className={`px-2.5 py-1 rounded-xl border text-xs font-semibold transition-colors ${
                 showAsPercent
@@ -516,7 +552,7 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
                 type="button"
                 onClick={() => {
                   if (selectionModified) commitCurrent();
-                  markCellEducamosUpdated(studentId, column.id);
+                  markCellEducamosUpdated(studentId, column.id, bookId);
                 }}
                 title={`En Educamos: ${
                   getEducamosSnappedGrade(liveCol, studentId) !== null
@@ -569,7 +605,7 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
                     column.id,
                     rubric.id,
                     selections,
-                    { comment }
+                    { comment, bookId }
                   );
                   showNotice(
                     `Rúbrica aplicada a "${selectedGroupOption.name}" (${selectedGroupOption.studentIds.length} alumnos)`
@@ -792,7 +828,7 @@ export const RubricGraderModal: React.FC<RubricGraderModalProps> = ({
                 return;
               }
               if (studentId) {
-                clearCell(studentId, column.id);
+                clearCell(studentId, column.id, bookId);
               }
               onClose();
             }}

@@ -1,0 +1,653 @@
+import { getColumnEducamosSummary, type EducamosDirtyStudent } from './educamos';
+import { resolveBookCurriculum } from './lomloe';
+import {
+  cellKey,
+  type ClassBook,
+  type ColumnEntity,
+  type FolderEntity,
+  type GradebookWorkspace,
+  type PendingTaskItem,
+  type RubricEntity,
+  type StudentEntity,
+} from '../types/gradebook';
+
+export interface PendingColumnContext {
+  bookId: string;
+  bookName: string;
+  bookColor: string;
+  school: string;
+  tabId: string;
+  tabTitle: string;
+  folderId: string | null;
+  folderTitle: string | null;
+  column: ColumnEntity;
+}
+
+export interface PendingEducamosOutdatedColumn extends PendingColumnContext {
+  kind: 'EDUCAMOS_OUTDATED';
+  dirtyStudents: EducamosDirtyStudent[];
+}
+
+export interface PendingEducamosUnsyncedColumn extends PendingColumnContext {
+  kind: 'EDUCAMOS_PENDING';
+  gradedCount: number;
+  totalStudents: number;
+  isComplete: boolean;
+}
+
+export interface PendingMissingStudentEntry {
+  student: StudentEntity;
+  comment: string;
+  pendingAdjustment?: number;
+}
+
+export interface PendingMissingGradesColumn extends PendingColumnContext {
+  kind: 'MISSING_GRADES';
+  gradedCount: number;
+  totalStudents: number;
+  missingStudents: PendingMissingStudentEntry[];
+}
+
+export interface PendingIncompleteRubricStudent {
+  student: StudentEntity;
+  evaluatedCount: number;
+  totalCriteria: number;
+  currentGrade: number | null;
+  comment: string;
+}
+
+export interface PendingIncompleteRubricColumn extends PendingColumnContext {
+  kind: 'INCOMPLETE_RUBRIC';
+  rubricTitle: string;
+  incompleteStudents: PendingIncompleteRubricStudent[];
+}
+
+export type PendingAlertItem =
+  | {
+      kind: 'PENDING_ADJUSTMENT';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folderId: string | null;
+      folderTitle: string | null;
+      column: ColumnEntity;
+      student: StudentEntity;
+      pendingAdjustment: number;
+      comment: string;
+    }
+  | {
+      kind: 'AUTO_RECALC';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folder: FolderEntity;
+      student: StudentEntity;
+      currentGrade: number | null;
+    }
+  | {
+      kind: 'COMMENT_WITHOUT_GRADE';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folderId: string | null;
+      folderTitle: string | null;
+      column: ColumnEntity;
+      student: StudentEntity;
+      comment: string;
+    };
+
+export interface PendingOverdueEmptyColumn extends PendingColumnContext {
+  kind: 'OVERDUE_EMPTY';
+  date: string;
+  daysOverdue: number;
+  totalStudents: number;
+}
+
+export interface PendingMissingLomloeColumn extends PendingColumnContext {
+  kind: 'MISSING_LOMLOE';
+  curriculumId: string;
+  curriculumName: string;
+  gradedCount: number;
+  totalStudents: number;
+}
+
+export interface PendingMutedColumn extends PendingColumnContext {
+  kind: 'MUTED_MISSING';
+}
+
+export interface PendingSnapshot {
+  educamosOutdated: PendingEducamosOutdatedColumn[];
+  educamosPending: PendingEducamosUnsyncedColumn[];
+  missingGrades: PendingMissingGradesColumn[];
+  incompleteRubrics: PendingIncompleteRubricColumn[];
+  alerts: PendingAlertItem[];
+  overdueEmpty: PendingOverdueEmptyColumn[];
+  missingLomloe: PendingMissingLomloeColumn[];
+  mutedColumns: PendingMutedColumn[];
+  activeManualTasks: PendingTaskItem[];
+  completedManualTasks: PendingTaskItem[];
+  counts: {
+    educamos: number;
+    educamosOutdated: number;
+    educamosPending: number;
+    evaluation: number;
+    missingGrades: number;
+    incompleteRubrics: number;
+    alerts: number;
+    planning: number;
+    overdueEmpty: number;
+    missingLomloe: number;
+    manualActive: number;
+    manualCompleted: number;
+    /** Immediate actionable count shown in the TopBar badge (excludes planning/LOMLOE) */
+    immediateTotal: number;
+  };
+  immediateCountByBookId: Record<string, number>;
+}
+
+export interface CollectPendingOptions {
+  includeLockedTabs?: boolean;
+  /** Override today's date (YYYY-MM-DD) for deterministic testing */
+  todayISO?: string;
+  /** Sync conflicts count from context so immediate badge reflects them */
+  syncConflictsCount?: number;
+}
+
+export function isCounterColumn(col: ColumnEntity): boolean {
+  return (
+    col.editorMode === 'COUNTER_POS' ||
+    col.editorMode === 'COUNTER_NEG' ||
+    col.editorMode === 'QUICK_COUNTER'
+  );
+}
+
+/**
+ * Automatically identifies internal columns that should NOT appear as "pending to pass to Educamos".
+ * - Counter columns (positives/negatives/quick counters) are classroom tracking, not Educamos items.
+ * - Calculated AVERAGE columns are excluded from auto-PENDING (they update from the very first grade);
+ *   however, if the teacher explicitly marks an AVERAGE column as passed to Educamos, any later
+ *   change WILL still appear in `educamosOutdated`.
+ * - Purely negative/non-positive penalty scales (`maxValue <= 0`) are internal trackers.
+ */
+export function isAutoEducamosCandidate(col: ColumnEntity): boolean {
+  if (col.type === 'AVERAGE') return false;
+  if (isCounterColumn(col)) return false;
+  if (col.maxValue <= 0) return false;
+  return true;
+}
+
+export function isGradableTaskColumn(col: ColumnEntity): boolean {
+  if (col.type === 'AVERAGE') return false;
+  if (isCounterColumn(col)) return false;
+  return true;
+}
+
+export function parseColumnDateISO(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // ISO: YYYY-MM-DD
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  // Spanish DD/MM/YYYY or DD-MM-YYYY
+  const esMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
+  if (esMatch) {
+    const d = Number(esMatch[1]);
+    const m = Number(esMatch[2]);
+    const y = Number(esMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  return null;
+}
+
+function getLocalTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function diffDaysISO(earlierISO: string, laterISO: string): number {
+  const a = Date.parse(`${earlierISO}T00:00:00Z`);
+  const b = Date.parse(`${laterISO}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 86_400_000);
+}
+
+function sortStudentsAlphabetical(students: StudentEntity[]): StudentEntity[] {
+  return [...students].sort(
+    (a, b) =>
+      a.lastName.localeCompare(b.lastName, 'es') ||
+      a.firstName.localeCompare(b.firstName, 'es')
+  );
+}
+
+function hasNumericGrade(grade: number | null | undefined): boolean {
+  return grade !== null && grade !== undefined && !Number.isNaN(grade);
+}
+
+function countEvaluatedRubricCriteria(
+  rubric: RubricEntity,
+  selections: Record<string, { levelId: string; note?: string }> | undefined
+): number {
+  if (!selections) return 0;
+  const validLevels = new Set(rubric.levels.map((l) => l.id));
+  let count = 0;
+  for (const crit of rubric.criteria) {
+    const lvlId = selections[crit.id]?.levelId;
+    if (lvlId && validLevels.has(lvlId)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function collectPendingItems(
+  workspace: Pick<GradebookWorkspace, 'classes' | 'rubrics' | 'lomloeCurricula' | 'pendingTasks'>,
+  options: CollectPendingOptions = {}
+): PendingSnapshot {
+  const includeLockedTabs = Boolean(options.includeLockedTabs);
+  const todayISO = options.todayISO ?? getLocalTodayISO();
+  const syncConflictsCount = options.syncConflictsCount ?? 0;
+
+  const rubricMap = new Map<string, RubricEntity>(
+    (workspace.rubrics ?? []).map((r) => [r.id, r])
+  );
+
+  const educamosOutdated: PendingEducamosOutdatedColumn[] = [];
+  const educamosPending: PendingEducamosUnsyncedColumn[] = [];
+  const missingGrades: PendingMissingGradesColumn[] = [];
+  const incompleteRubrics: PendingIncompleteRubricColumn[] = [];
+  const alerts: PendingAlertItem[] = [];
+  const overdueEmpty: PendingOverdueEmptyColumn[] = [];
+  const missingLomloe: PendingMissingLomloeColumn[] = [];
+  const mutedColumns: PendingMutedColumn[] = [];
+
+  const immediateCountByBookId: Record<string, number> = {};
+  const incBook = (bookId: string, delta = 1) => {
+    immediateCountByBookId[bookId] = (immediateCountByBookId[bookId] ?? 0) + delta;
+  };
+
+  for (const book of workspace.classes ?? []) {
+    if (book.isTemplate) continue;
+    const activeStudents = sortStudentsAlphabetical(
+      (book.students ?? []).filter((s) => !s.isHidden)
+    );
+    const totalStudents = activeStudents.length;
+    if (totalStudents === 0) continue;
+
+    const school = book.school?.trim() || 'Otras clases';
+    const curriculum = resolveBookCurriculum(book, workspace.lomloeCurricula);
+
+    const sortedTabs = [...(book.tabs ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
+
+    for (const tab of sortedTabs) {
+      if (tab.isLocked && !includeLockedTabs) continue;
+
+      const folderMap = new Map<string, FolderEntity>(
+        (tab.folders ?? []).map((f) => [f.id, f])
+      );
+
+      // Folder auto-recalc notices
+      for (const folder of tab.folders ?? []) {
+        for (const student of activeStudents) {
+          const folderCell = book.cells[cellKey(student.id, folder.id)];
+          if (folderCell?.autoRecalcNotice) {
+            alerts.push({
+              kind: 'AUTO_RECALC',
+              id: `recalc::${book.id}::${folder.id}::${student.id}`,
+              bookId: book.id,
+              bookName: book.name,
+              bookColor: book.color,
+              school,
+              tabId: tab.id,
+              tabTitle: tab.title,
+              folder,
+              student,
+              currentGrade: hasNumericGrade(folderCell.grade) ? folderCell.grade : null,
+            });
+            incBook(book.id);
+          }
+        }
+      }
+
+      const sortedCols = [...(tab.columns ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
+
+      for (const col of sortedCols) {
+        const folder = col.folderId ? (folderMap.get(col.folderId) ?? null) : null;
+        const baseCtx: PendingColumnContext = {
+          bookId: book.id,
+          bookName: book.name,
+          bookColor: book.color,
+          school,
+          tabId: tab.id,
+          tabTitle: tab.title,
+          folderId: folder?.id ?? null,
+          folderTitle: folder?.title ?? null,
+          column: col,
+        };
+
+        // Track grades, missing students, comments without grade, pending adjustments, incomplete rubrics
+        let gradedCount = 0;
+        const missingStudents: PendingMissingStudentEntry[] = [];
+        const commentOnlyStudents: Array<{ student: StudentEntity; comment: string }> = [];
+        const incompleteRubricStudents: PendingIncompleteRubricStudent[] = [];
+
+        const rubric =
+          col.type === 'RUBRIC'
+            ? (col.rubricId ? rubricMap.get(col.rubricId) : undefined) ?? workspace.rubrics?.[0]
+            : undefined;
+        const totalCriteria = rubric?.criteria.length ?? 0;
+
+        for (const student of activeStudents) {
+          const cell = book.cells[cellKey(student.id, col.id)];
+          const graded = hasNumericGrade(cell?.grade);
+          const cleanComment = (cell?.comment ?? '').trim();
+          const pendingAdj =
+            typeof cell?.pendingAdjustment === 'number' &&
+            Number.isFinite(cell.pendingAdjustment) &&
+            cell.pendingAdjustment !== 0
+              ? cell.pendingAdjustment
+              : undefined;
+
+          if (graded) {
+            gradedCount += 1;
+
+            // Check partial rubric evaluation (only if not manually overridden)
+            if (
+              col.type === 'RUBRIC' &&
+              !col.isLocked &&
+              rubric &&
+              totalCriteria > 1 &&
+              cell?.rubricEval &&
+              !cell.manualOverride
+            ) {
+              const evalCount = countEvaluatedRubricCriteria(rubric, cell.rubricEval.selections);
+              if (evalCount > 0 && evalCount < totalCriteria) {
+                incompleteRubricStudents.push({
+                  student,
+                  evaluatedCount: evalCount,
+                  totalCriteria,
+                  currentGrade: cell.grade,
+                  comment: cleanComment,
+                });
+              }
+            }
+          } else {
+            missingStudents.push({
+              student,
+              comment: cleanComment,
+              ...(pendingAdj !== undefined ? { pendingAdjustment: pendingAdj } : {}),
+            });
+            if (cleanComment) {
+              commentOnlyStudents.push({ student, comment: cleanComment });
+            }
+            if (pendingAdj !== undefined && !col.isLocked && col.type !== 'AVERAGE') {
+              alerts.push({
+                kind: 'PENDING_ADJUSTMENT',
+                id: `adj::${book.id}::${col.id}::${student.id}`,
+                bookId: book.id,
+                bookName: book.name,
+                bookColor: book.color,
+                school,
+                tabId: tab.id,
+                tabTitle: tab.title,
+                folderId: folder?.id ?? null,
+                folderTitle: folder?.title ?? null,
+                column: col,
+                student,
+                pendingAdjustment: pendingAdj,
+                comment: cleanComment,
+              });
+              incBook(book.id);
+            }
+          }
+        }
+
+        // 1. Educamos tracking
+        const educamosSummary = getColumnEducamosSummary(col, book.students, book.cells);
+        if (educamosSummary.state === 'OUTDATED') {
+          const sortedDirty = [...educamosSummary.dirtyStudents].sort(
+            (a, b) =>
+              a.student.lastName.localeCompare(b.student.lastName, 'es') ||
+              a.student.firstName.localeCompare(b.student.firstName, 'es')
+          );
+          educamosOutdated.push({
+            ...baseCtx,
+            kind: 'EDUCAMOS_OUTDATED',
+            dirtyStudents: sortedDirty,
+          });
+          incBook(book.id);
+        } else if (
+          educamosSummary.state === 'PENDING' &&
+          gradedCount > 0 &&
+          isAutoEducamosCandidate(col)
+        ) {
+          educamosPending.push({
+            ...baseCtx,
+            kind: 'EDUCAMOS_PENDING',
+            gradedCount,
+            totalStudents,
+            isComplete: gradedCount >= totalStudents,
+          });
+          incBook(book.id);
+        }
+
+        // 2. Missing grades in partially evaluated columns
+        const isPartialMissingColumn =
+          !col.isLocked &&
+          isGradableTaskColumn(col) &&
+          gradedCount > 0 &&
+          missingStudents.length > 0;
+
+        if (isPartialMissingColumn) {
+          if (col.ignorePendingMissing) {
+            mutedColumns.push({ ...baseCtx, kind: 'MUTED_MISSING' });
+          } else {
+            missingGrades.push({
+              ...baseCtx,
+              kind: 'MISSING_GRADES',
+              gradedCount,
+              totalStudents,
+              missingStudents,
+            });
+            incBook(book.id);
+          }
+        } else if (!col.isLocked && isGradableTaskColumn(col) && commentOnlyStudents.length > 0) {
+          // Comments without grade in columns NOT already shown in missingGrades (avoids duplicates)
+          for (const entry of commentOnlyStudents) {
+            alerts.push({
+              kind: 'COMMENT_WITHOUT_GRADE',
+              id: `comment::${book.id}::${col.id}::${entry.student.id}`,
+              bookId: book.id,
+              bookName: book.name,
+              bookColor: book.color,
+              school,
+              tabId: tab.id,
+              tabTitle: tab.title,
+              folderId: folder?.id ?? null,
+              folderTitle: folder?.title ?? null,
+              column: col,
+              student: entry.student,
+              comment: entry.comment,
+            });
+            incBook(book.id);
+          }
+        }
+
+        // 3. Incomplete rubrics
+        if (incompleteRubricStudents.length > 0 && rubric) {
+          incompleteRubrics.push({
+            ...baseCtx,
+            kind: 'INCOMPLETE_RUBRIC',
+            rubricTitle: rubric.title,
+            incompleteStudents: incompleteRubricStudents,
+          });
+          incBook(book.id);
+        }
+
+        // 4. Planning: Overdue empty columns (date <= today and 0 graded)
+        if (
+          !col.isLocked &&
+          !col.ignorePendingMissing &&
+          isGradableTaskColumn(col) &&
+          gradedCount === 0
+        ) {
+          const parsedISO = parseColumnDateISO(col.date);
+          if (parsedISO && parsedISO <= todayISO) {
+            overdueEmpty.push({
+              ...baseCtx,
+              kind: 'OVERDUE_EMPTY',
+              date: parsedISO,
+              daysOverdue: Math.max(0, diffDaysISO(parsedISO, todayISO)),
+              totalStudents,
+            });
+          }
+        }
+
+        // 5. Planning: Missing LOMLOE criteria on graded task columns
+        if (
+          curriculum &&
+          isGradableTaskColumn(col) &&
+          gradedCount > 0 &&
+          (!col.lomloeCriteriaIds || col.lomloeCriteriaIds.length === 0)
+        ) {
+          missingLomloe.push({
+            ...baseCtx,
+            kind: 'MISSING_LOMLOE',
+            curriculumId: curriculum.id,
+            curriculumName: curriculum.name,
+            gradedCount,
+            totalStudents,
+          });
+        }
+      }
+    }
+  }
+
+  // Sort for maximum practicality
+  educamosOutdated.sort(
+    (a, b) =>
+      b.dirtyStudents.length - a.dirtyStudents.length ||
+      a.bookName.localeCompare(b.bookName, 'es')
+  );
+  educamosPending.sort(
+    (a, b) =>
+      Number(b.isComplete) - Number(a.isComplete) ||
+      a.bookName.localeCompare(b.bookName, 'es')
+  );
+  missingGrades.sort(
+    (a, b) =>
+      a.missingStudents.length - b.missingStudents.length ||
+      a.bookName.localeCompare(b.bookName, 'es')
+  );
+  overdueEmpty.sort(
+    (a, b) =>
+      b.daysOverdue - a.daysOverdue ||
+      a.bookName.localeCompare(b.bookName, 'es')
+  );
+
+  // Manual tasks
+  const validClassIds = new Set((workspace.classes ?? []).map((c) => c.id));
+  const rawTasks = [...(workspace.pendingTasks ?? [])];
+  const activeManualTasks = rawTasks
+    .filter((t) => !t.completed)
+    .sort((a, b) => {
+      if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      if (a.dueDate) return -1;
+      if (b.dueDate) return 1;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  const completedManualTasks = rawTasks
+    .filter((t) => t.completed)
+    .sort((a, b) => (b.completedAt ?? b.createdAt).localeCompare(a.completedAt ?? a.createdAt));
+
+  for (const task of activeManualTasks) {
+    if (task.bookId && validClassIds.has(task.bookId)) {
+      incBook(task.bookId);
+    }
+  }
+
+  const educamosCount = educamosOutdated.length + educamosPending.length;
+  const evaluationCount = missingGrades.length + incompleteRubrics.length;
+  const alertsCount = alerts.length;
+  const planningCount = overdueEmpty.length + missingLomloe.length;
+  const immediateTotal =
+    educamosCount +
+    evaluationCount +
+    alertsCount +
+    activeManualTasks.length +
+    syncConflictsCount;
+
+  return {
+    educamosOutdated,
+    educamosPending,
+    missingGrades,
+    incompleteRubrics,
+    alerts,
+    overdueEmpty,
+    missingLomloe,
+    mutedColumns,
+    activeManualTasks,
+    completedManualTasks,
+    counts: {
+      educamos: educamosCount,
+      educamosOutdated: educamosOutdated.length,
+      educamosPending: educamosPending.length,
+      evaluation: evaluationCount,
+      missingGrades: missingGrades.length,
+      incompleteRubrics: incompleteRubrics.length,
+      alerts: alertsCount,
+      planning: planningCount,
+      overdueEmpty: overdueEmpty.length,
+      missingLomloe: missingLomloe.length,
+      manualActive: activeManualTasks.length,
+      manualCompleted: completedManualTasks.length,
+      immediateTotal,
+    },
+    immediateCountByBookId,
+  };
+}
+
+/**
+ * Formats a column's grades in alphabetical order by last name (A-Z), matching GradebookGrid's copy format.
+ */
+export function buildColumnAlphabeticalCopyText(book: ClassBook, col: ColumnEntity): string {
+  const activeStudents = sortStudentsAlphabetical(
+    (book.students ?? []).filter((s) => !s.isHidden)
+  );
+  return activeStudents
+    .map((st) => {
+      const cell = book.cells[cellKey(st.id, col.id)];
+      if (cell?.grade === null || cell?.grade === undefined || Number.isNaN(cell.grade)) {
+        return '';
+      }
+      return cell.grade.toFixed(col.decimals).replace('.', ',');
+    })
+    .join('\n');
+}

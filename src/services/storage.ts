@@ -20,6 +20,7 @@ import type {
   LomloeCurriculum,
   LomloeKeyCompetenceDef,
   LomloeSpecificCompetence,
+  PendingTaskItem,
   RubricCriterion,
   RubricLevel,
   StudentGroupDef,
@@ -163,7 +164,8 @@ function hydrateBook(
   book: ClassBook,
   rubrics: GradebookWorkspace['rubrics'],
   isTemplate = false,
-  backfillVerifiedLomloe = false
+  backfillVerifiedLomloe = false,
+  recalcRubricsZeroDefault = false
 ): ClassBook {
   const schoolLow = (book.school ?? '').trim().toLowerCase();
   let migratedTutorName: string | undefined;
@@ -287,6 +289,7 @@ function hydrateBook(
                   typeof c.educamos.updatedAt === 'string' ? c.educamos.updatedAt : undefined,
               }
             : undefined,
+        ignorePendingMissing: c.ignorePendingMissing ? true : undefined,
         averageConfig:
           c.type === 'AVERAGE'
             ? {
@@ -302,7 +305,9 @@ function hydrateBook(
 
   const { book: migrated, removedCount } = migrateRedundantFolderAverageColumns(hydrated);
   const { book: pruned, prunedCount } = pruneOrphanAverageSources(migrated);
-  return removedCount > 0 || prunedCount > 0 ? recalculateBook(pruned, rubrics) : pruned;
+  return removedCount > 0 || prunedCount > 0 || recalcRubricsZeroDefault
+    ? recalculateBook(pruned, rubrics)
+    : pruned;
 }
 
 export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWorkspace | null {
@@ -352,12 +357,32 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
 
   const rawVersion = typeof raw.version === 'number' ? raw.version : 1;
   const shouldBackfillLomloe = rawVersion < 3;
-  const classes = rawClasses.map((c) => hydrateBook(c, rubrics, false, shouldBackfillLomloe));
-  const templates = toArray<ClassBook>(raw.templates).map((t) =>
-    hydrateBook(t, rubrics, true, false)
+  const shouldRecalcRubrics = rawVersion < 4;
+  const classes = rawClasses.map((c) =>
+    hydrateBook(c, rubrics, false, shouldBackfillLomloe, shouldRecalcRubrics)
   );
+  const templates = toArray<ClassBook>(raw.templates).map((t) =>
+    hydrateBook(t, rubrics, true, false, shouldRecalcRubrics)
+  );
+  const pendingTasks: PendingTaskItem[] = toArray<PendingTaskItem>(raw.pendingTasks)
+    .filter((item) => item && typeof item.id === 'string' && typeof item.title === 'string')
+    .map((item) => ({
+      id: item.id,
+      title: item.title,
+      ...(typeof item.notes === 'string' && item.notes.trim() ? { notes: item.notes } : {}),
+      ...(typeof item.bookId === 'string' && item.bookId.trim() ? { bookId: item.bookId } : {}),
+      ...(typeof item.dueDate === 'string' && item.dueDate.trim() ? { dueDate: item.dueDate } : {}),
+      completed: Boolean(item.completed),
+      createdAt:
+        typeof item.createdAt === 'string' && item.createdAt
+          ? item.createdAt
+          : new Date().toISOString(),
+      ...(typeof item.completedAt === 'string' && item.completedAt
+        ? { completedAt: item.completedAt }
+        : {}),
+    }));
   return {
-    version: Math.max(rawVersion, 3),
+    version: Math.max(rawVersion, 4),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',
@@ -367,6 +392,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     rubrics,
     lomloeKeyCompetences,
     lomloeCurricula,
+    ...(pendingTasks.length > 0 ? { pendingTasks } : {}),
     settings: {
       rowHeight: raw.settings?.rowHeight ?? 48,
       headerHeight: raw.settings?.headerHeight ?? 84,

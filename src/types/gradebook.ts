@@ -203,6 +203,8 @@ export interface ColumnEntity {
   lomloeCriteriaIds?: string[];
   /** Seguimiento de exportación/actualización de notas hacia Educamos */
   educamos?: EducamosColumnTracking;
+  /** Opcional: omitir esta columna del aviso de alumnos pendientes de evaluar (p. ej. tareas voluntarias o recuperaciones) */
+  ignorePendingMissing?: boolean;
 }
 
 export interface FolderEntity {
@@ -319,6 +321,19 @@ export interface ViewSettings {
   globalSummaryRows?: ColumnSummaryMetric[];
 }
 
+export interface PendingTaskItem {
+  id: string;
+  title: string;
+  notes?: string;
+  /** Opcional: ID de la clase a la que se vincula esta tarea (null/undefined = tarea general) */
+  bookId?: string | null;
+  /** Opcional: fecha límite en formato YYYY-MM-DD */
+  dueDate?: string;
+  completed: boolean;
+  createdAt: string;
+  completedAt?: string;
+}
+
 export interface GradebookWorkspace {
   version: number;
   classes: ClassBook[];
@@ -330,6 +345,8 @@ export interface GradebookWorkspace {
   rubrics: RubricEntity[];
   lomloeKeyCompetences?: LomloeKeyCompetenceDef[];
   lomloeCurricula?: LomloeCurriculum[];
+  /** Tareas y recordatorios manuales del profesor en el centro de Pendientes */
+  pendingTasks?: PendingTaskItem[];
   settings: ViewSettings;
   updatedAt: string;
 }

@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Cloud,
   CloudOff,
   Dices,
@@ -88,6 +89,11 @@ interface TopBarProps {
   onChangeSearch: (q: string) => void;
   drawerOpen?: boolean;
   onToggleDrawer?: () => void;
+  showPendingView: boolean;
+  pendingImmediateCount: number;
+  pendingCountByBookId: Record<string, number>;
+  onTogglePendingView: () => void;
+  onClosePendingView: () => void;
   onOpenAuth: () => void;
   onOpenViewSettings: () => void;
   onOpenLomloeManager: () => void;
@@ -99,6 +105,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   onChangeSearch,
   drawerOpen = false,
   onToggleDrawer,
+  showPendingView,
+  pendingImmediateCount,
+  pendingCountByBookId,
+  onTogglePendingView,
+  onClosePendingView,
   onOpenAuth,
   onOpenViewSettings,
   onOpenLomloeManager,
@@ -551,6 +562,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                                   role="menuitem"
                                   onClick={() => {
                                     selectClass(cls.id);
+                                    onClosePendingView();
                                     setClassMenuOpen(false);
                                     triggerRef.current?.focus({ preventScroll: true });
                                   }}
@@ -573,10 +585,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                                     <span className="truncate">{cls.name}</span>
                                   </span>
                                   <span className="flex items-center gap-1.5 shrink-0">
+                                    {(pendingCountByBookId[cls.id] ?? 0) > 0 && (
+                                      <span
+                                        title={`${pendingCountByBookId[cls.id]} pendiente(s) inmediato(s)`}
+                                        className="px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[10px] font-extrabold tabular-nums"
+                                      >
+                                        {pendingCountByBookId[cls.id]}
+                                      </span>
+                                    )}
                                     <span className="text-[10px] text-slate-400 tabular-nums">
                                       {cls.students.length} al.
                                     </span>
-                                    {isCurrent && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                                    {isCurrent && !showPendingView && (
+                                      <Check className="w-3.5 h-3.5 text-blue-600" />
+                                    )}
                                   </span>
                                 </button>
                               );
@@ -625,6 +647,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                                   role="menuitem"
                                   onClick={() => {
                                     selectTemplate(tpl.id);
+                                    onClosePendingView();
                                     setClassMenuOpen(false);
                                     triggerRef.current?.focus({ preventScroll: true });
                                   }}
@@ -695,6 +718,32 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-label="Acciones del cuaderno"
           className="shrink-0 flex items-center gap-1"
         >
+          <button
+            type="button"
+            onClick={onTogglePendingView}
+            aria-label={
+              pendingImmediateCount > 0
+                ? `Pendientes (${pendingImmediateCount})`
+                : 'Pendientes (todo al día)'
+            }
+            aria-pressed={showPendingView}
+            data-pending-btn="topbar-mobile"
+            className={`relative w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+              showPendingView
+                ? 'bg-orange-600 border-orange-600 text-white'
+                : pendingImmediateCount > 0
+                  ? 'bg-orange-50 border-orange-300 text-orange-700'
+                  : 'border-slate-200 bg-white text-slate-700'
+            }`}
+          >
+            <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
+            {pendingImmediateCount > 0 && !showPendingView && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white tabular-nums">
+                {pendingImmediateCount > 99 ? '99+' : pendingImmediateCount}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setMobileSearchOpen((v) => !v)}
@@ -935,6 +984,60 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-label="Acciones del cuaderno"
           className="shrink-0 flex items-center gap-1"
         >
+          <button
+            type="button"
+            onClick={onTogglePendingView}
+            aria-pressed={showPendingView}
+            data-pending-btn="topbar"
+            title={
+              pendingImmediateCount > 0
+                ? `Centro de Pendientes: ${pendingImmediateCount} pendiente(s) inmediato(s)`
+                : 'Centro de Pendientes: todo lo inmediato está al día'
+            }
+            aria-label={
+              pendingImmediateCount > 0
+                ? `Centro de Pendientes (${pendingImmediateCount} pendientes)`
+                : 'Centro de Pendientes (todo al día)'
+            }
+            className={`relative ${device.isTouch ? 'h-10 px-2.5' : 'h-8 px-2.5'} shrink-0 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-bold transition-colors ${
+              showPendingView
+                ? 'bg-orange-600 border-orange-600 text-white shadow-2xs'
+                : pendingImmediateCount > 0
+                  ? 'bg-orange-50 border-orange-300 hover:bg-orange-100 text-orange-800'
+                  : 'bg-white border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 text-slate-700'
+            }`}
+          >
+            <ClipboardCheck
+              className={`w-4 h-4 shrink-0 ${
+                showPendingView
+                  ? 'text-white'
+                  : pendingImmediateCount > 0
+                    ? 'text-orange-600'
+                    : 'text-emerald-600'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="hidden lg:inline">Pendientes</span>
+            {pendingImmediateCount > 0 ? (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10.5px] font-extrabold tabular-nums ${
+                  showPendingView
+                    ? 'bg-white/25 text-white'
+                    : 'bg-orange-600 text-white'
+                }`}
+              >
+                {pendingImmediateCount > 99 ? '99+' : pendingImmediateCount}
+              </span>
+            ) : (
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full ${
+                  showPendingView ? 'bg-white/80' : 'bg-emerald-500'
+                }`}
+              />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={undo}

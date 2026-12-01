@@ -120,6 +120,7 @@ import {
   type FolderEntity,
   type GradebookWorkspace,
   type GroupCategoryDef,
+  type PendingTaskItem,
   type RubricCellEval,
   type RubricEntity,
   type StudentEntity,
@@ -129,6 +130,15 @@ import {
 } from '../types/gradebook';
 
 export type SyncStatus = 'local' | 'offline' | 'syncing' | 'synced' | 'error';
+
+export interface GridNavigationTarget {
+  seq: number;
+  bookId: string;
+  tabId: string;
+  columnId?: string;
+  folderId?: string | null;
+  studentId?: string;
+}
 
 interface GradebookContextValue {
   workspace: GradebookWorkspace;
@@ -161,6 +171,8 @@ interface GradebookContextValue {
   selectTemplate: (templateId: string) => void;
   selectTab: (tabId: string) => void;
   updateSettings: (patch: Partial<ViewSettings>) => void;
+  pendingNavTarget: GridNavigationTarget | null;
+  navigateToTarget: (target: Omit<GridNavigationTarget, 'seq'>) => void;
 
   // Data Undo (never affects aspect) & Aspect Undo (separate)
   canUndo: boolean;
@@ -262,7 +274,7 @@ interface GradebookContextValue {
 
   // Columns CRUD, Resize & Drag Reorder
   addColumn: (col: Omit<ColumnEntity, 'id' | 'orderIndex'>) => ColumnEntity | null;
-  updateColumn: (columnId: string, patch: Partial<ColumnEntity>) => void;
+  updateColumn: (columnId: string, patch: Partial<ColumnEntity>, bookId?: string) => void;
   deleteColumn: (columnId: string) => void;
   clearColumnCells: (columnId: string) => void;
   duplicateColumn: (columnId: string, includeGrades: boolean) => void;
@@ -342,6 +354,7 @@ interface GradebookContextValue {
       preserveExistingGrade?: boolean;
       preserveExistingComment?: boolean;
       clearPendingAdjustment?: boolean;
+      bookId?: string;
     }
   ) => void;
   setMultipleCellsData: (
@@ -369,7 +382,8 @@ interface GradebookContextValue {
     columnId: string,
     rubricEval: RubricCellEval,
     comment?: string,
-    preserveManualOverride?: boolean
+    preserveManualOverride?: boolean,
+    bookId?: string
   ) => void;
   toggleColumnRubricExpanded: (columnId: string) => void;
   setRubricCriterionForStudents: (
@@ -387,15 +401,19 @@ interface GradebookContextValue {
     options?: {
       comment?: string;
       touchedCriteriaIds?: string[];
+      bookId?: string;
     }
   ) => void;
-  clearCell: (studentId: string, columnId: string) => void;
+  clearCell: (studentId: string, columnId: string, bookId?: string) => void;
   clearMultipleCells: (targets: Array<{ studentId: string; columnId: string }>) => void;
-  fillEmptyGradesWithNP: (columnIds: string[]) => {
+  fillEmptyGradesWithNP: (
+    columnIds: string[],
+    bookId?: string
+  ) => {
     filledCount: number;
     affectedColumnCount: number;
   };
-  restoreFolderCellCalculation: (studentId: string, folderId: string) => void;
+  restoreFolderCellCalculation: (studentId: string, folderId: string, bookId?: string) => void;
   restoreFolderCalculation: (folderId: string) => number;
   recalculateActiveBook: () => void;
 
@@ -404,7 +422,7 @@ interface GradebookContextValue {
   deleteRubric: (rubricId: string) => void;
 
   // LOMLOE Curricula & Criteria
-  setColumnLomloeCriteria: (columnId: string, criteriaIds: string[]) => void;
+  setColumnLomloeCriteria: (columnId: string, criteriaIds: string[], bookId?: string) => void;
   saveLomloeCurriculum: (curriculum: import('../types/gradebook').LomloeCurriculum) => void;
   deleteLomloeCurriculum: (curriculumId: string) => void;
   resetDefaultLomloeCurricula: () => void;
@@ -413,8 +431,24 @@ interface GradebookContextValue {
   ) => void;
 
   // Educamos tracking
-  setColumnEducamosStatus: (columnId: string, status: 'PENDING' | 'DONE') => void;
-  markCellEducamosUpdated: (studentId: string, columnId: string) => void;
+  setColumnEducamosStatus: (
+    columnId: string,
+    status: 'PENDING' | 'DONE',
+    bookId?: string
+  ) => void;
+  markCellEducamosUpdated: (studentId: string, columnId: string, bookId?: string) => void;
+
+  // Manual pending tasks (teacher checklist)
+  addPendingTask: (data: {
+    title: string;
+    notes?: string;
+    bookId?: string | null;
+    dueDate?: string;
+  }) => PendingTaskItem | null;
+  updatePendingTask: (taskId: string, patch: Partial<PendingTaskItem>) => void;
+  togglePendingTask: (taskId: string) => void;
+  deletePendingTask: (taskId: string) => void;
+  clearCompletedPendingTasks: () => void;
 
   // Demo, Backup & Reset
   autoBackup: {
@@ -465,6 +499,8 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [lastUndoneTarget, setLastUndoneTarget] = useState<UndoneCellTarget | null>(null);
   const undoneSeqRef = useRef(0);
+  const [pendingNavTarget, setPendingNavTarget] = useState<GridNavigationTarget | null>(null);
+  const navSeqRef = useRef(0);
 
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
@@ -926,14 +962,30 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [markLocalDirty]
   );
 
-  const mutateActiveBook = useCallback(
+  const mutateBookById = useCallback(
     (
+      bookId: string | undefined,
       mutator: (book: ClassBook, ws: GradebookWorkspace) => ClassBook,
       recordUndo = true,
       focusHint?: { studentId: string; columnId: string } | null
     ) => {
       commit(
         (prev) => {
+          if (bookId) {
+            if (prev.classes.some((c) => c.id === bookId)) {
+              return {
+                ...prev,
+                classes: prev.classes.map((c) => (c.id === bookId ? mutator(c, prev) : c)),
+              };
+            }
+            if (prev.templates.some((t) => t.id === bookId)) {
+              return {
+                ...prev,
+                templates: prev.templates.map((t) => (t.id === bookId ? mutator(t, prev) : t)),
+              };
+            }
+            return prev;
+          }
           if (prev.activeMode === 'TEMPLATE') {
             const targetId = prev.activeTemplateId ?? prev.templates[0]?.id;
             if (!targetId) return prev;
@@ -952,6 +1004,78 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         recordUndo,
         focusHint
       );
+    },
+    [commit]
+  );
+
+  const mutateActiveBook = useCallback(
+    (
+      mutator: (book: ClassBook, ws: GradebookWorkspace) => ClassBook,
+      recordUndo = true,
+      focusHint?: { studentId: string; columnId: string } | null
+    ) => {
+      mutateBookById(undefined, mutator, recordUndo, focusHint);
+    },
+    [mutateBookById]
+  );
+
+  const navigateToTarget = useCallback<GradebookContextValue['navigateToTarget']>(
+    (target) => {
+      commit((prev) => {
+        const targetClass = prev.classes.find((c) => c.id === target.bookId);
+        if (!targetClass) return prev;
+        const targetTab =
+          targetClass.tabs.find((t) => t.id === target.tabId) ?? targetClass.tabs[0];
+        if (!targetTab) return prev;
+
+        // Automatically expand folder if the target column is inside a collapsed folder
+        let nextClasses = prev.classes;
+        const folderIdToOpen =
+          target.folderId ??
+          (target.columnId
+            ? targetTab.columns.find((c) => c.id === target.columnId)?.folderId ?? null
+            : null);
+
+        if (folderIdToOpen) {
+          const targetFolder = targetTab.folders.find((f) => f.id === folderIdToOpen);
+          if (targetFolder?.isCollapsed) {
+            nextClasses = prev.classes.map((c) =>
+              c.id !== target.bookId
+                ? c
+                : {
+                    ...c,
+                    tabs: c.tabs.map((t) =>
+                      t.id !== targetTab.id
+                        ? t
+                        : {
+                            ...t,
+                            folders: t.folders.map((f) =>
+                              f.id === folderIdToOpen ? { ...f, isCollapsed: false } : f
+                            ),
+                          }
+                    ),
+                  }
+            );
+          }
+        }
+
+        return {
+          ...prev,
+          activeMode: 'CLASS',
+          activeClassId: target.bookId,
+          activeTabByBook: {
+            ...prev.activeTabByBook,
+            [target.bookId]: targetTab.id,
+          },
+          classes: nextClasses,
+        };
+      }, false);
+
+      navSeqRef.current += 1;
+      setPendingNavTarget({
+        ...target,
+        seq: navSeqRef.current,
+      });
     },
     [commit]
   );
@@ -2105,8 +2229,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   );
 
   const updateColumn = useCallback<GradebookContextValue['updateColumn']>(
-    (columnId, patch) => {
-      mutateActiveBook((book, ws) => {
+    (columnId, patch, bookId) => {
+      mutateBookById(bookId, (book, ws) => {
         const nextBook: ClassBook = {
           ...book,
           tabs: book.tabs.map((t) => {
@@ -2135,7 +2259,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         return recalculateBook(pruneOrphanAverageSources(nextBook).book, ws.rubrics);
       });
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const deleteColumn = useCallback<GradebookContextValue['deleteColumn']>(
@@ -3530,7 +3654,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
 
   const setCellData = useCallback<GradebookContextValue['setCellData']>(
     (studentId, columnId, grade, comment, options) => {
-      mutateActiveBook(
+      mutateBookById(
+        options?.bookId,
         (book, ws) => {
           const { colMap, folderMap } = buildBookColumnAndFolderMaps(book);
           const nextCells = { ...book.cells };
@@ -3551,12 +3676,13 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         { studentId, columnId }
       );
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const setCellRubricEval = useCallback<GradebookContextValue['setCellRubricEval']>(
-    (studentId, columnId, rubricEval, comment, preserveManualOverride = false) => {
-      mutateActiveBook(
+    (studentId, columnId, rubricEval, comment, preserveManualOverride = false, bookId) => {
+      mutateBookById(
+        bookId,
         (book, ws) => {
           const k = cellKey(studentId, columnId);
           const prev = book.cells[k];
@@ -3587,7 +3713,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         { studentId, columnId }
       );
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const toggleColumnRubricExpanded = useCallback<
@@ -3658,7 +3784,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   >(
     (studentIds, columnId, rubricId, selections, options) => {
       if (studentIds.length === 0) return;
-      mutateActiveBook(
+      mutateBookById(
+        options?.bookId,
         (book, ws) => {
           const nextCells = { ...book.cells };
           const touched = options?.touchedCriteriaIds;
@@ -3708,13 +3835,14 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         studentIds.length === 1 ? { studentId: studentIds[0], columnId } : null
       );
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const clearCell = useCallback<GradebookContextValue['clearCell']>(
-    (studentId, rawColumnId) => {
+    (studentId, rawColumnId, bookId) => {
       const columnId = normalizeCellTargetId(rawColumnId);
-      mutateActiveBook(
+      mutateBookById(
+        bookId,
         (book, ws) => {
           const k = cellKey(studentId, columnId);
           const nextCells = { ...book.cells };
@@ -3725,7 +3853,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         { studentId, columnId }
       );
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const setMultipleCellsData = useCallback<GradebookContextValue['setMultipleCellsData']>(
@@ -3914,10 +4042,11 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   );
 
   const fillEmptyGradesWithNP = useCallback<GradebookContextValue['fillEmptyGradesWithNP']>(
-    (columnIds) => {
+    (columnIds, bookId) => {
       const ws = workspaceRef.current;
-      const currentBook =
-        ws.activeMode === 'TEMPLATE'
+      const currentBook = bookId
+        ? (ws.classes.find((c) => c.id === bookId) ?? ws.templates.find((t) => t.id === bookId))
+        : ws.activeMode === 'TEMPLATE'
           ? ws.templates.find((t) => t.id === (ws.activeTemplateId ?? ws.templates[0]?.id))
           : ws.classes.find((c) => c.id === (ws.activeClassId ?? ws.classes[0]?.id));
       if (!currentBook) return { filledCount: 0, affectedColumnCount: 0 };
@@ -3927,7 +4056,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         return { filledCount: 0, affectedColumnCount: 0 };
       }
 
-      mutateActiveBook(
+      mutateBookById(
+        bookId,
         (book, curWs) => fillColumnsEmptyWithNP(book, columnIds, curWs.rubrics).book,
         true,
         preview.firstTarget
@@ -3938,29 +4068,31 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         affectedColumnCount: preview.affectedColumnCount,
       };
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const restoreFolderCellCalculation = useCallback<
     GradebookContextValue['restoreFolderCellCalculation']
   >(
-    (studentId, rawFolderId) => {
+    (studentId, rawFolderId, bookId) => {
       const folderId = normalizeCellTargetId(rawFolderId);
       const ws = workspaceRef.current;
-      const currentBook =
-        ws.activeMode === 'TEMPLATE'
+      const currentBook = bookId
+        ? (ws.classes.find((c) => c.id === bookId) ?? ws.templates.find((t) => t.id === bookId))
+        : ws.activeMode === 'TEMPLATE'
           ? ws.templates.find((t) => t.id === (ws.activeTemplateId ?? ws.templates[0]?.id))
           : ws.classes.find((c) => c.id === (ws.activeClassId ?? ws.classes[0]?.id));
       if (!currentBook) return;
       const preview = restoreFolderCellsCalculation(currentBook, folderId, ws.rubrics, [studentId]);
       if (preview.restoredCount === 0) return;
-      mutateActiveBook(
+      mutateBookById(
+        bookId,
         (book, curWs) => restoreFolderCellsCalculation(book, folderId, curWs.rubrics, [studentId]).book,
         true,
         { studentId, columnId: folderId }
       );
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const restoreFolderCalculation = useCallback<
@@ -4035,9 +4167,9 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   const setColumnLomloeCriteria = useCallback<
     GradebookContextValue['setColumnLomloeCriteria']
   >(
-    (columnId, criteriaIds) => {
+    (columnId, criteriaIds, bookId) => {
       const unique = Array.from(new Set(criteriaIds.filter(Boolean)));
-      updateColumn(columnId, { lomloeCriteriaIds: unique });
+      updateColumn(columnId, { lomloeCriteriaIds: unique }, bookId);
     },
     [updateColumn]
   );
@@ -4113,8 +4245,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   const setColumnEducamosStatus = useCallback<
     GradebookContextValue['setColumnEducamosStatus']
   >(
-    (columnId, status) => {
-      mutateActiveBook((book) => ({
+    (columnId, status, bookId) => {
+      mutateBookById(bookId, (book) => ({
         ...book,
         tabs: book.tabs.map((t) => ({
           ...t,
@@ -4133,14 +4265,15 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         })),
       }));
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
 
   const markCellEducamosUpdated = useCallback<
     GradebookContextValue['markCellEducamosUpdated']
   >(
-    (studentId, columnId) => {
-      mutateActiveBook(
+    (studentId, columnId, bookId) => {
+      mutateBookById(
+        bookId,
         (book) => ({
           ...book,
           tabs: book.tabs.map((t) => ({
@@ -4162,8 +4295,77 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         { studentId, columnId }
       );
     },
-    [mutateActiveBook]
+    [mutateBookById]
   );
+
+  const addPendingTask = useCallback<GradebookContextValue['addPendingTask']>(
+    (data) => {
+      const cleanTitle = data.title.trim();
+      if (!cleanTitle) return null;
+      const newTask: PendingTaskItem = {
+        id: makeId('task'),
+        title: cleanTitle,
+        ...(data.notes?.trim() ? { notes: data.notes.trim() } : {}),
+        ...(data.bookId ? { bookId: data.bookId } : {}),
+        ...(data.dueDate?.trim() ? { dueDate: data.dueDate.trim() } : {}),
+        completed: false,
+        createdAt: new Date().toISOString(),
+      };
+      commit((prev) => ({
+        ...prev,
+        pendingTasks: [newTask, ...(prev.pendingTasks ?? [])],
+      }));
+      return newTask;
+    },
+    [commit]
+  );
+
+  const updatePendingTask = useCallback<GradebookContextValue['updatePendingTask']>(
+    (taskId, patch) => {
+      commit((prev) => ({
+        ...prev,
+        pendingTasks: (prev.pendingTasks ?? []).map((t) =>
+          t.id === taskId ? { ...t, ...patch } : t
+        ),
+      }));
+    },
+    [commit]
+  );
+
+  const togglePendingTask = useCallback<GradebookContextValue['togglePendingTask']>(
+    (taskId) => {
+      commit((prev) => ({
+        ...prev,
+        pendingTasks: (prev.pendingTasks ?? []).map((t) => {
+          if (t.id !== taskId) return t;
+          const nextCompleted = !t.completed;
+          return {
+            ...t,
+            completed: nextCompleted,
+            completedAt: nextCompleted ? new Date().toISOString() : undefined,
+          };
+        }),
+      }));
+    },
+    [commit]
+  );
+
+  const deletePendingTask = useCallback<GradebookContextValue['deletePendingTask']>(
+    (taskId) => {
+      commit((prev) => ({
+        ...prev,
+        pendingTasks: (prev.pendingTasks ?? []).filter((t) => t.id !== taskId),
+      }));
+    },
+    [commit]
+  );
+
+  const clearCompletedPendingTasks = useCallback(() => {
+    commit((prev) => ({
+      ...prev,
+      pendingTasks: (prev.pendingTasks ?? []).filter((t) => !t.completed),
+    }));
+  }, [commit]);
 
   const runAutoBackupWrite = useCallback(async (handle: BackupDirectoryHandle, ws: GradebookWorkspace) => {
     setAutoBackup((prev) => ({ ...prev, status: 'SAVING', error: null }));
@@ -4445,6 +4647,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     selectTemplate,
     selectTab,
     updateSettings,
+    pendingNavTarget,
+    navigateToTarget,
     canUndo: undoStack.length > 0,
     undo,
     lastUndoneTarget,
@@ -4532,6 +4736,11 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     updateLomloeKeyCompetences,
     setColumnEducamosStatus,
     markCellEducamosUpdated,
+    addPendingTask,
+    updatePendingTask,
+    togglePendingTask,
+    deletePendingTask,
+    clearCompletedPendingTasks,
     autoBackup,
     configureAutoBackupFolder,
     reactivateAutoBackup,

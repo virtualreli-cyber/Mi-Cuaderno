@@ -354,4 +354,46 @@ describe('syncEngine — 3-way offline multi-device merge', () => {
     const preserved = preserveDeviceLocalLayoutAndNav(remote, local);
     expect(preserved.settings.globalSummaryRows).toEqual([...updatedRows]);
   });
+
+  it('merges manual pendingTasks independently added on two offline devices without losing either', () => {
+    const base = createSeedWorkspace();
+    base.pendingTasks = [
+      {
+        id: 'task-shared',
+        title: 'Tarea común',
+        completed: false,
+        createdAt: '2026-11-30T08:00:00.000Z',
+      },
+    ];
+    const local = structuredClone(base);
+    const remote = structuredClone(base);
+
+    local.pendingTasks = [
+      ...(local.pendingTasks ?? []),
+      {
+        id: 'task-local',
+        title: 'Añadida en iPad',
+        completed: false,
+        createdAt: '2026-12-01T09:00:00.000Z',
+      },
+    ];
+    local.updatedAt = '2026-12-01T09:00:00.000Z';
+
+    remote.pendingTasks = [
+      ...(remote.pendingTasks ?? []),
+      {
+        id: 'task-remote',
+        title: 'Añadida en Mac',
+        completed: false,
+        createdAt: '2026-12-01T09:05:00.000Z',
+      },
+    ];
+    remote.updatedAt = '2026-12-01T09:05:00.000Z';
+
+    const merged = mergeWorkspaces3Way(base, local, remote);
+    const ids = (merged.workspace.pendingTasks ?? []).map((t) => t.id);
+    expect(ids).toContain('task-shared');
+    expect(ids).toContain('task-local');
+    expect(ids).toContain('task-remote');
+  });
 });

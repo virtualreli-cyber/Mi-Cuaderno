@@ -102,6 +102,33 @@ describe('Weighted Averages, Cross-Tab Chaining, Rubrics & Folders', () => {
     expect(score).toBe(8.08);
   });
 
+  it('counts unevaluated rubric criteria as 0 by default once at least one criterion is evaluated, and returns null when none are selected', () => {
+    const rubric = DEFAULT_RUBRICS[0]; // weights: 35, 40, 25 (total 100)
+    // No selections -> null (ungraded)
+    expect(
+      computeRubricScore(rubric, {
+        rubricId: rubric.id,
+        selections: {},
+      })
+    ).toBeNull();
+
+    // Only crit-exp-1 (weight 35) at 100%, other two unevaluated (0%) -> 35% -> 3.50
+    const partialPct = computeRubricPercentage(rubric, {
+      rubricId: rubric.id,
+      selections: {
+        'crit-exp-1': { levelId: 'lvl-4' },
+      },
+    });
+    const partialScore = computeRubricScore(rubric, {
+      rubricId: rubric.id,
+      selections: {
+        'crit-exp-1': { levelId: 'lvl-4' },
+      },
+    });
+    expect(partialPct).toBe(35);
+    expect(partialScore).toBe(3.5);
+  });
+
   it('ignores comment-only cells during average computation', () => {
     const ws = createSeedWorkspace();
     const book = structuredClone(ws.classes[0]);

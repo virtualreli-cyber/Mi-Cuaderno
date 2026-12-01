@@ -3,6 +3,7 @@ import {
   Building2,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   Copy,
   FileSpreadsheet,
   FolderKanban,
@@ -23,6 +24,11 @@ import type { ClassBook } from '../../types/gradebook';
 interface SidebarProps {
   drawerOpen?: boolean;
   onCloseDrawer?: () => void;
+  showPendingView: boolean;
+  pendingImmediateCount: number;
+  pendingCountByBookId: Record<string, number>;
+  onOpenPendingView: () => void;
+  onClosePendingView: () => void;
   onOpenNewBook: (kind: 'CLASS' | 'TEMPLATE') => void;
   onEditBook: (book: ClassBook) => void;
   onOpenTemplateApply: (template: ClassBook) => void;
@@ -33,6 +39,11 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   drawerOpen = false,
   onCloseDrawer,
+  showPendingView,
+  pendingImmediateCount,
+  pendingCountByBookId,
+  onOpenPendingView,
+  onClosePendingView,
   onOpenNewBook,
   onEditBook,
   onOpenTemplateApply,
@@ -107,7 +118,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const renderClassCard = (cls: ClassBook) => {
-    const isActive = !isTemplateMode && activeBook?.id === cls.id;
+    const isActive = !showPendingView && !isTemplateMode && activeBook?.id === cls.id;
+    const clsPendingCount = pendingCountByBookId[cls.id] ?? 0;
     const isRibarroja = cls.school === 'Ribarroja';
     const isManises = cls.school === 'Manises';
 
@@ -148,6 +160,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => {
               if (longPress.wasJustTriggered()) return;
               selectClass(cls.id);
+              onClosePendingView();
               closeIfOverlay();
             }}
             onPointerDown={(e) => {
@@ -163,6 +176,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 selectClass(cls.id);
+                onClosePendingView();
                 closeIfOverlay();
               }
             }}
@@ -182,7 +196,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               style={{ backgroundColor: cls.color }}
             />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-slate-900 truncate">{cls.name}</div>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <div className="text-xs font-bold text-slate-900 truncate">{cls.name}</div>
+                {clsPendingCount > 0 && (
+                  <span
+                    title={`${clsPendingCount} pendiente(s) inmediato(s) en ${cls.name}`}
+                    className="px-1.5 py-0.2 rounded-full bg-orange-500 text-white text-[9.5px] font-extrabold tabular-nums shrink-0 leading-tight"
+                  >
+                    {clsPendingCount}
+                  </span>
+                )}
+              </div>
               <div className="text-[10px] text-slate-600 truncate">
                 {cls.students.length} alumnos · {cls.tabs.length} pest.
               </div>
@@ -277,8 +301,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
       )}
-      {/* Tabs: Clases | Plantillas */}
-      <div className="px-3 pt-3 pb-2 border-b border-slate-100">
+      {/* Tabs: Clases | Plantillas + Centro de Pendientes */}
+      <div className="px-3 pt-3 pb-2 border-b border-slate-100 space-y-2">
         <div
           role="tablist"
           aria-label="Selector entre clases y plantillas"
@@ -287,10 +311,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={!isTemplateMode}
-            onClick={() => setActiveMode('CLASS')}
+            aria-selected={!isTemplateMode && !showPendingView}
+            onClick={() => {
+              setActiveMode('CLASS');
+              onClosePendingView();
+            }}
             className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-              !isTemplateMode
+              !isTemplateMode && !showPendingView
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -302,10 +329,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={isTemplateMode}
-            onClick={() => setActiveMode('TEMPLATE')}
+            aria-selected={isTemplateMode && !showPendingView}
+            onClick={() => {
+              setActiveMode('TEMPLATE');
+              onClosePendingView();
+            }}
             className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-              isTemplateMode
+              isTemplateMode && !showPendingView
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -314,6 +344,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Plantillas</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            onOpenPendingView();
+            closeIfOverlay();
+          }}
+          aria-pressed={showPendingView}
+          data-pending-btn="sidebar"
+          className={`w-full ${device.isTouch ? 'min-h-[42px]' : 'py-2'} px-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all ${
+            showPendingView
+              ? 'bg-orange-600 border-orange-600 text-white shadow-xs'
+              : pendingImmediateCount > 0
+                ? 'bg-orange-50/90 border-orange-200 hover:bg-orange-100/80 text-orange-950'
+                : 'bg-emerald-50/70 border-emerald-200 hover:bg-emerald-100/70 text-emerald-900'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <ClipboardCheck
+              className={`w-4 h-4 shrink-0 ${
+                showPendingView
+                  ? 'text-white'
+                  : pendingImmediateCount > 0
+                    ? 'text-orange-600'
+                    : 'text-emerald-600'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="truncate">Pendientes</span>
+          </span>
+          {pendingImmediateCount > 0 ? (
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold tabular-nums shrink-0 ${
+                showPendingView ? 'bg-white/25 text-white' : 'bg-orange-600 text-white'
+              }`}
+            >
+              {pendingImmediateCount > 99 ? '99+' : pendingImmediateCount}
+            </span>
+          ) : (
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                showPendingView
+                  ? 'bg-white/25 text-white'
+                  : 'bg-emerald-100 text-emerald-800'
+              }`}
+            >
+              Al día
+            </span>
+          )}
+        </button>
       </div>
 
       {/* Vertical List (Clases o Plantillas) */}
@@ -432,7 +512,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             ) : (
               workspace.templates.map((tpl) => {
-                const isActive = isTemplateMode && activeBook?.id === tpl.id;
+                const isActive = !showPendingView && isTemplateMode && activeBook?.id === tpl.id;
                 const colCount = tpl.tabs.reduce((sum, t) => sum + t.columns.length, 0);
                 return (
                   <div
@@ -452,11 +532,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <div
                         role="button"
                         tabIndex={0}
-                        onClick={() => selectTemplate(tpl.id)}
+                        onClick={() => {
+                          selectTemplate(tpl.id);
+                          onClosePendingView();
+                          closeIfOverlay();
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
                             selectTemplate(tpl.id);
+                            onClosePendingView();
+                            closeIfOverlay();
                           }
                         }}
                         onContextMenu={(e) => {

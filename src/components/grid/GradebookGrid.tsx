@@ -315,6 +315,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     restoreFolderCalculation,
     undo,
     lastUndoneTarget,
+    pendingNavTarget,
     beginAspectChange,
   } = useGradebook();
 
@@ -1588,6 +1589,67 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     setAnchorCoord({ studentId, columnId });
     setSelectedKeys(new Set([k]));
   }, []);
+
+  const lastHandledNavSeqRef = useRef<number>(0);
+
+  // Select and scroll to target cell/column requested from Pending Center navigation
+  useEffect(() => {
+    if (!pendingNavTarget || !activeBook || !activeTab) return;
+    if (pendingNavTarget.seq === lastHandledNavSeqRef.current) return;
+    if (pendingNavTarget.bookId !== activeBook.id) return;
+    if (pendingNavTarget.tabId && pendingNavTarget.tabId !== activeTab.id) return;
+
+    const targetColId = pendingNavTarget.columnId;
+    const targetStudentId = pendingNavTarget.studentId;
+    let targetSlotId: string | null = null;
+
+    if (targetColId) {
+      if (slotIdsInOrder.includes(targetColId)) {
+        targetSlotId = targetColId;
+      } else {
+        const col = activeTab.columns.find((c) => c.id === targetColId);
+        if (col?.folderId) {
+          const folderKey = `folder:${col.folderId}`;
+          if (slotIdsInOrder.includes(folderKey)) {
+            targetSlotId = folderKey;
+          }
+        }
+      }
+    } else if (pendingNavTarget.folderId) {
+      const folderKey = `folder:${pendingNavTarget.folderId}`;
+      if (slotIdsInOrder.includes(folderKey)) {
+        targetSlotId = folderKey;
+      }
+    }
+
+    lastHandledNavSeqRef.current = pendingNavTarget.seq;
+
+    if (targetStudentId && targetSlotId && visibleStudents.some((s) => s.id === targetStudentId)) {
+      selectSingleCell(targetStudentId, targetSlotId);
+      const sid = targetStudentId;
+      const cid = targetSlotId;
+      window.requestAnimationFrame(() => {
+        ensureCellVisible(sid, cid, 'smooth');
+        focusCell(sid, cid);
+      });
+    } else if (targetSlotId && visibleStudents.length > 0) {
+      const firstSid = visibleStudents[0].id;
+      selectSingleCell(firstSid, targetSlotId);
+      const cid = targetSlotId;
+      window.requestAnimationFrame(() => {
+        ensureCellVisible(firstSid, cid, 'smooth');
+      });
+    }
+  }, [
+    pendingNavTarget,
+    activeBook,
+    activeTab,
+    visibleStudents,
+    slotIdsInOrder,
+    selectSingleCell,
+    ensureCellVisible,
+    focusCell,
+  ]);
 
   // Select and scroll to the exact cell where Data Undo reverted a change
   useEffect(() => {

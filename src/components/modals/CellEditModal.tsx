@@ -17,6 +17,7 @@ interface CellEditModalProps {
   onClose: () => void;
   student: StudentEntity | null;
   column: ColumnEntity | null;
+  bookId?: string;
 }
 
 export const CellEditModal: React.FC<CellEditModalProps> = ({
@@ -24,15 +25,22 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   onClose,
   student,
   column,
+  bookId,
 }) => {
   const device = useDeviceProfile();
   const {
+    workspace,
     activeBook,
     setCellData,
     clearCell,
     markCellEducamosUpdated,
     restoreFolderCellCalculation,
   } = useGradebook();
+  const targetBook =
+    (bookId
+      ? workspace.classes.find((c) => c.id === bookId) ??
+        workspace.templates.find((t) => t.id === bookId)
+      : activeBook) ?? activeBook;
   const [gradeStr, setGradeStr] = useState('');
   const [comment, setComment] = useState('');
   const [replaceOnFirstKey, setReplaceOnFirstKey] = useState(false);
@@ -43,8 +51,8 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
-    if (!open || !student || !column || !activeBook) return;
-    const cell = activeBook.cells[cellKey(student.id, column.id)];
+    if (!open || !student || !column || !targetBook) return;
+    const cell = targetBook.cells[cellKey(student.id, column.id)];
     const hasGrade = cell?.grade !== null && cell?.grade !== undefined;
     setGradeStr(hasGrade ? String(cell.grade).replace('.', ',') : '');
     setComment(cell?.comment ?? '');
@@ -58,7 +66,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
         }
       });
     }
-  }, [open, student, column, activeBook, device.isTouch]);
+  }, [open, student, column, targetBook, device.isTouch]);
 
   const focusDesktopInput = () => {
     if (!device.isTouch || showTouchKeyboard) {
@@ -153,7 +161,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
 
   if (!student || !column) return null;
 
-  const currentCell = activeBook?.cells[cellKey(student.id, column.id)];
+  const currentCell = targetBook?.cells[cellKey(student.id, column.id)];
   const currentNumericGrade =
     currentCell?.grade !== null && currentCell?.grade !== undefined && !Number.isNaN(currentCell.grade)
       ? currentCell.grade
@@ -182,7 +190,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const validGrade = parseGradeInput(gradeStr);
-    setCellData(student.id, column.id, validGrade, comment);
+    setCellData(student.id, column.id, validGrade, comment, { bookId });
     onClose();
   };
 
@@ -193,7 +201,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
     toggleSign: () => handleKeypadToggleSign(),
     save: () => {
       const validGrade = parseGradeInput(gradeStr);
-      setCellData(student.id, column.id, validGrade, comment);
+      setCellData(student.id, column.id, validGrade, comment, { bookId });
       onClose();
     },
   };
@@ -201,7 +209,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   const applyOneClickDelta = (delta: number) => {
     const base = parseGradeInput(gradeStr) ?? currentNumericGrade;
     const nextGrade = applyCounterDelta(base, delta, column);
-    setCellData(student.id, column.id, nextGrade, comment);
+    setCellData(student.id, column.id, nextGrade, comment, { bookId });
     onClose();
   };
 
@@ -291,6 +299,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
               onClick={() => {
                 setCellData(student.id, column.id, currentNumericGrade, comment, {
                   clearPendingAdjustment: true,
+                  bookId,
                 });
               }}
               className="shrink-0 px-2 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-semibold text-amber-900"
@@ -590,13 +599,13 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
         </div>
 
         {(() => {
-          const folderEntry = activeBook?.tabs
+          const folderEntry = targetBook?.tabs
             .map((t) => ({
               tab: t,
               folder: t.folders.find((f) => f.id === column.id),
             }))
             .find((x) => Boolean(x.folder));
-          if (!folderEntry?.folder || !activeBook) return null;
+          if (!folderEntry?.folder || !targetBook) return null;
           const childCols = folderEntry.tab.columns
             .filter((c) => c.folderId === folderEntry.folder!.id)
             .sort((a, b) => a.orderIndex - b.orderIndex);
@@ -604,7 +613,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
             folderEntry.folder,
             childCols,
             student.id,
-            activeBook
+            targetBook
           );
           const formulaLabel = formulaVal !== null ? formatGrade(formulaVal, 2) : '—';
           if (!currentCell?.manualOverride && !currentCell?.autoRecalcNotice) {
@@ -629,7 +638,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  restoreFolderCellCalculation(student.id, column.id);
+                  restoreFolderCellCalculation(student.id, column.id, bookId);
                   onClose();
                 }}
                 className="shrink-0 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
@@ -642,7 +651,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
         })()}
 
         {(() => {
-          const educamosCell = activeBook ? activeBook.cells[cellKey(student.id, column.id)] : undefined;
+          const educamosCell = targetBook ? targetBook.cells[cellKey(student.id, column.id)] : undefined;
           if (!isCellOutdatedForEducamos(column, student.id, educamosCell)) return null;
           const prevEducamos = getEducamosSnappedGrade(column, student.id);
           const prevLabel = prevEducamos !== null ? formatGrade(prevEducamos, column.decimals) : '—';
@@ -661,7 +670,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => markCellEducamosUpdated(student.id, column.id)}
+                onClick={() => markCellEducamosUpdated(student.id, column.id, bookId)}
                 className="shrink-0 px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
               >
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
@@ -675,7 +684,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
           <button
             type="button"
             onClick={() => {
-              clearCell(student.id, column.id);
+              clearCell(student.id, column.id, bookId);
               onClose();
             }}
             className="px-3 py-1.5 rounded-xl text-rose-600 hover:bg-rose-50 font-semibold flex items-center gap-1.5"

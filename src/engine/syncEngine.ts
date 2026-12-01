@@ -7,6 +7,7 @@ import type {
   GradebookWorkspace,
   GroupCategoryDef,
   LomloeCurriculum,
+  PendingTaskItem,
   RubricEntity,
   StudentEntity,
   StudentGroupDef,
@@ -969,9 +970,17 @@ export function mergeWorkspaces3Way(
     remote.lomloeCurricula ?? [],
     preferLocal
   );
+  const pendingTasksMerge = mergeById<PendingTaskItem>(
+    base?.pendingTasks,
+    local.pendingTasks ?? [],
+    remote.pendingTasks ?? [],
+    preferLocal
+  );
 
-  let localEditsMerged = rubricsMerge.localChanges + curriculaMerge.localChanges;
-  let remoteEditsMerged = rubricsMerge.remoteChanges + curriculaMerge.remoteChanges;
+  let localEditsMerged =
+    rubricsMerge.localChanges + curriculaMerge.localChanges + pendingTasksMerge.localChanges;
+  let remoteEditsMerged =
+    rubricsMerge.remoteChanges + curriculaMerge.remoteChanges + pendingTasksMerge.remoteChanges;
   const allConflicts: SyncCellConflict[] = [];
 
   const classesMerge = mergeById<ClassBook>(
@@ -1046,6 +1055,7 @@ export function mergeWorkspaces3Way(
       curriculaMerge.items.length > 0
         ? curriculaMerge.items
         : (remote.lomloeCurricula ?? local.lomloeCurricula),
+    ...(pendingTasksMerge.items.length > 0 ? { pendingTasks: pendingTasksMerge.items } : {}),
     settings: (() => {
       const mergedSettings = mergeSettings(
         base?.settings,

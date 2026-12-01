@@ -25,8 +25,10 @@ import { StudentGroupsModal } from './components/modals/StudentGroupsModal';
 import { StudentModal } from './components/modals/StudentModal';
 import { TabModal } from './components/modals/TabModal';
 import { TemplateApplyModal } from './components/modals/TemplateApplyModal';
+import { PendingCenterView } from './components/pending/PendingCenterView';
 import { GradebookProvider, useGradebook } from './context/GradebookContext';
 import { organizeStudentsForGrid } from './engine/gradeMath';
+import { collectPendingItems } from './engine/pendingItems';
 import type {
   ClassBook,
   ColumnEntity,
@@ -40,11 +42,20 @@ const CuadernoShell: React.FC = () => {
   usePreventGlobalBrowserZoom();
   useIOSViewportStabilizer();
   const device = useDeviceProfile();
-  const { activeBook, activeTab } = useGradebook();
+  const { workspace, activeBook, activeTab, syncConflicts } = useGradebook();
   const dockedWidth = useModalDockWidth();
   const hasBlockingTouchModal = useHasBlockingTouchModal();
   const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showPendingView, setShowPendingView] = useState(false);
+
+  const pendingSummary = useMemo(
+    () =>
+      collectPendingItems(workspace, {
+        syncConflictsCount: syncConflicts.length,
+      }),
+    [workspace, syncConflicts.length]
+  );
 
   useEffect(() => {
     if (!device.isOverlaySidebar && drawerOpen) {
@@ -81,12 +92,15 @@ const CuadernoShell: React.FC = () => {
   const [cellModalTarget, setCellModalTarget] = useState<{
     student: StudentEntity;
     column: ColumnEntity;
+    bookId?: string;
   } | null>(null);
 
   const [rubricGraderTarget, setRubricGraderTarget] = useState<{
     student: StudentEntity | null;
     column: ColumnEntity;
     groupBatch?: { groupName: string; studentIds: string[] } | null;
+    bookId?: string;
+    students?: StudentEntity[];
   } | null>(null);
 
   const [showRubricBuilder, setShowRubricBuilder] = useState(false);
@@ -137,15 +151,20 @@ const CuadernoShell: React.FC = () => {
         className="h-full w-full overflow-hidden flex flex-col bg-slate-50 text-slate-900"
       >
         <TopBar
-        searchQuery={searchQuery}
-        onChangeSearch={setSearchQuery}
-        drawerOpen={drawerOpen}
-        onToggleDrawer={() => setDrawerOpen((v) => !v)}
-        onOpenAuth={() => setShowAuthModal(true)}
-        onOpenViewSettings={() => setShowViewModal(true)}
-        onOpenLomloeManager={() => setShowLomloeModal(true)}
-        onOpenBackup={() => setShowBackupModal(true)}
-      />
+          searchQuery={searchQuery}
+          onChangeSearch={setSearchQuery}
+          drawerOpen={drawerOpen}
+          onToggleDrawer={() => setDrawerOpen((v) => !v)}
+          showPendingView={showPendingView}
+          pendingImmediateCount={pendingSummary.counts.immediateTotal}
+          pendingCountByBookId={pendingSummary.immediateCountByBookId}
+          onTogglePendingView={() => setShowPendingView((v) => !v)}
+          onClosePendingView={() => setShowPendingView(false)}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onOpenViewSettings={() => setShowViewModal(true)}
+          onOpenLomloeManager={() => setShowLomloeModal(true)}
+          onOpenBackup={() => setShowBackupModal(true)}
+        />
 
       <div
         className="flex-1 flex min-h-0 overflow-hidden transition-[padding] duration-75"
@@ -154,6 +173,11 @@ const CuadernoShell: React.FC = () => {
         <Sidebar
           drawerOpen={drawerOpen}
           onCloseDrawer={() => setDrawerOpen(false)}
+          showPendingView={showPendingView}
+          pendingImmediateCount={pendingSummary.counts.immediateTotal}
+          pendingCountByBookId={pendingSummary.immediateCountByBookId}
+          onOpenPendingView={() => setShowPendingView(true)}
+          onClosePendingView={() => setShowPendingView(false)}
           onOpenNewBook={(kind) => setBookModal({ open: true, kind, editing: null })}
           onEditBook={(book) =>
             setBookModal({
@@ -168,42 +192,64 @@ const CuadernoShell: React.FC = () => {
         />
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          <TabStrip
-            onEditTab={(tab) => setEditingTab(tab)}
-            onOpenTemplateCopy={(tpl) => setTemplateApplyTarget(tpl)}
-          />
-
-          <main className="flex-1 flex flex-col min-h-0">
-            <GradebookGrid
-              searchQuery={searchQuery}
-              onEditStudent={(st) => setStudentModal({ open: true, editing: st })}
-              onNewStudent={() => setStudentModal({ open: true, editing: null })}
-              onOpenBulkStudents={() => setShowBulkStudentModal(true)}
-              onOpenGroupsManager={(initialGroupName) =>
-                setGroupsModalState({ open: true, initialGroupName: initialGroupName ?? null })
+          {showPendingView ? (
+            <PendingCenterView
+              onBackToBook={() => setShowPendingView(false)}
+              onOpenCellModal={(student, column, bookId) =>
+                setCellModalTarget({ student, column, bookId })
               }
-              onEditColumn={(col) =>
-                setColModal({ open: true, editing: col, presetType: col.type, presetFolderId: null })
-              }
-              onNewColumn={(preset = 'NUMERIC', folderId = null) =>
-                setColModal({
-                  open: true,
-                  editing: null,
-                  presetType: preset,
-                  presetFolderId: folderId,
+              onOpenRubricGrader={(student, column, bookId, students) =>
+                setRubricGraderTarget({
+                  student,
+                  column,
+                  bookId,
+                  students,
+                  groupBatch: null,
                 })
               }
-              onEditFolder={(tabId, folder) => setFolderModal({ tabId, folder })}
-              onCopyColumnsToClass={(columnIds) =>
-                setCopyColumnsModal({ open: true, columnIds })
-              }
-              onOpenCellModal={(student, column) => setCellModalTarget({ student, column })}
-              onOpenRubricGrader={(student, column, groupBatch) =>
-                setRubricGraderTarget({ student, column, groupBatch: groupBatch ?? null })
-              }
               onOpenLomloeManager={() => setShowLomloeModal(true)}
+              onOpenAuth={() => setShowAuthModal(true)}
             />
-          </main>
+          ) : (
+            <>
+              <TabStrip
+                onEditTab={(tab) => setEditingTab(tab)}
+                onOpenTemplateCopy={(tpl) => setTemplateApplyTarget(tpl)}
+              />
+
+              <main className="flex-1 flex flex-col min-h-0">
+                <GradebookGrid
+                  searchQuery={searchQuery}
+                  onEditStudent={(st) => setStudentModal({ open: true, editing: st })}
+                  onNewStudent={() => setStudentModal({ open: true, editing: null })}
+                  onOpenBulkStudents={() => setShowBulkStudentModal(true)}
+                  onOpenGroupsManager={(initialGroupName) =>
+                    setGroupsModalState({ open: true, initialGroupName: initialGroupName ?? null })
+                  }
+                  onEditColumn={(col) =>
+                    setColModal({ open: true, editing: col, presetType: col.type, presetFolderId: null })
+                  }
+                  onNewColumn={(preset = 'NUMERIC', folderId = null) =>
+                    setColModal({
+                      open: true,
+                      editing: null,
+                      presetType: preset,
+                      presetFolderId: folderId,
+                    })
+                  }
+                  onEditFolder={(tabId, folder) => setFolderModal({ tabId, folder })}
+                  onCopyColumnsToClass={(columnIds) =>
+                    setCopyColumnsModal({ open: true, columnIds })
+                  }
+                  onOpenCellModal={(student, column) => setCellModalTarget({ student, column })}
+                  onOpenRubricGrader={(student, column, groupBatch) =>
+                    setRubricGraderTarget({ student, column, groupBatch: groupBatch ?? null })
+                  }
+                  onOpenLomloeManager={() => setShowLomloeModal(true)}
+                />
+              </main>
+            </>
+          )}
         </div>
       </div>
       </div>
@@ -281,15 +327,17 @@ const CuadernoShell: React.FC = () => {
         open={Boolean(cellModalTarget)}
         student={cellModalTarget?.student ?? null}
         column={cellModalTarget?.column ?? null}
+        bookId={cellModalTarget?.bookId}
         onClose={() => setCellModalTarget(null)}
       />
 
       <RubricGraderModal
         open={Boolean(rubricGraderTarget)}
         column={rubricGraderTarget?.column ?? null}
-        students={sortedStudents}
+        students={rubricGraderTarget?.students ?? sortedStudents}
         initialStudentId={rubricGraderTarget?.student?.id ?? null}
         groupBatch={rubricGraderTarget?.groupBatch ?? null}
+        bookId={rubricGraderTarget?.bookId}
         onClose={() => setRubricGraderTarget(null)}
       />
 
