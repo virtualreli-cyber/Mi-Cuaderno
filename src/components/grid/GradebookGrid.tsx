@@ -3493,6 +3493,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       unzoomedHeightOverride ?? (hasTopCanopy ? baseCanopyH + baseHeaderH : baseHeaderH);
     const effectiveRowSpan = rowSpanOverride ?? (hasTopCanopy ? mainHeaderRowSpan : undefined);
     const educamosSummary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
+    const hasPendingGradesForEducamos =
+      educamosSummary.state === 'PENDING' &&
+      activeBook.students.some((s) => {
+        if (s.isHidden) return false;
+        const g = activeBook.cells[cellKey(s.id, col.id)]?.grade;
+        return g !== null && g !== undefined && !Number.isNaN(g);
+      });
     const isEducamosMenuOpen = educamosMenu?.colId === col.id;
     const colRubric = resolveColumnRubric(col);
     const canExpandRubric = Boolean(colRubric && colRubric.criteria.length > 0);
@@ -3705,25 +3712,31 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       ? 'Educamos: columna subida y al día · 1 clic para desmarcar'
                       : educamosSummary.state === 'OUTDATED'
                         ? `Educamos: ${educamosSummary.dirtyCount} celda(s) modificada(s) · Pulsa para actualizar toda la columna o celdas sueltas`
-                        : 'Educamos: pendiente · 1 clic para marcar como subida'
+                        : hasPendingGradesForEducamos
+                          ? 'Educamos: hay notas pendientes de pasar · 1 clic para marcar como subida'
+                          : 'Educamos: sin notas todavía · 1 clic para marcar como subida'
                   }
                   aria-label={
                     educamosSummary.state === 'SYNCED'
                       ? `Educamos: ${col.title} subida (pulsar para desmarcar)`
                       : educamosSummary.state === 'OUTDATED'
                         ? `Educamos: ${col.title} con ${educamosSummary.dirtyCount} cambios pendientes`
-                        : `Educamos: marcar ${col.title} como subida`
+                        : hasPendingGradesForEducamos
+                          ? `Educamos: ${col.title} con notas pendientes de pasar (pulsar para marcar como subida)`
+                          : `Educamos: marcar ${col.title} como subida`
                   }
                   className={`h-5 px-1.5 rounded-md border flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all ${
                     educamosSummary.state === 'SYNCED'
                       ? 'bg-emerald-600 border-emerald-700/30 text-white opacity-100 hover:bg-emerald-700'
                       : educamosSummary.state === 'OUTDATED'
                         ? 'bg-orange-500 border-orange-600/40 text-white ring-2 ring-orange-200 opacity-100 hover:bg-orange-600'
-                        : `bg-white/90 border-slate-300/80 text-slate-600 hover:bg-slate-800 hover:text-white ${
-                            isColSelected || isEducamosMenuOpen || device.isTouch
-                              ? 'opacity-95'
-                              : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
-                          }`
+                        : hasPendingGradesForEducamos
+                          ? 'bg-amber-400 border-amber-500/70 text-amber-950 ring-2 ring-amber-200 opacity-100 hover:bg-amber-500 hover:text-white'
+                          : `bg-white/90 border-slate-300/80 text-slate-600 hover:bg-slate-800 hover:text-white ${
+                              isColSelected || isEducamosMenuOpen || device.isTouch
+                                ? 'opacity-95'
+                                : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
+                            }`
                   }`}
                 >
                   <span>E</span>
