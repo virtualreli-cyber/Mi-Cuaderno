@@ -7719,6 +7719,25 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         <tfoot className="bg-transparent">
           {workspace.settings.showStatsRow && (
             <>
+              {/* Visual breathing spacer (~1 student row) between last student and statistics block */}
+              <tr
+                aria-hidden="true"
+                data-stats-top-spacer="true"
+                className="bg-transparent pointer-events-none"
+              >
+                <th
+                  scope="row"
+                  className="sticky left-0 z-20 p-0 border-0 bg-slate-50"
+                >
+                  <div style={{ height: rowH }} />
+                </th>
+                <td
+                  colSpan={displaySlots.length + 1 + extraColCount}
+                  className="p-0 border-0 bg-slate-50"
+                >
+                  <div style={{ height: rowH }} />
+                </td>
+              </tr>
           {summaryRows.map((globalMetric, rowIdx) => {
             const globalOpt =
               COLUMN_SUMMARY_OPTIONS.find((o) => o.metric === globalMetric) ??
