@@ -45,6 +45,7 @@ import { resolveBookCurriculum } from '../../engine/lomloe';
 import {
   buildColumnAlphabeticalCopyText,
   collectPendingItems,
+  compareCoursesAscending,
   type PendingAlertItem,
   type PendingEducamosOutdatedColumn,
   type PendingEducamosUnsyncedColumn,
@@ -72,6 +73,79 @@ type PendingFilterTab =
   | 'PLANNING';
 
 type GroupByMode = 'CATEGORY' | 'CLASS';
+
+const PENDING_PREFS_STORAGE_KEY = 'cuaderno_pending_center_prefs_v1';
+const VALID_FILTER_TABS: readonly PendingFilterTab[] = [
+  'IMMEDIATE',
+  'EDUCAMOS',
+  'EVALUATION',
+  'ALERTS',
+  'TASKS',
+  'PLANNING',
+];
+
+interface PendingCenterPrefs {
+  activeFilter: PendingFilterTab;
+  groupBy: GroupByMode;
+  selectedSchool: string;
+  selectedBookId: string;
+  selectedTabNorm: string;
+  searchQuery: string;
+  includeLockedTabs: boolean;
+  showMutedPanel: boolean;
+  showMutedEducamosPanel: boolean;
+  showCompletedTasks: boolean;
+}
+
+const DEFAULT_PENDING_PREFS: PendingCenterPrefs = {
+  activeFilter: 'IMMEDIATE',
+  groupBy: 'CATEGORY',
+  selectedSchool: 'ALL',
+  selectedBookId: 'ALL',
+  selectedTabNorm: 'ALL',
+  searchQuery: '',
+  includeLockedTabs: false,
+  showMutedPanel: false,
+  showMutedEducamosPanel: false,
+  showCompletedTasks: false,
+};
+
+function loadPendingCenterPrefs(): PendingCenterPrefs {
+  try {
+    const raw = localStorage.getItem(PENDING_PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PENDING_PREFS;
+    const parsed = JSON.parse(raw) as Partial<PendingCenterPrefs>;
+    return {
+      activeFilter:
+        parsed.activeFilter && VALID_FILTER_TABS.includes(parsed.activeFilter)
+          ? parsed.activeFilter
+          : DEFAULT_PENDING_PREFS.activeFilter,
+      groupBy:
+        parsed.groupBy === 'CLASS' || parsed.groupBy === 'CATEGORY'
+          ? parsed.groupBy
+          : DEFAULT_PENDING_PREFS.groupBy,
+      selectedSchool:
+        typeof parsed.selectedSchool === 'string' && parsed.selectedSchool
+          ? parsed.selectedSchool
+          : 'ALL',
+      selectedBookId:
+        typeof parsed.selectedBookId === 'string' && parsed.selectedBookId
+          ? parsed.selectedBookId
+          : 'ALL',
+      selectedTabNorm:
+        typeof parsed.selectedTabNorm === 'string' && parsed.selectedTabNorm
+          ? parsed.selectedTabNorm
+          : 'ALL',
+      searchQuery: typeof parsed.searchQuery === 'string' ? parsed.searchQuery : '',
+      includeLockedTabs: Boolean(parsed.includeLockedTabs),
+      showMutedPanel: Boolean(parsed.showMutedPanel),
+      showMutedEducamosPanel: Boolean(parsed.showMutedEducamosPanel),
+      showCompletedTasks: Boolean(parsed.showCompletedTasks),
+    };
+  } catch {
+    return DEFAULT_PENDING_PREFS;
+  }
+}
 
 interface PendingCenterViewProps {
   onBackToBook: () => void;
@@ -155,19 +229,64 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     navigateToTarget,
   } = useGradebook();
 
-  const [activeFilter, setActiveFilter] = useState<PendingFilterTab>('IMMEDIATE');
-  const [groupBy, setGroupBy] = useState<GroupByMode>('CATEGORY');
-  const [selectedSchool, setSelectedSchool] = useState<string>('ALL');
-  const [selectedBookId, setSelectedBookId] = useState<string>('ALL');
-  const [selectedTabNorm, setSelectedTabNorm] = useState<string>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [includeLockedTabs, setIncludeLockedTabs] = useState(false);
+  const initialPrefs = useMemo(() => loadPendingCenterPrefs(), []);
+
+  const [activeFilter, setActiveFilter] = useState<PendingFilterTab>(initialPrefs.activeFilter);
+  const [groupBy, setGroupBy] = useState<GroupByMode>(initialPrefs.groupBy);
+  const [selectedSchool, setSelectedSchool] = useState<string>(initialPrefs.selectedSchool);
+  const [selectedBookId, setSelectedBookId] = useState<string>(initialPrefs.selectedBookId);
+  const [selectedTabNorm, setSelectedTabNorm] = useState<string>(initialPrefs.selectedTabNorm);
+  const [searchQuery, setSearchQuery] = useState(initialPrefs.searchQuery);
+  const [includeLockedTabs, setIncludeLockedTabs] = useState(initialPrefs.includeLockedTabs);
 
   // Per-card expanded state for large missing-student lists
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
-  const [showMutedPanel, setShowMutedPanel] = useState(false);
-  const [showMutedEducamosPanel, setShowMutedEducamosPanel] = useState(false);
-  const [showCompletedTasks, setShowCompletedTasks] = useState(false);
+  const [showMutedPanel, setShowMutedPanel] = useState(initialPrefs.showMutedPanel);
+  const [showMutedEducamosPanel, setShowMutedEducamosPanel] = useState(
+    initialPrefs.showMutedEducamosPanel
+  );
+  const [showCompletedTasks, setShowCompletedTasks] = useState(initialPrefs.showCompletedTasks);
+
+  useEffect(() => {
+    try {
+      const payload: PendingCenterPrefs = {
+        activeFilter,
+        groupBy,
+        selectedSchool,
+        selectedBookId,
+        selectedTabNorm,
+        searchQuery,
+        includeLockedTabs,
+        showMutedPanel,
+        showMutedEducamosPanel,
+        showCompletedTasks,
+      };
+      localStorage.setItem(PENDING_PREFS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    activeFilter,
+    groupBy,
+    selectedSchool,
+    selectedBookId,
+    selectedTabNorm,
+    searchQuery,
+    includeLockedTabs,
+    showMutedPanel,
+    showMutedEducamosPanel,
+    showCompletedTasks,
+  ]);
+
+  // If a persisted class filter points to a deleted class, reset it safely
+  useEffect(() => {
+    if (
+      selectedBookId !== 'ALL' &&
+      !workspace.classes.some((c) => c.id === selectedBookId)
+    ) {
+      setSelectedBookId('ALL');
+    }
+  }, [selectedBookId, workspace.classes]);
 
   // Inline quick grade inputs keyed by `${bookId}::${columnId}::${studentId}`
   const [gradeDrafts, setGradeDrafts] = useState<Record<string, string>>({});
@@ -285,10 +404,13 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
   }, [workspace.classes, includeLockedTabs]);
 
   const classOptionsForSchool = useMemo(() => {
-    if (selectedSchool === 'ALL') return workspace.classes;
-    return workspace.classes.filter(
-      (c) => (c.school?.trim() || 'Otras clases') === selectedSchool
-    );
+    const base =
+      selectedSchool === 'ALL'
+        ? workspace.classes
+        : workspace.classes.filter(
+            (c) => (c.school?.trim() || 'Otras clases') === selectedSchool
+          );
+    return [...base].sort((a, b) => compareCoursesAscending(a.name, b.name));
   }, [workspace.classes, selectedSchool]);
 
   const normSearch = searchQuery.trim().toLowerCase();
@@ -1722,7 +1844,8 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     const showTasks = activeFilter === 'IMMEDIATE' || activeFilter === 'TASKS';
     const showPlanning = activeFilter === 'PLANNING';
 
-    return workspace.classes
+    return [...workspace.classes]
+      .sort((a, b) => compareCoursesAscending(a.name, b.name))
       .map((cls) => {
         const edOut = showEducamos
           ? filtered.educamosOutdated.filter((x) => x.bookId === cls.id)

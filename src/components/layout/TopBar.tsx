@@ -91,6 +91,7 @@ interface TopBarProps {
   onToggleDrawer?: () => void;
   showPendingView: boolean;
   pendingImmediateCount: number;
+  pendingEducamosCount: number;
   pendingCountByBookId: Record<string, number>;
   onTogglePendingView: () => void;
   onClosePendingView: () => void;
@@ -107,6 +108,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleDrawer,
   showPendingView,
   pendingImmediateCount,
+  pendingEducamosCount,
   pendingCountByBookId,
   onTogglePendingView,
   onClosePendingView,
@@ -722,25 +724,33 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onTogglePendingView}
             aria-label={
-              pendingImmediateCount > 0
-                ? `Pendientes (${pendingImmediateCount})`
-                : 'Pendientes (todo al día)'
+              pendingEducamosCount > 0
+                ? `Pendientes de Educamos (${pendingEducamosCount})`
+                : pendingImmediateCount > 0
+                  ? 'Pendientes (hay avisos o alumnos por evaluar)'
+                  : 'Pendientes (todo al día)'
             }
             aria-pressed={showPendingView}
             data-pending-btn="topbar-mobile"
             className={`relative w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
               showPendingView
-                ? 'bg-orange-600 border-orange-600 text-white'
+                ? 'bg-amber-600 border-amber-600 text-white'
                 : pendingImmediateCount > 0
-                  ? 'bg-orange-50 border-orange-300 text-orange-700'
+                  ? 'bg-amber-50 border-amber-300 text-amber-700'
                   : 'border-slate-200 bg-white text-slate-700'
             }`}
           >
             <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
-            {pendingImmediateCount > 0 && !showPendingView && (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-orange-600 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white tabular-nums">
-                {pendingImmediateCount > 99 ? '99+' : pendingImmediateCount}
+            {pendingEducamosCount > 0 && !showPendingView && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-600 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white tabular-nums">
+                {pendingEducamosCount > 99 ? '99+' : pendingEducamosCount}
               </span>
+            )}
+            {pendingEducamosCount === 0 && pendingImmediateCount > 0 && !showPendingView && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white"
+              />
             )}
           </button>
 
@@ -990,20 +1000,24 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-pressed={showPendingView}
             data-pending-btn="topbar"
             title={
-              pendingImmediateCount > 0
-                ? `Centro de Pendientes: ${pendingImmediateCount} pendiente(s) inmediato(s)`
-                : 'Centro de Pendientes: todo lo inmediato está al día'
+              pendingEducamosCount > 0
+                ? `Centro de Pendientes: ${pendingEducamosCount} cambio(s) pendiente(s) de Educamos`
+                : pendingImmediateCount > 0
+                  ? 'Centro de Pendientes: hay avisos o alumnos por evaluar (Educamos al día)'
+                  : 'Centro de Pendientes: todo lo inmediato está al día'
             }
             aria-label={
-              pendingImmediateCount > 0
-                ? `Centro de Pendientes (${pendingImmediateCount} pendientes)`
-                : 'Centro de Pendientes (todo al día)'
+              pendingEducamosCount > 0
+                ? `Centro de Pendientes (${pendingEducamosCount} pendientes de Educamos)`
+                : pendingImmediateCount > 0
+                  ? 'Centro de Pendientes (hay avisos o alumnos por evaluar)'
+                  : 'Centro de Pendientes (todo al día)'
             }
             className={`relative ${device.isTouch ? 'h-10 px-2.5' : 'h-8 px-2.5'} shrink-0 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-bold transition-colors ${
               showPendingView
-                ? 'bg-orange-600 border-orange-600 text-white shadow-2xs'
+                ? 'bg-amber-600 border-amber-600 text-white shadow-2xs'
                 : pendingImmediateCount > 0
-                  ? 'bg-orange-50 border-orange-300 hover:bg-orange-100 text-orange-800'
+                  ? 'bg-amber-50 border-amber-300 hover:bg-amber-100 text-amber-900'
                   : 'bg-white border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 text-slate-700'
             }`}
           >
@@ -1012,27 +1026,31 @@ export const TopBar: React.FC<TopBarProps> = ({
                 showPendingView
                   ? 'text-white'
                   : pendingImmediateCount > 0
-                    ? 'text-orange-600'
+                    ? 'text-amber-600'
                     : 'text-emerald-600'
               }`}
               aria-hidden="true"
             />
             <span className="hidden lg:inline">Pendientes</span>
-            {pendingImmediateCount > 0 ? (
+            {pendingEducamosCount > 0 ? (
               <span
                 className={`px-1.5 py-0.2 rounded-full text-[10.5px] font-extrabold tabular-nums ${
                   showPendingView
                     ? 'bg-white/25 text-white'
-                    : 'bg-orange-600 text-white'
+                    : 'bg-amber-600 text-white'
                 }`}
               >
-                {pendingImmediateCount > 99 ? '99+' : pendingImmediateCount}
+                {pendingEducamosCount > 99 ? '99+' : pendingEducamosCount}
               </span>
             ) : (
               <span
                 aria-hidden="true"
                 className={`w-2 h-2 rounded-full ${
-                  showPendingView ? 'bg-white/80' : 'bg-emerald-500'
+                  showPendingView
+                    ? 'bg-white/80'
+                    : pendingImmediateCount > 0
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
                 }`}
               />
             )}

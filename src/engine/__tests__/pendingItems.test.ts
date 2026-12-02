@@ -5,6 +5,7 @@ import { recalculateBook } from '../gradeMath';
 import {
   buildColumnAlphabeticalCopyText,
   collectPendingItems,
+  compareCoursesAscending,
   isAutoEducamosCandidate,
   parseColumnDateISO,
 } from '../pendingItems';
@@ -238,5 +239,25 @@ describe('pendingItems engine', () => {
     const afterRestore = collectPendingItems(ws, { todayISO: '2026-12-01' });
     expect(afterRestore.educamosPending.map((x) => x.column.id)).toEqual([col.id]);
     expect(afterRestore.mutedEducamosColumns).toHaveLength(0);
+  });
+
+  it('sorts courses ascending by stage and grade number (ESO 1..4 before BAC 1..2)', () => {
+    const names = [
+      '1º BAC · Ribarroja',
+      '4º ESO B · Manises',
+      '2º ESO A · Ribarroja',
+      '1º ESO B · Manises',
+      '1º ESO A · Manises',
+      '1º ESO A · Ribarroja',
+    ];
+    const sorted = [...names].sort(compareCoursesAscending);
+    expect(sorted).toEqual([
+      '1º ESO A · Manises',
+      '1º ESO A · Ribarroja',
+      '1º ESO B · Manises',
+      '2º ESO A · Ribarroja',
+      '4º ESO B · Manises',
+      '1º BAC · Ribarroja',
+    ]);
   });
 });

@@ -26,6 +26,7 @@ interface SidebarProps {
   onCloseDrawer?: () => void;
   showPendingView: boolean;
   pendingImmediateCount: number;
+  pendingEducamosCount: number;
   pendingCountByBookId: Record<string, number>;
   onOpenPendingView: () => void;
   onClosePendingView: () => void;
@@ -41,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseDrawer,
   showPendingView,
   pendingImmediateCount,
+  pendingEducamosCount,
   pendingCountByBookId,
   onOpenPendingView,
   onClosePendingView,
@@ -355,9 +357,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           data-pending-btn="sidebar"
           className={`w-full ${device.isTouch ? 'min-h-[42px]' : 'py-2'} px-3 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all ${
             showPendingView
-              ? 'bg-orange-600 border-orange-600 text-white shadow-xs'
+              ? 'bg-amber-600 border-amber-600 text-white shadow-xs'
               : pendingImmediateCount > 0
-                ? 'bg-orange-50/90 border-orange-200 hover:bg-orange-100/80 text-orange-950'
+                ? 'bg-amber-50/90 border-amber-300 hover:bg-amber-100/80 text-amber-950'
                 : 'bg-emerald-50/70 border-emerald-200 hover:bg-emerald-100/70 text-emerald-900'
           }`}
         >
@@ -367,21 +369,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 showPendingView
                   ? 'text-white'
                   : pendingImmediateCount > 0
-                    ? 'text-orange-600'
+                    ? 'text-amber-600'
                     : 'text-emerald-600'
               }`}
               aria-hidden="true"
             />
             <span className="truncate">Pendientes</span>
           </span>
-          {pendingImmediateCount > 0 ? (
+          {pendingEducamosCount > 0 ? (
             <span
               className={`px-2 py-0.5 rounded-full text-[10.5px] font-extrabold tabular-nums shrink-0 ${
-                showPendingView ? 'bg-white/25 text-white' : 'bg-orange-600 text-white'
+                showPendingView ? 'bg-white/25 text-white' : 'bg-amber-600 text-white'
               }`}
             >
-              {pendingImmediateCount > 99 ? '99+' : pendingImmediateCount}
+              {pendingEducamosCount > 99 ? '99+' : pendingEducamosCount}
             </span>
+          ) : pendingImmediateCount > 0 ? (
+            <span
+              aria-hidden="true"
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                showPendingView ? 'bg-white/85' : 'bg-amber-500'
+              }`}
+            />
           ) : (
             <span
               className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${

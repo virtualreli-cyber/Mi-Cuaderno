@@ -159,6 +159,7 @@ const CuadernoShell: React.FC = () => {
           onToggleDrawer={() => setDrawerOpen((v) => !v)}
           showPendingView={showPendingView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
+          pendingEducamosCount={pendingSummary.counts.educamos}
           pendingCountByBookId={pendingSummary.immediateCountByBookId}
           onTogglePendingView={() => setShowPendingView((v) => !v)}
           onClosePendingView={() => setShowPendingView(false)}
@@ -177,6 +178,7 @@ const CuadernoShell: React.FC = () => {
           onCloseDrawer={() => setDrawerOpen(false)}
           showPendingView={showPendingView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
+          pendingEducamosCount={pendingSummary.counts.educamos}
           pendingCountByBookId={pendingSummary.immediateCountByBookId}
           onOpenPendingView={() => setShowPendingView(true)}
           onClosePendingView={() => setShowPendingView(false)}

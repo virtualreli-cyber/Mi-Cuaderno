@@ -194,6 +194,29 @@ export function isAutoEducamosCandidate(col: ColumnEntity): boolean {
   return true;
 }
 
+function getCourseSortTuple(name: string): [number, number, string] {
+  const clean = name.trim();
+  const upper = clean.toUpperCase();
+  let stageRank = 5;
+  if (/\bINF\b|INFANTIL/.test(upper)) stageRank = 0;
+  else if (/\bPRI\b|PRIMARIA/.test(upper)) stageRank = 1;
+  else if (/\bESO\b/.test(upper)) stageRank = 2;
+  else if (/\bBAC\b|\bBACH\b|BACHILLER/.test(upper)) stageRank = 3;
+  else if (/\bFP\b|\bCF\b|CICLO/.test(upper)) stageRank = 4;
+
+  const numMatch = /(\d+)/.exec(clean);
+  const gradeNum = numMatch ? Number.parseInt(numMatch[1], 10) : 99;
+  return [stageRank, gradeNum, clean];
+}
+
+export function compareCoursesAscending(aName: string, bName: string): number {
+  const [aStage, aNum, aClean] = getCourseSortTuple(aName);
+  const [bStage, bNum, bClean] = getCourseSortTuple(bName);
+  if (aStage !== bStage) return aStage - bStage;
+  if (aNum !== bNum) return aNum - bNum;
+  return aClean.localeCompare(bClean, 'es', { numeric: true, sensitivity: 'base' });
+}
+
 export function isGradableTaskColumn(col: ColumnEntity): boolean {
   if (col.type === 'AVERAGE') return false;
   if (isCounterColumn(col)) return false;
@@ -559,27 +582,30 @@ export function collectPendingItems(
     }
   }
 
-  // Sort for maximum practicality
-  educamosOutdated.sort(
-    (a, b) =>
-      b.dirtyStudents.length - a.dirtyStudents.length ||
-      a.bookName.localeCompare(b.bookName, 'es')
-  );
-  educamosPending.sort(
-    (a, b) =>
-      Number(b.isComplete) - Number(a.isComplete) ||
-      a.bookName.localeCompare(b.bookName, 'es')
-  );
-  missingGrades.sort(
-    (a, b) =>
-      a.missingStudents.length - b.missingStudents.length ||
-      a.bookName.localeCompare(b.bookName, 'es')
-  );
-  overdueEmpty.sort(
-    (a, b) =>
-      b.daysOverdue - a.daysOverdue ||
-      a.bookName.localeCompare(b.bookName, 'es')
-  );
+  // Sort ascending by course (1º ESO A -> 1º ESO B -> 2º ESO ... -> 1º BAC), then tab & column
+  const compareByCourseCtx = (
+    a: { bookName: string; tabTitle: string; column: { title: string } },
+    b: { bookName: string; tabTitle: string; column: { title: string } }
+  ) =>
+    compareCoursesAscending(a.bookName, b.bookName) ||
+    a.tabTitle.localeCompare(b.tabTitle, 'es', { numeric: true, sensitivity: 'base' }) ||
+    a.column.title.localeCompare(b.column.title, 'es', { numeric: true, sensitivity: 'base' });
+
+  educamosOutdated.sort(compareByCourseCtx);
+  educamosPending.sort(compareByCourseCtx);
+  missingGrades.sort(compareByCourseCtx);
+  incompleteRubrics.sort(compareByCourseCtx);
+  alerts.sort((a, b) => {
+    const aCol = a.kind === 'AUTO_RECALC' ? a.folder.title : a.column.title;
+    const bCol = b.kind === 'AUTO_RECALC' ? b.folder.title : b.column.title;
+    return (
+      compareCoursesAscending(a.bookName, b.bookName) ||
+      a.tabTitle.localeCompare(b.tabTitle, 'es', { numeric: true, sensitivity: 'base' }) ||
+      aCol.localeCompare(bCol, 'es', { numeric: true, sensitivity: 'base' })
+    );
+  });
+  overdueEmpty.sort(compareByCourseCtx);
+  missingLomloe.sort(compareByCourseCtx);
 
   // Manual tasks
   const validClassIds = new Set((workspace.classes ?? []).map((c) => c.id));
