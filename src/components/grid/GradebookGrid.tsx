@@ -384,6 +384,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     initialComment?: string | null;
     mode?: 'TYPE_OVER' | 'FULL_EDIT';
     cursorPos?: number;
+    selectionRange?: [number, number];
     preserveRubricGrade?: boolean;
   } | null>(null);
   const [inlineEditRect, setInlineEditRect] = useState<{
@@ -985,11 +986,17 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     el.style.height = `${Math.min(200, Math.max(38, el.scrollHeight))}px`;
     el.focus({ preventScroll: true });
     try {
-      if (typeof inlineEdit.cursorPos === 'number') {
+      if (inlineEdit.selectionRange) {
+        const [rawStart, rawEnd] = inlineEdit.selectionRange;
+        const start = Math.max(0, Math.min(el.value.length, rawStart));
+        const end = Math.max(start, Math.min(el.value.length, rawEnd));
+        el.setSelectionRange(start, end);
+      } else if (typeof inlineEdit.cursorPos === 'number') {
         const pos = Math.max(0, Math.min(el.value.length, inlineEdit.cursorPos));
         el.setSelectionRange(pos, pos);
       } else {
-        el.select();
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
       }
     } catch {
       // ignore
@@ -2397,6 +2404,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       let baseDraft = '';
       let mode: 'TYPE_OVER' | 'FULL_EDIT' = 'TYPE_OVER';
       let cursorPos: number | undefined;
+      let selectionRange: [number, number] | undefined;
       let preserveRubricGrade = false;
 
       if (initialChar !== null) {
@@ -2414,6 +2422,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             } else {
               baseDraft = initialChar === ' ' ? '' : initialChar;
             }
+            cursorPos = baseDraft.length;
           } else if (existing?.comment) {
             mode = 'FULL_EDIT';
             baseDraft = `${initialChar} ${existing.comment}`;
@@ -2441,6 +2450,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               const charPart = initialChar === ' ' ? '' : initialChar;
               baseDraft = numPart ? (charPart ? `${numPart} ${charPart}` : `${numPart} `) : charPart;
             }
+            cursorPos = baseDraft.length;
           } else if (existing.comment) {
             mode = 'FULL_EDIT';
             baseDraft = `${initialChar} ${existing.comment}`;
@@ -2464,13 +2474,24 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         if (isRubricAuto) {
           preserveRubricGrade = true;
           baseDraft = existing?.comment ?? '';
+          // Comments are never auto-selected: always place caret at the end to append
+          cursorPos = baseDraft.length;
         } else {
           const numPart =
             initialGrade !== null && initialGrade !== undefined
               ? String(initialGrade)
               : '';
           baseDraft = [numPart, existing?.comment].filter(Boolean).join(' ');
+          if (numPart.length > 0) {
+            // Existing grade -> select ONLY the previous grade so typing replaces it (never selects the comment)
+            selectionRange = [0, numPart.length];
+          } else {
+            // No previous grade (empty or comment-only) -> caret at end so text appends naturally
+            cursorPos = baseDraft.length;
+          }
         }
+      } else {
+        cursorPos = 0;
       }
 
       skipNextBlurRef.current = false;
@@ -2495,6 +2516,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         initialComment,
         mode,
         cursorPos,
+        selectionRange,
         preserveRubricGrade,
       });
     },
