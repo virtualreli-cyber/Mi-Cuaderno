@@ -6243,6 +6243,9 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 const rowBg = studentFill ?? (rIdx % 2 === 0 ? '#FFFFFF' : '#F6F8FA');
                 const rowCellBg = studentFill ? blendWithWhite(studentFill, 0.14) : rowBg;
                 const isStudentRowSelected = selectedStudentRowId === student.id;
+                const isActiveCellRow =
+                  !isStudentRowSelected &&
+                  (inlineEdit?.studentId ?? selectedCoord?.studentId) === student.id;
                 const displayName =
                   workspace.settings.nameFormat === 'FIRST_LAST'
                     ? `${student.firstName} ${student.lastName}`
@@ -6276,7 +6279,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 };
 
                 rows.push(
-                <tr key={student.id} data-student-row={student.id} style={{ height: rowH }}>
+                <tr
+                  key={student.id}
+                  data-student-row={student.id}
+                  data-active-cell-row={isActiveCellRow ? 'true' : undefined}
+                  className={isActiveCellRow ? 'active-cell-row' : undefined}
+                  style={{ height: rowH }}
+                >
                   {/* Sticky Student Name Cell (1 click selects row in iDoceo style, double click / right click opens student card) */}
                   <th
                     scope="row"
