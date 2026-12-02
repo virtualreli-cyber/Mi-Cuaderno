@@ -1,4 +1,4 @@
-import { get, onValue, ref, set, type Unsubscribe } from 'firebase/database';
+import { get, onValue, ref, runTransaction, set, type Unsubscribe } from 'firebase/database';
 import { firebaseDb, isFirebaseConfigured } from '../config/firebase';
 import {
   DEFAULT_LOMLOE_KEY_COMPETENCES,
@@ -34,6 +34,8 @@ const IDB_STORE = 'workspaces';
 const IDB_KEY = 'primary';
 const IDB_BASE_KEY = 'sync_base';
 const IDB_PRE_MERGE_KEY = 'pre_merge_backup';
+const IDB_SAFETY_HISTORY_KEY = 'safety_snapshots_v1';
+const MAX_SAFETY_SNAPSHOTS = 15;
 
 export interface SyncMeta {
   lastSyncedAt: string | null;
@@ -706,6 +708,54 @@ export async function clearLocalWorkspace(): Promise<void> {
   });
 }
 
+export interface SafetySnapshotEntry {
+  savedAt: string;
+  reason: string;
+  workspaceUpdatedAt: string;
+  workspace: GradebookWorkspace;
+}
+
+export async function pushLocalSafetySnapshot(
+  ws: GradebookWorkspace,
+  reason: string
+): Promise<void> {
+  const clean = sanitizeForRtdb(ws);
+  const db = await openIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const getReq = store.get(IDB_SAFETY_HISTORY_KEY);
+      getReq.onsuccess = () => {
+        const prevList: SafetySnapshotEntry[] = Array.isArray(getReq.result)
+          ? (getReq.result as SafetySnapshotEntry[])
+          : [];
+        const entry: SafetySnapshotEntry = {
+          savedAt: new Date().toISOString(),
+          reason,
+          workspaceUpdatedAt: clean.updatedAt,
+          workspace: clean,
+        };
+        const nextList = [entry, ...prevList].slice(0, MAX_SAFETY_SNAPSHOTS);
+        store.put(nextList, IDB_SAFETY_HISTORY_KEY);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function loadFirebaseUpdatedAt(uid: string): Promise<string | null> {
+  if (!firebaseDb || !isFirebaseConfigured) return null;
+  const snap = await get(ref(firebaseDb, `${rtdbWorkspacePath(uid)}/updatedAt`));
+  if (!snap.exists()) return null;
+  const val = snap.val();
+  return typeof val === 'string' && val.trim().length > 0 ? val : null;
+}
+
 export async function loadFirebaseWorkspace(uid: string): Promise<GradebookWorkspace | null> {
   if (!firebaseDb || !isFirebaseConfigured) return null;
   const snap = await get(ref(firebaseDb, rtdbWorkspacePath(uid)));
@@ -713,8 +763,85 @@ export async function loadFirebaseWorkspace(uid: string): Promise<GradebookWorks
   return hydrateWorkspace(snap.val());
 }
 
+export type SafeCloudSaveResult =
+  | { status: 'SAVED'; workspace: GradebookWorkspace }
+  | { status: 'DIVERGED'; remoteWorkspace: GradebookWorkspace | null };
+
+/**
+ * Optimistically & atomically writes `localWs` to Firebase RTDB ONLY IF the remote
+ * `updatedAt` still matches `expectedRemoteUpdatedAt`.
+ *
+ * Guarantees that a stale/sleeping tab or offline device can NEVER silently overwrite
+ * newer changes saved in the cloud by another device:
+ * 1. Rejects empty/invalid workspaces.
+ * 2. Performs a lightweight 30-byte `updatedAt` pre-check before transmitting the workspace.
+ * 3. Uses a server-verified Firebase `runTransaction` so even a sub-second concurrent race
+ *    aborts atomically on the server and returns `{ status: 'DIVERGED', remoteWorkspace }`
+ *    for automatic 3-way semantic merging.
+ */
+export async function saveFirebaseWorkspaceIfUnchanged(
+  uid: string,
+  localWs: GradebookWorkspace,
+  expectedRemoteUpdatedAt: string | null
+): Promise<SafeCloudSaveResult> {
+  if (!firebaseDb || !isFirebaseConfigured) {
+    return { status: 'SAVED', workspace: localWs };
+  }
+  if (!localWs.classes || localWs.classes.length === 0) {
+    throw new Error('Bloqueo de seguridad: no se puede subir un cuaderno sin clases.');
+  }
+
+  // Fast 30-byte pre-check avoids uploading the full payload when cloud already moved ahead
+  const currentRemoteTs = await loadFirebaseUpdatedAt(uid);
+  if (currentRemoteTs !== null && currentRemoteTs !== expectedRemoteUpdatedAt) {
+    const remoteWs = await loadFirebaseWorkspace(uid);
+    return { status: 'DIVERGED', remoteWorkspace: remoteWs };
+  }
+
+  const cleanLocal = sanitizeForRtdb(localWs);
+  const wsRef = ref(firebaseDb, rtdbWorkspacePath(uid));
+
+  const txResult = await runTransaction(
+    wsRef,
+    (currentVal) => {
+      // Cold local cache in RTDB SDK passes `null` on the first speculative attempt;
+      // returning cleanLocal lets the server verify and re-invoke with the real server value if non-null.
+      if (currentVal === null || currentVal === undefined) {
+        return cleanLocal;
+      }
+      const serverUpdatedAt =
+        typeof (currentVal as { updatedAt?: unknown }).updatedAt === 'string'
+          ? ((currentVal as { updatedAt: string }).updatedAt)
+          : null;
+
+      // Never overwrite an existing cloud workspace if we didn't expect one OR if it changed!
+      if (
+        serverUpdatedAt !== null &&
+        (expectedRemoteUpdatedAt === null || serverUpdatedAt !== expectedRemoteUpdatedAt)
+      ) {
+        return; // undefined aborts the RTDB transaction atomically!
+      }
+      return cleanLocal;
+    },
+    { applyLocally: false }
+  );
+
+  if (!txResult.committed) {
+    const fromSnap = txResult.snapshot.exists()
+      ? hydrateWorkspace(txResult.snapshot.val())
+      : null;
+    const remoteWs = fromSnap ?? (await loadFirebaseWorkspace(uid));
+    return { status: 'DIVERGED', remoteWorkspace: remoteWs };
+  }
+
+  return { status: 'SAVED', workspace: localWs };
+}
+
 export async function saveFirebaseWorkspace(uid: string, ws: GradebookWorkspace): Promise<void> {
   if (!firebaseDb || !isFirebaseConfigured) return;
+  if (!ws.classes || ws.classes.length === 0) {
+    throw new Error('Bloqueo de seguridad: no se puede guardar un cuaderno vacío en la nube.');
+  }
   await set(ref(firebaseDb, rtdbWorkspacePath(uid)), sanitizeForRtdb(ws));
 }
 

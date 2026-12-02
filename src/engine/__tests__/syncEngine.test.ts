@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createSeedWorkspace } from '../../data/seedData';
 import { cellKey } from '../../types/gradebook';
-import { mergeWorkspaces3Way, preserveDeviceLocalLayoutAndNav } from '../syncEngine';
+import {
+  executeSafeCloudWrite,
+  mergeWorkspaces3Way,
+  preserveDeviceLocalLayoutAndNav,
+} from '../syncEngine';
 
 describe('syncEngine — 3-way offline multi-device merge', () => {
   it('merges grades entered offline on iPad in one class with grades entered online on desktop in another class without losing either', () => {
@@ -395,5 +399,69 @@ describe('syncEngine — 3-way offline multi-device merge', () => {
     expect(ids).toContain('task-shared');
     expect(ids).toContain('task-local');
     expect(ids).toContain('task-remote');
+  });
+
+  it('prevents a stale sleeping tab from overwriting newer cloud columns/grades by aborting, merging 3-way, and committing both sides', async () => {
+    const base = createSeedWorkspace();
+    base.updatedAt = '2026-12-02T07:44:57.000Z';
+
+    // Cloud received a brand-new Plickers column + grade at 08:12:13
+    const cloudCurrent = structuredClone(base);
+    cloudCurrent.updatedAt = '2026-12-02T08:12:13.000Z';
+    const baseColTemplate = cloudCurrent.classes[0].tabs[0].columns.find((c) => c.type === 'NUMERIC')!;
+    const plickersCol = {
+      ...baseColTemplate,
+      id: 'col-plickers-new',
+      title: '¿Para qué somos? 1',
+      orderIndex: cloudCurrent.classes[0].tabs[0].columns.length,
+    };
+    cloudCurrent.classes[0].tabs[0].columns.push(plickersCol);
+    const st0 = cloudCurrent.classes[0].students[0];
+    cloudCurrent.classes[0].cells[cellKey(st0.id, plickersCol.id)] = {
+      grade: 10,
+      comment: '',
+    };
+
+    // Meanwhile, a stale browser tab (still expecting 07:44:57) edits a different cell at 08:36:11
+    const staleLocal = structuredClone(base);
+    staleLocal.updatedAt = '2026-12-02T08:36:11.000Z';
+    const existingCol = staleLocal.classes[0].tabs[0].columns.find((c) => c.type === 'NUMERIC')!;
+    staleLocal.classes[0].cells[cellKey(st0.id, existingCol.id)] = {
+      grade: 9.25,
+      comment: 'Editado en pestaña dormida',
+    };
+
+    let serverWs = structuredClone(cloudCurrent);
+    let snapshotCount = 0;
+    let attempts = 0;
+
+    const outcome = await executeSafeCloudWrite({
+      localWorkspace: staleLocal,
+      expectedRemoteUpdatedAt: base.updatedAt,
+      loadBaseWorkspace: async () => structuredClone(base),
+      onBeforeMerge: () => {
+        snapshotCount += 1;
+      },
+      attemptSave: async (candidate, expectedTs) => {
+        attempts += 1;
+        if (serverWs.updatedAt !== expectedTs) {
+          return { status: 'DIVERGED', remoteWorkspace: structuredClone(serverWs) };
+        }
+        serverWs = structuredClone(candidate);
+        return { status: 'SAVED', workspace: candidate };
+      },
+    });
+
+    expect(attempts).toBe(2);
+    expect(snapshotCount).toBe(1);
+    expect(outcome.mergedWithRemote).toBe(true);
+    // BOTH the cloud's new Plickers column + grade AND the stale tab's edit MUST survive!
+    const finalCls = serverWs.classes[0];
+    expect(finalCls.tabs[0].columns.some((c) => c.id === 'col-plickers-new')).toBe(true);
+    expect(finalCls.cells[cellKey(st0.id, 'col-plickers-new')]?.grade).toBe(10);
+    expect(finalCls.cells[cellKey(st0.id, existingCol.id)]?.grade).toBe(9.25);
+    expect(finalCls.cells[cellKey(st0.id, existingCol.id)]?.comment).toBe(
+      'Editado en pestaña dormida'
+    );
   });
 });

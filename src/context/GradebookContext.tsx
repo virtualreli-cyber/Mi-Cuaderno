@@ -77,6 +77,7 @@ import {
   type DropTargetPayload,
 } from '../engine/tabLayout';
 import {
+  executeSafeCloudWrite,
   mergeWorkspaces3Way,
   preserveDeviceLocalLayoutAndNav,
   type SyncCellConflict,
@@ -91,7 +92,8 @@ import {
   loadSyncMeta,
   loadUiMenuPrefs,
   mergeNewerLocalUiPrefs,
-  saveFirebaseWorkspace,
+  pushLocalSafetySnapshot,
+  saveFirebaseWorkspaceIfUnchanged,
   saveLocalWorkspace,
   savePreMergeBackup,
   saveSyncBaseWorkspace,
@@ -531,6 +533,8 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const lastWrittenUpdatedAtRef = useRef<string | null>(null);
   const cloudReadyRef = useRef(false);
   const reconcilingRef = useRef(false);
+  const cloudWriteInFlightRef = useRef(false);
+  const cloudWriteQueuedRef = useRef(false);
   const dataMutationSeqRef = useRef(0);
   const lastCloudHandledDataSeqRef = useRef(0);
   const userRef = useRef<User | null>(null);
@@ -578,12 +582,110 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   /**
+   * Conflict-proof serialized cloud write:
+   * - Never blindly overwrites Firebase RTDB from a stale/sleeping tab.
+   * - Always verifies `updatedAt` via pre-check + server-side `runTransaction`.
+   * - On divergence, snapshots both sides locally and merges automatically (3-way) before committing.
+   */
+  const safeSyncWorkspaceToCloud = useCallback(
+    async (
+      uid: string,
+      snapshot: GradebookWorkspace,
+      snapshotDataSeq: number,
+      explicitExpectedRemoteTs?: string | null
+    ) => {
+      if (!isFirebaseConfigured) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      if (cloudWriteInFlightRef.current) {
+        cloudWriteQueuedRef.current = true;
+        return;
+      }
+
+      cloudWriteInFlightRef.current = true;
+      setSyncStatus('syncing');
+
+      try {
+        const expectedTs =
+          explicitExpectedRemoteTs !== undefined
+            ? explicitExpectedRemoteTs
+            : lastRemoteUpdatedAtRef.current;
+
+        const outcome = await executeSafeCloudWrite({
+          localWorkspace: snapshot,
+          expectedRemoteUpdatedAt: expectedTs,
+          loadBaseWorkspace: loadSyncBaseWorkspace,
+          onBeforeMerge: async (localWs, remoteWs) => {
+            await savePreMergeBackup(localWs);
+            await pushLocalSafetySnapshot(localWs, 'pre-merge-local');
+            await pushLocalSafetySnapshot(remoteWs, 'pre-merge-remote');
+          },
+          attemptSave: (candidate, expected) =>
+            saveFirebaseWorkspaceIfUnchanged(uid, candidate, expected),
+        });
+
+        const finalWs = outcome.workspace;
+        lastWrittenUpdatedAtRef.current = finalWs.updatedAt;
+        lastRemoteUpdatedAtRef.current = finalWs.updatedAt;
+        lastCloudHandledDataSeqRef.current = Math.max(
+          lastCloudHandledDataSeqRef.current,
+          snapshotDataSeq
+        );
+
+        if (outcome.mergedWithRemote) {
+          const deviceSafe = preserveDeviceLocalLayoutAndNav(finalWs, workspaceRef.current);
+          workspaceRef.current = deviceSafe;
+          setWorkspace(deviceSafe);
+          await saveLocalWorkspace(deviceSafe);
+          if (outcome.cellConflicts.length > 0) {
+            setSyncConflicts(outcome.cellConflicts);
+            setSyncNotice(
+              `Fusión automática segura con ${outcome.cellConflicts.length} celda(s) editadas a la vez en dos dispositivos. Ningún dato se ha perdido.`
+            );
+          } else if (outcome.hadDivergence) {
+            setSyncNotice(
+              'Cambios combinados automáticamente con la versión más reciente de la nube sin perder ningún dato.'
+            );
+          }
+        } else {
+          await saveLocalWorkspace(finalWs);
+        }
+
+        markCloudSynced(uid, finalWs);
+        setSyncStatus('synced');
+        setSyncError(null);
+      } catch (err) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setSyncStatus('offline');
+          setSyncError(null);
+        } else {
+          setSyncStatus('error');
+          setSyncError(err instanceof Error ? err.message : 'Error al guardar en la nube');
+        }
+      } finally {
+        cloudWriteInFlightRef.current = false;
+        if (cloudWriteQueuedRef.current && userRef.current?.uid === uid) {
+          cloudWriteQueuedRef.current = false;
+          const newest = workspaceRef.current;
+          const newestSeq = dataMutationSeqRef.current;
+          if (newestSeq !== lastCloudHandledDataSeqRef.current) {
+            void safeSyncWorkspaceToCloud(uid, newest, newestSeq);
+          }
+        }
+      }
+    },
+    [markCloudSynced]
+  );
+
+  /**
    * Safe 3-way reconciliation between local workspace (possibly edited offline) and cloud workspace.
    * Never silently wipes out offline grades: merges per-book, per-column, per-student & per-cell.
    */
   const reconcileWithCloud = useCallback(
     async (uid: string, incomingRemote?: GradebookWorkspace | null) => {
-      if (!isFirebaseConfigured || reconcilingRef.current) return;
+      if (!isFirebaseConfigured || reconcilingRef.current || cloudWriteInFlightRef.current) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setSyncStatus('offline');
         return;
@@ -600,34 +702,68 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         if (remote && remote.classes.length > 0) {
           if (localHasPending) {
-            // Fast path: remote did not change since our last sync -> upload local directly
+            // Fast path: remote did not change since our last sync -> transaction-safe upload
             if (meta.lastSyncedAt && remote.updatedAt === meta.lastSyncedAt) {
-              lastWrittenUpdatedAtRef.current = localLatest.updatedAt;
-              lastRemoteUpdatedAtRef.current = localLatest.updatedAt;
-              await saveFirebaseWorkspace(uid, localLatest);
-              await saveLocalWorkspace(localLatest);
-              markCloudSynced(uid, localLatest);
+              const outcome = await executeSafeCloudWrite({
+                localWorkspace: localLatest,
+                expectedRemoteUpdatedAt: remote.updatedAt,
+                loadBaseWorkspace: loadSyncBaseWorkspace,
+                onBeforeMerge: async (lWs, rWs) => {
+                  await savePreMergeBackup(lWs);
+                  await pushLocalSafetySnapshot(lWs, 'reconcile-local');
+                  await pushLocalSafetySnapshot(rWs, 'reconcile-remote');
+                },
+                attemptSave: (cand, exp) => saveFirebaseWorkspaceIfUnchanged(uid, cand, exp),
+              });
+              const finalWs = outcome.workspace;
+              lastWrittenUpdatedAtRef.current = finalWs.updatedAt;
+              lastRemoteUpdatedAtRef.current = finalWs.updatedAt;
+              lastCloudHandledDataSeqRef.current = dataMutationSeqRef.current;
+              if (outcome.mergedWithRemote) {
+                const deviceSafe = preserveDeviceLocalLayoutAndNav(finalWs, localLatest);
+                workspaceRef.current = deviceSafe;
+                setWorkspace(deviceSafe);
+                await saveLocalWorkspace(deviceSafe);
+              } else {
+                await saveLocalWorkspace(finalWs);
+              }
+              markCloudSynced(uid, finalWs);
               setSyncNotice('Cambios realizados sin conexión sincronizados en la nube.');
             } else {
-              // Both devices edited -> 3-way semantic merge preserving both sides!
+              // Both devices edited -> 3-way semantic merge preserving both sides + atomic commit!
               const baseWs = await loadSyncBaseWorkspace();
               await savePreMergeBackup(localLatest);
+              await pushLocalSafetySnapshot(localLatest, 'reconcile-diverge-local');
+              await pushLocalSafetySnapshot(remote, 'reconcile-diverge-remote');
               const merged = mergeWorkspaces3Way(baseWs, localLatest, remote);
-              lastWrittenUpdatedAtRef.current = merged.workspace.updatedAt;
-              lastRemoteUpdatedAtRef.current = merged.workspace.updatedAt;
+              const outcome = await executeSafeCloudWrite({
+                localWorkspace: merged.workspace,
+                expectedRemoteUpdatedAt: remote.updatedAt,
+                loadBaseWorkspace: loadSyncBaseWorkspace,
+                onBeforeMerge: async (lWs, rWs) => {
+                  await pushLocalSafetySnapshot(lWs, 'reconcile-retry-local');
+                  await pushLocalSafetySnapshot(rWs, 'reconcile-retry-remote');
+                },
+                attemptSave: (cand, exp) => saveFirebaseWorkspaceIfUnchanged(uid, cand, exp),
+              });
+              const finalWs = outcome.workspace;
+              lastWrittenUpdatedAtRef.current = finalWs.updatedAt;
+              lastRemoteUpdatedAtRef.current = finalWs.updatedAt;
               lastCloudHandledDataSeqRef.current = dataMutationSeqRef.current;
-              workspaceRef.current = merged.workspace;
-              setWorkspace(merged.workspace);
-              await saveLocalWorkspace(merged.workspace);
-              await saveFirebaseWorkspace(uid, merged.workspace);
-              markCloudSynced(uid, merged.workspace);
+              const deviceSafe = preserveDeviceLocalLayoutAndNav(finalWs, localLatest);
+              workspaceRef.current = deviceSafe;
+              setWorkspace(deviceSafe);
+              await saveLocalWorkspace(deviceSafe);
+              markCloudSynced(uid, finalWs);
 
-              if (merged.cellConflicts.length > 0) {
-                setSyncConflicts(merged.cellConflicts);
+              const conflicts =
+                outcome.cellConflicts.length > 0 ? outcome.cellConflicts : merged.cellConflicts;
+              if (conflicts.length > 0) {
+                setSyncConflicts(conflicts);
                 setSyncNotice(
-                  `Fusión completada con ${merged.cellConflicts.length} celda(s) editadas en dos dispositivos. Puedes revisarlas en Cuenta y Sincronización.`
+                  `Fusión completada con ${conflicts.length} celda(s) editadas en dos dispositivos. Puedes revisarlas en Cuenta y Sincronización.`
                 );
-              } else if (merged.hadDivergence) {
+              } else if (merged.hadDivergence || outcome.hadDivergence) {
                 setSyncNotice(
                   'Cambios sin conexión combinados automáticamente con los de tus otros dispositivos sin perder ningún dato.'
                 );
@@ -645,14 +781,26 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             markCloudSynced(uid, remote);
           }
         } else {
-          // Remote branch is empty (first sign-in): upload local workspace
+          // Remote branch is empty (first sign-in): upload local workspace safely (aborts if remote appeared concurrently!)
           const toUpload = (await loadLocalWorkspace()) ?? localLatest;
-          lastWrittenUpdatedAtRef.current = toUpload.updatedAt;
-          lastRemoteUpdatedAtRef.current = toUpload.updatedAt;
-          workspaceRef.current = toUpload;
-          setWorkspace(toUpload);
-          await saveFirebaseWorkspace(uid, toUpload);
-          markCloudSynced(uid, toUpload);
+          const outcome = await executeSafeCloudWrite({
+            localWorkspace: toUpload,
+            expectedRemoteUpdatedAt: null,
+            loadBaseWorkspace: loadSyncBaseWorkspace,
+            onBeforeMerge: async (lWs, rWs) => {
+              await pushLocalSafetySnapshot(lWs, 'first-upload-local');
+              await pushLocalSafetySnapshot(rWs, 'first-upload-remote');
+            },
+            attemptSave: (cand, exp) => saveFirebaseWorkspaceIfUnchanged(uid, cand, exp),
+          });
+          const finalWs = outcome.workspace;
+          lastWrittenUpdatedAtRef.current = finalWs.updatedAt;
+          lastRemoteUpdatedAtRef.current = finalWs.updatedAt;
+          lastCloudHandledDataSeqRef.current = dataMutationSeqRef.current;
+          workspaceRef.current = finalWs;
+          setWorkspace(finalWs);
+          await saveLocalWorkspace(finalWs);
+          markCloudSynced(uid, finalWs);
         }
 
         cloudReadyRef.current = true;
@@ -821,33 +969,13 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const snapshot = workspace;
       const snapshotDataSeq = dataMutationSeqRef.current;
       pendingCloudUserRef.current = user.uid;
-      cloudWriteTimer.current = window.setTimeout(async () => {
+      cloudWriteTimer.current = window.setTimeout(() => {
         cloudWriteTimer.current = null;
         pendingCloudUserRef.current = null;
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          setSyncStatus('offline');
-          return;
-        }
-        try {
-          lastWrittenUpdatedAtRef.current = snapshot.updatedAt;
-          lastRemoteUpdatedAtRef.current = snapshot.updatedAt;
-          lastCloudHandledDataSeqRef.current = snapshotDataSeq;
-          await saveFirebaseWorkspace(user.uid, snapshot);
-          markCloudSynced(user.uid, snapshot);
-          setSyncStatus('synced');
-          setSyncError(null);
-        } catch (err) {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            setSyncStatus('offline');
-            setSyncError(null);
-          } else {
-            setSyncStatus('error');
-            setSyncError(err instanceof Error ? err.message : 'Error al guardar en la nube');
-          }
-        }
+        void safeSyncWorkspaceToCloud(user.uid, snapshot, snapshotDataSeq);
       }, 400);
     }
-  }, [workspace, hydrated, user, markCloudSynced]);
+  }, [workspace, hydrated, user, safeSyncWorkspaceToCloud]);
 
   useEffect(() => {
     const flushNow = () => {
@@ -858,14 +986,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cloudWriteTimer.current = null;
         const uid = pendingCloudUserRef.current;
         pendingCloudUserRef.current = null;
-        lastWrittenUpdatedAtRef.current = latest.updatedAt;
-        void saveFirebaseWorkspace(uid, latest)
-          .then(() => {
-            markCloudSynced(uid, latest);
-          })
-          .catch(() => {
-            // Keep pending local marker so next reconnect/resume reconciles cleanly
-          });
+        void safeSyncWorkspaceToCloud(uid, latest, dataMutationSeqRef.current);
       }
     };
     const onVisibility = () => {
@@ -877,7 +998,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       window.removeEventListener('pagehide', flushNow);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [markCloudSynced]);
+  }, [safeSyncWorkspaceToCloud]);
 
   const isTemplateMode = workspace.activeMode === 'TEMPLATE';
 
@@ -1196,20 +1317,9 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSyncStatus('offline');
       return;
     }
-    setSyncStatus('syncing');
-    try {
-      const latest = workspaceRef.current;
-      lastWrittenUpdatedAtRef.current = latest.updatedAt;
-      lastRemoteUpdatedAtRef.current = latest.updatedAt;
-      await saveFirebaseWorkspace(user.uid, latest);
-      markCloudSynced(user.uid, latest);
-      setSyncStatus('synced');
-      setSyncError(null);
-    } catch (err) {
-      setSyncStatus('error');
-      setSyncError(err instanceof Error ? err.message : 'Error al sincronizar');
-    }
-  }, [user, markCloudSynced]);
+    // Always use conflict-safe merge + atomic transaction instead of blind overwrite!
+    await safeSyncWorkspaceToCloud(user.uid, workspaceRef.current, dataMutationSeqRef.current);
+  }, [user, safeSyncWorkspaceToCloud]);
 
   const reconcileCloudNow = useCallback(async () => {
     if (!userRef.current || !isFirebaseConfigured) return;

@@ -1083,3 +1083,77 @@ export function mergeWorkspaces3Way(
     cellConflicts: allConflicts,
   };
 }
+
+export interface SafeCloudWriteOutcome {
+  workspace: GradebookWorkspace;
+  mergedWithRemote: boolean;
+  hadDivergence: boolean;
+  cellConflicts: SyncCellConflict[];
+}
+
+/**
+ * Executes an optimistic, conflict-safe cloud write loop:
+ * - Never blindly overwrites a newer cloud workspace from a stale or sleeping tab.
+ * - Whenever `attemptSave` reports `DIVERGED` (remote `updatedAt` moved ahead), it
+ *   runs `mergeWorkspaces3Way` to preserve BOTH sides' columns, students, cells, and tasks,
+ *   then retries atomically against the latest remote `updatedAt`.
+ */
+export async function executeSafeCloudWrite(params: {
+  localWorkspace: GradebookWorkspace;
+  expectedRemoteUpdatedAt: string | null;
+  loadBaseWorkspace: () => Promise<GradebookWorkspace | null>;
+  onBeforeMerge?: (
+    localWs: GradebookWorkspace,
+    remoteWs: GradebookWorkspace
+  ) => Promise<void> | void;
+  attemptSave: (
+    candidate: GradebookWorkspace,
+    expectedRemoteUpdatedAt: string | null
+  ) => Promise<
+    | { status: 'SAVED'; workspace: GradebookWorkspace }
+    | { status: 'DIVERGED'; remoteWorkspace: GradebookWorkspace | null }
+  >;
+  maxAttempts?: number;
+}): Promise<SafeCloudWriteOutcome> {
+  const maxAttempts = Math.max(1, params.maxAttempts ?? 4);
+  let candidate = params.localWorkspace;
+  let expectedTs = params.expectedRemoteUpdatedAt;
+  let mergedWithRemote = false;
+  let hadDivergence = false;
+  let allConflicts: SyncCellConflict[] = [];
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await params.attemptSave(candidate, expectedTs);
+    if (res.status === 'SAVED') {
+      return {
+        workspace: res.workspace,
+        mergedWithRemote,
+        hadDivergence,
+        cellConflicts: allConflicts,
+      };
+    }
+
+    if (!res.remoteWorkspace) {
+      expectedTs = null;
+      continue;
+    }
+
+    if (params.onBeforeMerge) {
+      await params.onBeforeMerge(candidate, res.remoteWorkspace);
+    }
+
+    const baseWs = await params.loadBaseWorkspace();
+    const merged = mergeWorkspaces3Way(baseWs, candidate, res.remoteWorkspace);
+    candidate = merged.workspace;
+    expectedTs = res.remoteWorkspace.updatedAt;
+    mergedWithRemote = true;
+    hadDivergence = hadDivergence || merged.hadDivergence;
+    if (merged.cellConflicts.length > 0) {
+      allConflicts = merged.cellConflicts;
+    }
+  }
+
+  throw new Error(
+    'La nube recibió varios cambios simultáneos. Tus datos locales siguen a salvo; pulsa Sincronizar para reintentar.'
+  );
+}

@@ -6459,7 +6459,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                                           : isSlotColumnSelected(slot)
                                             ? 'col-cell-tint'
                                             : 'hover:brightness-98'
-                                      } ring-1 ring-inset ring-indigo-500/85`
+                                      }`
                                     : isFolderManual
                                       ? `${
                                           isStudentRowSelected
@@ -6467,7 +6467,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                                             : isSlotColumnSelected(slot)
                                               ? 'col-cell-tint'
                                               : 'hover:brightness-98'
-                                        } ring-1 ring-inset ring-amber-500/85`
+                                        }`
                                       : isStudentRowSelected
                                         ? 'student-row-cell-tint'
                                         : isSlotColumnSelected(slot)
@@ -6971,27 +6971,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                             ? 'cell-selected z-10'
                             : isInMultiSelection
                               ? 'cell-multi-selected z-10'
-                              : isEducamosOutdated
-                                ? `${
-                                    isStudentRowSelected
-                                      ? 'student-row-cell-tint'
-                                      : isColCellSelected
-                                        ? 'col-cell-tint'
-                                        : 'hover:brightness-98'
-                                  } ring-1 ring-inset ring-orange-500/80`
-                                : isManualRubricEdit
-                                  ? `${
-                                      isStudentRowSelected
-                                        ? 'student-row-cell-tint'
-                                        : isColCellSelected
-                                          ? 'col-cell-tint'
-                                          : 'hover:brightness-98'
-                                    } ring-1 ring-inset ring-amber-500/80`
-                                  : isStudentRowSelected
-                                    ? 'student-row-cell-tint'
-                                    : isColCellSelected
-                                      ? 'col-cell-tint'
-                                      : 'hover:brightness-98'
+                              : isStudentRowSelected
+                                ? 'student-row-cell-tint'
+                                : isColCellSelected
+                                  ? 'col-cell-tint'
+                                  : 'hover:brightness-98'
                         }`}
                       >
                         {/* Discreet corner indicator for cells changed after passing to Educamos */}
