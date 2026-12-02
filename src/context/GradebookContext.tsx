@@ -413,6 +413,14 @@ interface GradebookContextValue {
     filledCount: number;
     affectedColumnCount: number;
   };
+  importGradesToBookColumn: (params: {
+    bookId: string;
+    tabId: string;
+    target:
+      | { mode: 'NEW'; title: string; folderId: string | null; date?: string; color?: string }
+      | { mode: 'EXISTING'; columnId: string };
+    entries: Array<{ studentId: string; grade: number | null; comment?: string }>;
+  }) => { columnId: string; writtenCount: number } | null;
   restoreFolderCellCalculation: (studentId: string, folderId: string, bookId?: string) => void;
   restoreFolderCalculation: (folderId: string) => number;
   recalculateActiveBook: () => void;
@@ -4071,6 +4079,89 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     [mutateBookById]
   );
 
+  const importGradesToBookColumn = useCallback<
+    GradebookContextValue['importGradesToBookColumn']
+  >(
+    ({ bookId, tabId, target, entries }) => {
+      const ws = workspaceRef.current;
+      const targetBook = ws.classes.find((c) => c.id === bookId);
+      if (!targetBook) return null;
+      const targetTab = targetBook.tabs.find((t) => t.id === tabId);
+      if (!targetTab || targetTab.isLocked) return null;
+
+      let resolvedColId = '';
+      if (target.mode === 'NEW') {
+        resolvedColId = makeId('col');
+      } else {
+        const existing = targetTab.columns.find((c) => c.id === target.columnId);
+        if (!existing || existing.isLocked || existing.type === 'AVERAGE') return null;
+        resolvedColId = existing.id;
+      }
+
+      let writtenCount = 0;
+      mutateBookById(bookId, (book, curWs) => {
+        let nextTabs = book.tabs;
+        let targetCol: ColumnEntity | undefined;
+
+        if (target.mode === 'NEW') {
+          const newCol: ColumnEntity = {
+            id: resolvedColId,
+            folderId: target.folderId ?? null,
+            title: target.title.trim() || 'Plickers',
+            date: target.date?.trim() || undefined,
+            color: target.color ?? '#FFFFFF',
+            width: curWs.settings.defaultColumnWidth ?? 108,
+            orderIndex: targetTab.columns.length,
+            type: 'NUMERIC',
+            headerOrientation: 'HORIZONTAL',
+            isLocked: false,
+            minValue: 0,
+            maxValue: 10,
+            decimals: 2,
+            passThreshold: book.passThreshold ?? 5,
+            colorMode: 'CELL_BG',
+          };
+          targetCol = newCol;
+          nextTabs = book.tabs.map((t) => {
+            if (t.id !== tabId) return t;
+            const currentOrder = getCanonicalItemOrder(t);
+            const nextOrder =
+              newCol.folderId === null ? [...currentOrder, newCol.id] : currentOrder;
+            return syncTabOrderIndices({ ...t, columns: [...t.columns, newCol] }, nextOrder);
+          });
+        } else {
+          targetCol = book.tabs
+            .find((t) => t.id === tabId)
+            ?.columns.find((c) => c.id === resolvedColId);
+        }
+
+        if (!targetCol) return book;
+
+        const nextCells = { ...book.cells };
+        for (const entry of entries) {
+          const k = cellKey(entry.studentId, resolvedColId);
+          const cleanComment = (entry.comment ?? '').trim();
+          const clamped =
+            entry.grade !== null ? clampGradeForColumn(entry.grade, targetCol) : null;
+          if (clamped === null && !cleanComment) continue;
+          const prev = nextCells[k];
+          nextCells[k] = {
+            ...prev,
+            grade: clamped,
+            comment: cleanComment || (prev?.comment ?? ''),
+            pendingAdjustment: clamped !== null ? undefined : prev?.pendingAdjustment,
+          };
+          writtenCount += 1;
+        }
+
+        return recalculateBook({ ...book, tabs: nextTabs, cells: nextCells }, curWs.rubrics);
+      });
+
+      return { columnId: resolvedColId, writtenCount };
+    },
+    [mutateBookById]
+  );
+
   const restoreFolderCellCalculation = useCallback<
     GradebookContextValue['restoreFolderCellCalculation']
   >(
@@ -4724,6 +4815,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     clearCell,
     clearMultipleCells,
     fillEmptyGradesWithNP,
+    importGradesToBookColumn,
     restoreFolderCellCalculation,
     restoreFolderCalculation,
     recalculateActiveBook,

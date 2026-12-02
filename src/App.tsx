@@ -20,6 +20,7 @@ import { CellEditModal } from './components/modals/CellEditModal';
 import { ColumnModal } from './components/modals/ColumnModal';
 import { CopyColumnsModal } from './components/modals/CopyColumnsModal';
 import { FolderModal } from './components/modals/FolderModal';
+import { PlickersImportModal } from './components/modals/PlickersImportModal';
 import { RubricBuilderModal, RubricGraderModal } from './components/modals/RubricModals';
 import { StudentGroupsModal } from './components/modals/StudentGroupsModal';
 import { StudentModal } from './components/modals/StudentModal';
@@ -113,6 +114,7 @@ const CuadernoShell: React.FC = () => {
     initialGroupName?: string | null;
   }>({ open: false, initialGroupName: null });
   const [showBackupModal, setShowBackupModal] = useState(false);
+  const [showPlickersModal, setShowPlickersModal] = useState(false);
   const [copyColumnsModal, setCopyColumnsModal] = useState<{
     open: boolean;
     columnIds: string[];
@@ -246,6 +248,7 @@ const CuadernoShell: React.FC = () => {
                     setRubricGraderTarget({ student, column, groupBatch: groupBatch ?? null })
                   }
                   onOpenLomloeManager={() => setShowLomloeModal(true)}
+                  onOpenPlickersImport={() => setShowPlickersModal(true)}
                 />
               </main>
             </>
@@ -321,6 +324,11 @@ const CuadernoShell: React.FC = () => {
       <BackupModal
         open={showBackupModal}
         onClose={() => setShowBackupModal(false)}
+      />
+
+      <PlickersImportModal
+        open={showPlickersModal}
+        onClose={() => setShowPlickersModal(false)}
       />
 
       <CellEditModal

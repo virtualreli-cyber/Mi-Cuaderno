@@ -27,6 +27,7 @@ import {
   Copy,
   Eraser,
   EyeOff,
+  FileSpreadsheet,
   FileX2,
   FolderOutput,
   FolderPlus,
@@ -143,6 +144,7 @@ interface GradebookGridProps {
     groupBatch?: { groupName: string; studentIds: string[] } | null
   ) => void;
   onOpenLomloeManager?: () => void;
+  onOpenPlickersImport?: () => void;
 }
 
 const RUBRIC_CRIT_SEP = '::crit::';
@@ -265,6 +267,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   onOpenCellModal,
   onOpenRubricGrader,
   onOpenLomloeManager,
+  onOpenPlickersImport,
 }) => {
   const device = useDeviceProfile();
   const touchDoubleTap = useTouchDoubleTap();
@@ -4832,6 +4835,19 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       <LayoutGrid className="w-3.5 h-3.5 text-purple-600" />
                       <span>Columna Rúbrica</span>
                     </button>
+                    {onOpenPlickersImport && !activeBook.isTemplate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddColMenu(false);
+                          onOpenPlickersImport();
+                        }}
+                        className="w-full px-3.5 py-2 hover:bg-teal-50/70 flex items-center gap-2 text-teal-800 font-semibold"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600" />
+                        <span>Importar Plickers (CSV)</span>
+                      </button>
+                    )}
                     <hr className="my-1.5 border-slate-100" />
                     {!newFolderMode ? (
                       <button
