@@ -4,6 +4,7 @@ import {
   ArrowDownUp,
   ArrowRightLeft,
   Calculator,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronsLeft,
@@ -11,6 +12,7 @@ import {
   ClipboardCopy,
   Copy,
   FileX2,
+  Filter,
   Folder,
   FolderOutput,
   LayoutGrid,
@@ -22,6 +24,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { blendWithWhite } from '../../constants/colors';
+import {
+  COLUMN_FILTER_BASE_CRITERIA,
+  COLUMN_FILTER_EXTRA_CRITERIA,
+  FOLDER_FILTER_CRITERIA,
+  getCriterionLabel,
+  type ColumnFilterCriterion,
+  type FolderFilterCriterion,
+} from '../../engine/studentFilters';
 import type { ColumnEntity, ColumnType, FolderEntity, TabEntity } from '../../types/gradebook';
 
 export type HeaderContextMenuTarget =
@@ -31,6 +41,8 @@ export type HeaderContextMenuTarget =
       selectedColIds: string[];
       emptyNpCount: number;
       canEditGrades: boolean;
+      filterCounts: Record<ColumnFilterCriterion, number>;
+      activeFilterCriteria: Set<ColumnFilterCriterion>;
       x: number;
       y: number;
     }
@@ -40,6 +52,9 @@ export type HeaderContextMenuTarget =
       childCols: ColumnEntity[];
       emptyFolderNpCount: number;
       editableChildColIds: string[];
+      passThreshold: number;
+      filterCounts: Record<FolderFilterCriterion, number>;
+      activeFilterCriteria: Set<ColumnFilterCriterion>;
       x: number;
       y: number;
     };
@@ -65,6 +80,12 @@ interface HeaderContextMenuProps {
   onToggleFolderCollapse: (folder: FolderEntity) => void;
   onCopyFolderGrades: (folder: FolderEntity, childCols: ColumnEntity[]) => void;
   onDeleteFolder: (folder: FolderEntity) => void;
+  onToggleTargetFilter: (
+    targetKind: 'COL' | 'FOLDER',
+    targetId: string,
+    criterion: ColumnFilterCriterion
+  ) => void;
+  onClearTargetFilter: (targetKind: 'COL' | 'FOLDER', targetId: string) => void;
 }
 
 export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
@@ -88,13 +109,17 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
   onToggleFolderCollapse,
   onCopyFolderGrades,
   onDeleteFolder,
+  onToggleTargetFilter,
+  onClearTargetFilter,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: -9999, top: -9999 });
   const [moveTabExpanded, setMoveTabExpanded] = useState(false);
+  const [filterExpanded, setFilterExpanded] = useState(false);
 
   useEffect(() => {
     setMoveTabExpanded(false);
+    setFilterExpanded(false);
   }, [target]);
 
   // Measure actual rendered size and clamp cleanly within the viewport
@@ -120,7 +145,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
     top = Math.max(pad, Math.min(vh - h - pad, top));
 
     setPos({ left, top });
-  }, [target, moveTabExpanded]);
+  }, [target, moveTabExpanded, filterExpanded]);
 
   // Move focus to first menuitem on open and handle Escape
   useEffect(() => {
@@ -406,6 +431,104 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                       <span>Copiar notas (A–Z)</span>
                     </span>
                   </button>
+
+                  <div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-expanded={filterExpanded}
+                      onClick={() => setFilterExpanded((v) => !v)}
+                      className={itemBtnClass}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Filter
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            target.activeFilterCriteria.size > 0
+                              ? 'text-blue-600'
+                              : 'text-sky-600'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>Filtrar alumnos</span>
+                        {target.activeFilterCriteria.size > 0 && (
+                          <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px] font-bold tabular-nums">
+                            {target.activeFilterCriteria.size}
+                          </span>
+                        )}
+                      </span>
+                      {filterExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                      )}
+                    </button>
+                    {filterExpanded && (
+                      <div className="mx-2 my-1 p-1 rounded-xl bg-slate-50 border border-slate-200/80 space-y-0.5">
+                        {[
+                          ...COLUMN_FILTER_BASE_CRITERIA,
+                          ...COLUMN_FILTER_EXTRA_CRITERIA.filter(
+                            (c) =>
+                              target.filterCounts[c] > 0 ||
+                              target.activeFilterCriteria.has(c)
+                          ),
+                        ].map((criterion) => {
+                          const count = target.filterCounts[criterion];
+                          const isActive = target.activeFilterCriteria.has(criterion);
+                          const isEmpty = count === 0 && !isActive;
+                          return (
+                            <button
+                              key={criterion}
+                              type="button"
+                              role="menuitem"
+                              disabled={isEmpty}
+                              onClick={() => {
+                                onToggleTargetFilter('COL', col.id, criterion);
+                                onClose();
+                              }}
+                              className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 text-[11.5px] transition-colors ${
+                                isActive
+                                  ? 'bg-blue-600 text-white font-semibold'
+                                  : isEmpty
+                                    ? 'text-slate-400 cursor-not-allowed'
+                                    : 'hover:bg-blue-50 hover:text-blue-950 font-medium text-slate-700'
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                {isActive && (
+                                  <Check className="w-3 h-3 shrink-0 stroke-[2.75]" aria-hidden="true" />
+                                )}
+                                <span className="truncate">
+                                  {getCriterionLabel(criterion, col.passThreshold)}
+                                </span>
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums shrink-0 ${
+                                  isActive
+                                    ? 'bg-white/25 text-white'
+                                    : 'bg-white border border-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                        {target.activeFilterCriteria.size > 0 && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onClearTargetFilter('COL', col.id);
+                              onClose();
+                            }}
+                            className="w-full px-2 py-1 rounded-lg text-left text-[11px] font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                          >
+                            Quitar filtro de esta columna
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
 
@@ -614,6 +737,97 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                   <span>Copiar notas resumen (A–Z)</span>
                 </span>
               </button>
+
+              <div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-expanded={filterExpanded}
+                  onClick={() => setFilterExpanded((v) => !v)}
+                  className={itemBtnClass}
+                >
+                  <span className="flex items-center gap-2">
+                    <Filter
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        target.activeFilterCriteria.size > 0
+                          ? 'text-blue-600'
+                          : 'text-sky-600'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>Filtrar alumnos</span>
+                    {target.activeFilterCriteria.size > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px] font-bold tabular-nums">
+                        {target.activeFilterCriteria.size}
+                      </span>
+                    )}
+                  </span>
+                  {filterExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                  )}
+                </button>
+                {filterExpanded && (
+                  <div className="mx-2 my-1 p-1 rounded-xl bg-slate-50 border border-slate-200/80 space-y-0.5">
+                    {FOLDER_FILTER_CRITERIA.map((criterion) => {
+                      const count = target.filterCounts[criterion];
+                      const isActive = target.activeFilterCriteria.has(criterion);
+                      const isEmpty = count === 0 && !isActive;
+                      return (
+                        <button
+                          key={criterion}
+                          type="button"
+                          role="menuitem"
+                          disabled={isEmpty}
+                          onClick={() => {
+                            onToggleTargetFilter('FOLDER', folder.id, criterion);
+                            onClose();
+                          }}
+                          className={`w-full px-2 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 text-[11.5px] transition-colors ${
+                            isActive
+                              ? 'bg-blue-600 text-white font-semibold'
+                              : isEmpty
+                                ? 'text-slate-400 cursor-not-allowed'
+                                : 'hover:bg-blue-50 hover:text-blue-950 font-medium text-slate-700'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            {isActive && (
+                              <Check className="w-3 h-3 shrink-0 stroke-[2.75]" aria-hidden="true" />
+                            )}
+                            <span className="truncate">
+                              {getCriterionLabel(criterion, target.passThreshold)}
+                            </span>
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums shrink-0 ${
+                              isActive
+                                ? 'bg-white/25 text-white'
+                                : 'bg-white border border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {target.activeFilterCriteria.size > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onClearTargetFilter('FOLDER', folder.id);
+                          onClose();
+                        }}
+                        className="w-full px-2 py-1 rounded-lg text-left text-[11px] font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                      >
+                        Quitar filtro de esta carpeta
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
 
               {editableChildColIds.length > 0 && (
                 <button

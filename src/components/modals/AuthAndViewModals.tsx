@@ -72,7 +72,6 @@ export const AuthModal: React.FC<{ open: boolean; onClose: () => void }> = ({
     sendPasswordReset,
     signInWithGoogle,
     signOutGoogle,
-    pushLocalToCloud,
     reconcileCloudNow,
     resolveSyncConflict,
     dismissSyncConflicts,
@@ -308,40 +307,22 @@ export const AuthModal: React.FC<{ open: boolean; onClose: () => void }> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={busy || !isOnline}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await reconcileCloudNow();
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="w-full py-2.5 px-3 rounded-xl bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-1.5"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Combinar y sincronizar</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy || !isOnline}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await pushLocalToCloud();
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="w-full py-2.5 px-3 rounded-xl border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50 flex items-center justify-center gap-1.5"
-              >
-                <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Sobrescribir nube</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={busy || !isOnline}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await reconcileCloudNow();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="w-full py-2.5 px-3 rounded-xl bg-blue-600 text-white font-semibold hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Combinar y sincronizar</span>
+            </button>
           </div>
         ) : (
           <div className="space-y-4">

@@ -29,6 +29,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileX2,
+  Filter,
   FolderOutput,
   FolderPlus,
   GripVertical,
@@ -96,6 +97,22 @@ import {
 } from '../../engine/lomloe';
 import { getTabDisplayOrder, type DragItemPayload } from '../../engine/tabLayout';
 import {
+  applyStudentFilterToGrid,
+  clearRulesForTarget,
+  countColumnFilterMatches,
+  countFolderFilterMatches,
+  EMPTY_STUDENT_FILTER,
+  getActiveCriteriaForTarget,
+  hasActiveStudentFilter,
+  pruneStudentFilterForTab,
+  removeFilterRuleById,
+  toggleStudentInFilter,
+  toggleTargetFilterRule,
+  type ColumnFilterCriterion,
+  type FolderFilterCriterion,
+  type StudentFilterState,
+} from '../../engine/studentFilters';
+import {
   cellKey,
   type ColumnEntity,
   type ColumnSummaryMetric,
@@ -126,6 +143,13 @@ import {
   PersonalNotePopover,
   type PersonalNoteEditorState,
 } from './PersonalNotePopover';
+import {
+  ActiveStudentFilterBar,
+  ColumnFilterPopover,
+  StudentPickerPopover,
+  type AnchorRect,
+  type ColumnFilterPopoverState,
+} from './StudentFilterPopovers';
 
 interface GradebookGridProps {
   searchQuery: string;
@@ -380,6 +404,10 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     | { kind: 'FOLDER'; folderId: string; x: number; y: number }
     | null
   >(null);
+  const [studentFilter, setStudentFilter] = useState<StudentFilterState>(EMPTY_STUDENT_FILTER);
+  const [columnFilterPopover, setColumnFilterPopover] =
+    useState<ColumnFilterPopoverState | null>(null);
+  const [studentPickerAnchor, setStudentPickerAnchor] = useState<AnchorRect | null>(null);
   const [moveTabPopover, setMoveTabPopover] = useState<{
     columnIds: string[];
     bottom: number;
@@ -834,11 +862,23 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     setEducamosMenu(null);
     setHeaderContextMenu(null);
     setMoveTabPopover(null);
+    setColumnFilterPopover(null);
+    setStudentPickerAnchor(null);
     setBatchAdjustState(null);
     setTouchMultiSelect(false);
     setEditingGroup(null);
     setExpandedRubricIds(new Set());
   }, [activeBook?.id, activeTab?.id]);
+
+  // Reset student filters when switching class (keep pinned students when switching tabs of the same class!)
+  useEffect(() => {
+    setStudentFilter(EMPTY_STUDENT_FILTER);
+  }, [activeBook?.id]);
+
+  // Drop column/folder rules that do not exist in the newly selected tab, preserving pinned studentIds
+  useEffect(() => {
+    setStudentFilter((prev) => pruneStudentFilterForTab(prev, activeBook, activeTab));
+  }, [activeBook, activeTab]);
 
   // Clear stale selectedColumnTarget if that column/folder was deleted & keep multi-column selection synced
   useEffect(() => {
@@ -965,6 +1005,61 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     el.style.height = `${Math.min(200, Math.max(38, el.scrollHeight))}px`;
   }, [inlineEdit?.draft, inlineEditRect]);
 
+  const allActiveStudents = useMemo(
+    () => (activeBook ? activeBook.students.filter((s) => !s.isHidden) : []),
+    [activeBook]
+  );
+
+  const effectiveStudentFilter = useMemo(
+    () => pruneStudentFilterForTab(studentFilter, activeBook, activeTab),
+    [studentFilter, activeBook, activeTab]
+  );
+
+  const isStudentFilterActive = hasActiveStudentFilter(effectiveStudentFilter);
+
+  const handleToggleStudentFilter = useCallback(
+    (studentId: string, additive = false) => {
+      setStudentFilter((prev) => toggleStudentInFilter(prev, studentId, additive));
+    },
+    []
+  );
+
+  const handleToggleTargetFilter = useCallback(
+    (
+      targetKind: 'COL' | 'FOLDER',
+      targetId: string,
+      criterion: ColumnFilterCriterion
+    ) => {
+      setStudentFilter((prev) =>
+        targetKind === 'COL'
+          ? toggleTargetFilterRule(prev, {
+              targetKind: 'COL',
+              columnId: targetId,
+              criterion,
+            })
+          : toggleTargetFilterRule(prev, {
+              targetKind: 'FOLDER',
+              folderId: targetId,
+              criterion: criterion as FolderFilterCriterion,
+            })
+      );
+    },
+    []
+  );
+
+  const handleClearTargetFilter = useCallback(
+    (targetKind: 'COL' | 'FOLDER', targetId: string) => {
+      setStudentFilter((prev) => clearRulesForTarget(prev, targetKind, targetId));
+    },
+    []
+  );
+
+  const handleClearAllStudentFilters = useCallback(() => {
+    setStudentFilter(EMPTY_STUDENT_FILTER);
+    setColumnFilterPopover(null);
+    setStudentPickerAnchor(null);
+  }, []);
+
   // Filtered, sorted & optionally grouped students + group categories
   const { groupBuckets, visibleStudents, effectiveGroups, groupCategories, activeGroupCategory } =
     useMemo(() => {
@@ -978,15 +1073,21 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         };
       }
       const organized = organizeStudentsForGrid(activeBook, activeTab, searchQuery);
+      const filteredGrid = applyStudentFilterToGrid(
+        organized,
+        activeBook,
+        activeTab,
+        effectiveStudentFilter
+      );
       const { categories, activeCategory } = ensureGroupCategories(activeBook);
       return {
-        groupBuckets: organized.groups,
-        visibleStudents: organized.visibleStudents,
+        groupBuckets: filteredGrid.groups,
+        visibleStudents: filteredGrid.visibleStudents,
         effectiveGroups: getEffectiveBookGroups(activeBook),
         groupCategories: categories,
         activeGroupCategory: activeCategory,
       };
-    }, [activeBook, activeTab, searchQuery]);
+    }, [activeBook, activeTab, searchQuery, effectiveStudentFilter]);
 
   const normalizedRubricById = useMemo(() => {
     const map = new Map<string, RubricEntity>();
@@ -3650,6 +3751,69 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             <Copy style={baseSmallIconStyle} />
           </button>
 
+          {/* Discreet 1-click Column Filter button (stays visible in blue when column has active filter) */}
+          {(() => {
+            const activeColCriteriaCount = getActiveCriteriaForTarget(
+              effectiveStudentFilter,
+              'COL',
+              col.id
+            ).size;
+            const isColFilterOpen =
+              columnFilterPopover?.kind === 'COL' && columnFilterPopover.colId === col.id;
+            const hasColFilter = activeColCriteriaCount > 0;
+            return (
+              <button
+                type="button"
+                data-col-filter-btn={col.id}
+                aria-expanded={isColFilterOpen}
+                aria-pressed={hasColFilter}
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setColumnFilterPopover((prev) =>
+                    prev?.kind === 'COL' && prev.colId === col.id
+                      ? null
+                      : {
+                          kind: 'COL',
+                          colId: col.id,
+                          rect: {
+                            top: r.top,
+                            bottom: r.bottom,
+                            left: r.left,
+                            right: r.right,
+                          },
+                        }
+                  );
+                }}
+                title={
+                  hasColFilter
+                    ? `Filtro activo en «${col.title}» (${activeColCriteriaCount}) · Pulsa para cambiar o quitar`
+                    : `Filtrar alumnos por «${col.title}» (sin nota, suspendidos, con comentario…)`
+                }
+                aria-label={`Filtrar alumnos por columna ${col.title}`}
+                className={`absolute bottom-1.5 right-1 z-20 h-5 ${
+                  hasColFilter ? 'px-1' : 'w-5'
+                } rounded-md border flex items-center justify-center gap-0.5 text-[9.5px] font-extrabold leading-none shadow-2xs transition-all ${
+                  hasColFilter
+                    ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
+                    : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
+                        isColSelected || isColFilterOpen || device.isTouch
+                          ? 'opacity-90'
+                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                      }`
+                }`}
+              >
+                <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                {activeColCriteriaCount > 1 && (
+                  <span className="tabular-nums">{activeColCriteriaCount}</span>
+                )}
+              </button>
+            );
+          })()}
+
           <div
             style={{
               height: Math.max(24, unzoomedCellH - 8),
@@ -3776,6 +3940,25 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
   return (
     <div className="flex-1 min-h-0 relative flex flex-col bg-slate-50">
+      {isStudentFilterActive && (
+        <ActiveStudentFilterBar
+          book={activeBook}
+          tab={activeTab}
+          filter={effectiveStudentFilter}
+          nameFormat={workspace.settings.nameFormat}
+          visibleCount={visibleStudents.length}
+          totalCount={totalActiveStudents}
+          onRemoveStudent={(sid) => handleToggleStudentFilter(sid, true)}
+          onRemoveRule={(ruleId) =>
+            setStudentFilter((prev) => removeFilterRuleById(prev, ruleId))
+          }
+          onClearAll={handleClearAllStudentFilters}
+          onOpenStudentPicker={(rect) =>
+            setStudentPickerAnchor((prev) => (prev ? null : rect))
+          }
+          onOpenColumnFilter={(state) => setColumnFilterPopover(state)}
+        />
+      )}
       <div className="flex-1 min-h-0 relative flex flex-col">
       <div
         ref={wrapperRef}
@@ -3929,6 +4112,38 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     <div className="flex items-center gap-0.5 shrink-0 ml-auto">
                       <button
                         type="button"
+                        data-student-header-filter-btn="true"
+                        aria-pressed={isStudentFilterActive}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const r = e.currentTarget.getBoundingClientRect();
+                          setStudentPickerAnchor((prev) =>
+                            prev
+                              ? null
+                              : {
+                                  top: r.top,
+                                  bottom: r.bottom,
+                                  left: r.left,
+                                  right: r.right,
+                                }
+                          );
+                        }}
+                        title={
+                          isStudentFilterActive
+                            ? `Filtro activo (${visibleStudents.length} de ${totalActiveStudents} alumnos) · Pulsa para elegir alumnos`
+                            : 'Filtrar alumnos específicos de esta clase'
+                        }
+                        aria-label="Filtrar alumnos"
+                        className={`relative p-1 rounded-lg border flex items-center justify-center shadow-2xs shrink-0 transition-colors ${
+                          isStudentFilterActive
+                            ? 'bg-blue-600 border-blue-700 text-white hover:bg-blue-700'
+                            : 'bg-white/90 border-slate-300 hover:border-blue-400 hover:text-blue-700 text-slate-600'
+                        }`}
+                      >
+                        <Filter style={iconStyle} />
+                      </button>
+                      <button
+                        type="button"
                         data-notes-column-toggle="true"
                         aria-pressed={showNotesColumn}
                         onClick={(e) => {
@@ -4021,7 +4236,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       )}
                     </div>
                     <div className="text-[0.82em] text-slate-600 whitespace-normal break-words">
-                      {totalActiveStudents} alumnos
+                      {isStudentFilterActive ? (
+                        <span className="font-bold text-blue-700">
+                          {visibleStudents.length} de {totalActiveStudents} alumnos
+                        </span>
+                      ) : (
+                        <>{totalActiveStudents} alumnos</>
+                      )}
                       {effectiveGroups.length > 0 ? ` · ${effectiveGroups.length} grupos` : ''}
                     </div>
                     {!activeBook.isTemplate && activeBook.tutor?.trim() && (
@@ -5001,6 +5222,65 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         <Copy style={baseSmallIconStyle} />
                       </button>
 
+                      {/* 1-click Filter Folder Summary button */}
+                      {(() => {
+                        const activeFldCriteriaCount = getActiveCriteriaForTarget(
+                          effectiveStudentFilter,
+                          'FOLDER',
+                          folder.id
+                        ).size;
+                        const isFldFilterOpen =
+                          columnFilterPopover?.kind === 'FOLDER' &&
+                          columnFilterPopover.folderId === folder.id;
+                        const hasFldFilter = activeFldCriteriaCount > 0;
+                        return (
+                          <button
+                            type="button"
+                            data-folder-filter-btn={folder.id}
+                            aria-expanded={isFldFilterOpen}
+                            aria-pressed={hasFldFilter}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setColumnFilterPopover((prev) =>
+                                prev?.kind === 'FOLDER' && prev.folderId === folder.id
+                                  ? null
+                                  : {
+                                      kind: 'FOLDER',
+                                      folderId: folder.id,
+                                      rect: {
+                                        top: r.top,
+                                        bottom: r.bottom,
+                                        left: r.left,
+                                        right: r.right,
+                                      },
+                                    }
+                              );
+                            }}
+                            title={
+                              hasFldFilter
+                                ? `Filtro activo en carpeta «${folder.title}» · Pulsa para cambiar o quitar`
+                                : `Filtrar alumnos por la nota resumen de «${folder.title}»`
+                            }
+                            aria-label={`Filtrar alumnos por carpeta ${folder.title}`}
+                            className={`absolute bottom-1.5 right-1 z-20 h-5 w-5 rounded-md border flex items-center justify-center shadow-2xs transition-all ${
+                              hasFldFilter
+                                ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
+                                : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
+                                    isFldSelected || isFldFilterOpen || device.isTouch
+                                      ? 'opacity-90'
+                                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                  }`
+                            }`}
+                          >
+                            <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                          </button>
+                        );
+                      })()}
+
                       <div
                         style={{
                           height: Math.max(24, unzoomedFldSummaryH - 8),
@@ -5470,13 +5750,33 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
         {/* STUDENT ROWS */}
         <tbody>
-          {totalActiveStudents === 0 || (visibleStudents.length === 0 && !activeBook.groupByGroups) ? (
+          {totalActiveStudents === 0 || (visibleStudents.length === 0 && (!activeBook.groupByGroups || isStudentFilterActive || searchQuery.trim().length > 0)) ? (
             <tr>
               <td
                 colSpan={displaySlots.length + 2 + extraColCount}
                 className="py-12 text-center text-sm text-slate-500 bg-white"
               >
-                No hay alumnos visibles. Pulsa <strong>+</strong> en la esquina superior izquierda para añadir alumnado.
+                {totalActiveStudents === 0 ? (
+                  <>
+                    No hay alumnos visibles. Pulsa <strong>+</strong> en la esquina superior izquierda para añadir alumnado.
+                  </>
+                ) : isStudentFilterActive ? (
+                  <div className="inline-flex flex-col items-center gap-2.5">
+                    <span className="text-slate-600 font-medium">
+                      Ningún alumno cumple el filtro actual.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearAllStudentFilters}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Quitar filtros</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>Ningún alumno coincide con la búsqueda actual.</>
+                )}
               </td>
             </tr>
           ) : (() => {
@@ -6047,7 +6347,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       onEditStudent(student);
                     }}
                     title={`${displayName} — 1 clic: seleccionar fila · Doble clic o clic derecho: abrir ficha del alumno`}
-                    className={`sticky left-0 z-20 border-r-2 border-b border-slate-200 px-2.5 py-1 text-left font-normal relative cursor-pointer ${
+                    className={`sticky left-0 z-20 border-r-2 border-b border-slate-200 px-2.5 py-1 text-left font-normal relative cursor-pointer group/strow ${
                       studentFill ? 'student-row-colored' : ''
                     } ${isStudentRowSelected ? 'student-row-selected' : ''}`}
                   >
@@ -6152,6 +6452,54 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                           )}
                         </div>
                       )}
+
+                      {/* 1-click single-student filter button directly on the student row */}
+                      {(() => {
+                        const isPinned = effectiveStudentFilter.studentIds.includes(student.id);
+                        const isOnlyThisStudent =
+                          isPinned &&
+                          effectiveStudentFilter.studentIds.length === 1 &&
+                          effectiveStudentFilter.rules.length === 0;
+                        return (
+                          <button
+                            type="button"
+                            data-student-row-filter-btn={student.id}
+                            aria-pressed={isPinned}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onPointerUp={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+                              handleToggleStudentFilter(student.id, additive);
+                            }}
+                            title={
+                              isOnlyThisStudent
+                                ? `Mostrando solo a ${displayName} · 1 clic para quitar filtro`
+                                : isPinned
+                                  ? `${displayName} incluido en el filtro · Clic para ver solo a este alumno · Shift+clic para quitarlo`
+                                  : `Ver solo las notas de ${displayName} (Shift+clic para añadir varios alumnos)`
+                            }
+                            aria-label={
+                              isOnlyThisStudent
+                                ? `Quitar filtro de ${displayName}`
+                                : `Filtrar solo a ${displayName}`
+                            }
+                            className={`w-[19px] h-[19px] rounded-md border flex items-center justify-center shrink-0 transition-all ${
+                              isPinned
+                                ? 'bg-blue-600 border-blue-700 text-white opacity-100 shadow-2xs hover:bg-blue-700'
+                                : `bg-white/85 border-slate-300/80 text-slate-500 hover:bg-blue-600 hover:border-blue-700 hover:text-white ${
+                                    isStudentRowSelected || device.isTouch
+                                      ? 'opacity-80'
+                                      : 'opacity-0 group-hover/strow:opacity-100 focus:opacity-100'
+                                  }`
+                            }`}
+                          >
+                            <Filter className="w-[10.5px] h-[10.5px]" aria-hidden="true" />
+                          </button>
+                        );
+                      })()}
 
                       <span
                         className={`text-[0.83em] tabular-nums shrink-0 ${
@@ -9028,6 +9376,27 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Ficha de {st.firstName}</span>
               </button>
+              {(() => {
+                const isOnlyThis =
+                  effectiveStudentFilter.rules.length === 0 &&
+                  effectiveStudentFilter.studentIds.length === 1 &&
+                  effectiveStudentFilter.studentIds[0] === st.id;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStudentFilter(st.id, false)}
+                    aria-pressed={isOnlyThis}
+                    className={`min-h-[38px] px-2.5 rounded-xl border flex items-center gap-1.5 shrink-0 transition-colors ${
+                      isOnlyThis
+                        ? 'bg-blue-600 border-blue-700 text-white'
+                        : 'border-blue-200 bg-blue-50 text-blue-900'
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isOnlyThis ? 'Ver todos' : 'Solo este alumno'}</span>
+                  </button>
+                );
+              })()}
               <div
                 aria-label="Color de relleno de la fila"
                 className="flex items-center gap-1 px-1.5 py-1 rounded-xl border border-slate-200 bg-slate-50 shrink-0"
@@ -9770,6 +10139,32 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Ficha</span>
             </button>
+            {(() => {
+              const isOnlyThis =
+                effectiveStudentFilter.rules.length === 0 &&
+                effectiveStudentFilter.studentIds.length === 1 &&
+                effectiveStudentFilter.studentIds[0] === st.id;
+              return (
+                <button
+                  type="button"
+                  onClick={() => handleToggleStudentFilter(st.id, false)}
+                  aria-pressed={isOnlyThis}
+                  title={
+                    isOnlyThis
+                      ? 'Quitar filtro y mostrar toda la clase'
+                      : 'Ver solo las notas de este alumno'
+                  }
+                  className={`px-2.5 py-1 rounded-xl border flex items-center gap-1 shrink-0 transition-colors ${
+                    isOnlyThis
+                      ? 'border-blue-700 bg-blue-600 hover:bg-blue-700 text-white'
+                      : 'border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900'
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isOnlyThis ? 'Quitar filtro' : 'Solo alumno'}</span>
+                </button>
+              );
+            })()}
             <div
               aria-label="Color de relleno de la fila"
               className="flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-xl border border-slate-200 bg-slate-50/90 shrink-0"
@@ -9952,6 +10347,45 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Copiar</span>
               </button>
+              {(() => {
+                const activeCount = getActiveCriteriaForTarget(
+                  effectiveStudentFilter,
+                  'COL',
+                  col.id
+                ).size;
+                return (
+                  <button
+                    type="button"
+                    data-col-bar-filter-btn="true"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setColumnFilterPopover((prev) =>
+                        prev?.kind === 'COL' && prev.colId === col.id
+                          ? null
+                          : {
+                              kind: 'COL',
+                              colId: col.id,
+                              rect: {
+                                top: r.top,
+                                bottom: r.bottom,
+                                left: r.left,
+                                right: r.right,
+                              },
+                            }
+                      );
+                    }}
+                    title="Filtrar alumnos por criterios de esta columna"
+                    className={`px-2.5 py-1 rounded-xl border flex items-center gap-1 shrink-0 transition-colors ${
+                      activeCount > 0
+                        ? 'border-blue-700 bg-blue-600 hover:bg-blue-700 text-white'
+                        : 'border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{activeCount > 0 ? `Filtro (${activeCount})` : 'Filtrar'}</span>
+                  </button>
+                );
+              })()}
               {onCopyColumnsToClass && (
                 <button
                   type="button"
@@ -10093,6 +10527,45 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Copiar</span>
             </button>
+            {(() => {
+              const activeCount = getActiveCriteriaForTarget(
+                effectiveStudentFilter,
+                'FOLDER',
+                folder.id
+              ).size;
+              return (
+                <button
+                  type="button"
+                  data-folder-bar-filter-btn="true"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setColumnFilterPopover((prev) =>
+                      prev?.kind === 'FOLDER' && prev.folderId === folder.id
+                        ? null
+                        : {
+                            kind: 'FOLDER',
+                            folderId: folder.id,
+                            rect: {
+                              top: r.top,
+                              bottom: r.bottom,
+                              left: r.left,
+                              right: r.right,
+                            },
+                          }
+                    );
+                  }}
+                  title="Filtrar alumnos por la nota resumen de esta carpeta"
+                  className={`px-2.5 py-1 rounded-xl border flex items-center gap-1 shrink-0 transition-colors ${
+                    activeCount > 0
+                      ? 'border-blue-700 bg-blue-600 hover:bg-blue-700 text-white'
+                      : 'border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{activeCount > 0 ? `Filtro (${activeCount})` : 'Filtrar'}</span>
+                </button>
+              );
+            })()}
             {editableFolderColIds.length > 0 && (
               <button
                 type="button"
@@ -10340,6 +10813,12 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               selectedColIds: colSelIds,
               emptyNpCount,
               canEditGrades,
+              filterCounts: countColumnFilterMatches(activeBook, col, allActiveStudents),
+              activeFilterCriteria: getActiveCriteriaForTarget(
+                effectiveStudentFilter,
+                'COL',
+                col.id
+              ),
               x: headerContextMenu.x,
               y: headerContextMenu.y,
             };
@@ -10365,6 +10844,18 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               childCols,
               emptyFolderNpCount,
               editableChildColIds,
+              passThreshold: activeBook.passThreshold,
+              filterCounts: countFolderFilterMatches(
+                activeBook,
+                folder,
+                childCols,
+                allActiveStudents
+              ),
+              activeFilterCriteria: getActiveCriteriaForTarget(
+                effectiveStudentFilter,
+                'FOLDER',
+                folder.id
+              ),
               x: headerContextMenu.x,
               y: headerContextMenu.y,
             };
@@ -10432,9 +10923,89 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               deleteFolder(activeTab.id, folder.id);
               showCopyToast(`Carpeta «${folder.title}» deshecha`);
             }}
+            onToggleTargetFilter={(targetKind, targetId, criterion) =>
+              handleToggleTargetFilter(targetKind, targetId, criterion)
+            }
+            onClearTargetFilter={(targetKind, targetId) =>
+              handleClearTargetFilter(targetKind, targetId)
+            }
           />
         );
       })()}
+
+      {/* Column / Folder Student Filter Criteria Popover */}
+      {columnFilterPopover && (() => {
+        if (columnFilterPopover.kind === 'COL') {
+          const col = activeTab.columns.find((c) => c.id === columnFilterPopover.colId);
+          if (!col) return null;
+          return (
+            <ColumnFilterPopover
+              anchorRect={columnFilterPopover.rect}
+              target={{
+                kind: 'COL',
+                col,
+                counts: countColumnFilterMatches(activeBook, col, allActiveStudents),
+                activeCriteria: getActiveCriteriaForTarget(
+                  effectiveStudentFilter,
+                  'COL',
+                  col.id
+                ),
+              }}
+              onToggleCriterion={(criterion) =>
+                handleToggleTargetFilter('COL', col.id, criterion)
+              }
+              onClearTarget={() => handleClearTargetFilter('COL', col.id)}
+              onClose={() => setColumnFilterPopover(null)}
+            />
+          );
+        }
+
+        const folder = activeTab.folders.find((f) => f.id === columnFilterPopover.folderId);
+        if (!folder) return null;
+        const childCols = activeTab.columns.filter((c) => c.folderId === folder.id);
+        return (
+          <ColumnFilterPopover
+            anchorRect={columnFilterPopover.rect}
+            target={{
+              kind: 'FOLDER',
+              folder,
+              passThreshold: activeBook.passThreshold,
+              counts: countFolderFilterMatches(
+                activeBook,
+                folder,
+                childCols,
+                allActiveStudents
+              ),
+              activeCriteria: getActiveCriteriaForTarget(
+                effectiveStudentFilter,
+                'FOLDER',
+                folder.id
+              ),
+            }}
+            onToggleCriterion={(criterion) =>
+              handleToggleTargetFilter('FOLDER', folder.id, criterion)
+            }
+            onClearTarget={() => handleClearTargetFilter('FOLDER', folder.id)}
+            onClose={() => setColumnFilterPopover(null)}
+          />
+        );
+      })()}
+
+      {/* Multi-student Quick Picker Popover */}
+      {studentPickerAnchor && (
+        <StudentPickerPopover
+          anchorRect={studentPickerAnchor}
+          students={organizeStudentsForGrid(activeBook, activeTab, '').visibleStudents}
+          selectedStudentIds={effectiveStudentFilter.studentIds}
+          nameFormat={workspace.settings.nameFormat}
+          onToggleStudent={(sid) => handleToggleStudentFilter(sid, true)}
+          onSelectOnlyStudent={(sid) => handleToggleStudentFilter(sid, false)}
+          onClearStudents={() =>
+            setStudentFilter((prev) => ({ ...prev, studentIds: [] }))
+          }
+          onClose={() => setStudentPickerAnchor(null)}
+        />
+      )}
 
       {/* iDoceo-style LOMLOE Criteria Picker Popover */}
       {lomloePicker && (() => {
