@@ -2453,6 +2453,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         } else {
           baseDraft = initialChar === ' ' ? '' : initialChar;
           mode = 'TYPE_OVER';
+          cursorPos = baseDraft.length;
+        }
+        // Never auto-select the initial typed character (number or text): keep the caret at the insertion point
+        if (cursorPos === undefined) {
+          cursorPos = baseDraft.length;
         }
       } else if (!applyToSelection && (existing || (isFolder && calculatedFolderGrade !== null))) {
         mode = 'FULL_EDIT';
