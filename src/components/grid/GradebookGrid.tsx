@@ -3788,6 +3788,36 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
                 <button
                   type="button"
+                  data-educamos-send-btn={col.id}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const mode = educamosSummary.state === 'OUTDATED' ? 'DIFF_ONLY' : 'FULL';
+                    void sendColumnToEducamos(col, mode);
+                  }}
+                  title={
+                    educamosSummary.state === 'OUTDATED'
+                      ? `Enviar los ${educamosSummary.dirtyCount} cambios de «${col.title}» a la extensión de Educamos`
+                      : `Enviar «${col.title}» a la extensión de Educamos`
+                  }
+                  aria-label={`Enviar ${col.title} a Educamos`}
+                  className={`h-5 w-5 rounded-md border border-indigo-300 bg-indigo-50 hover:bg-indigo-600 hover:border-indigo-700 hover:text-white text-indigo-700 flex items-center justify-center shadow-2xs transition-opacity ${
+                    isColSelected ||
+                    isEducamosMenuOpen ||
+                    educamosSummary.state === 'OUTDATED' ||
+                    hasPendingGradesForEducamos ||
+                    device.isTouch
+                      ? 'opacity-95'
+                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                  }`}
+                >
+                  <Send className="w-2.5 h-2.5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
                   data-educamos-exclude-btn={col.id}
                   aria-pressed={false}
                   onMouseDown={(e) => e.stopPropagation()}
@@ -10453,6 +10483,25 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Copiar</span>
               </button>
+              {!col.excludeFromEducamos && (() => {
+                const edSummary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
+                const isDiff = edSummary.state === 'OUTDATED';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void sendColumnToEducamos(col, isDiff ? 'DIFF_ONLY' : 'FULL')}
+                    title={
+                      isDiff
+                        ? `Enviar los ${edSummary.dirtyCount} cambios a la extensión de Educamos`
+                        : 'Enviar esta columna completa a la extensión de Educamos'
+                    }
+                    className="px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center gap-1 shrink-0 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isDiff ? `Educamos (${edSummary.dirtyCount})` : 'Enviar a Educamos'}</span>
+                  </button>
+                );
+              })()}
               {(() => {
                 const activeCount = getActiveCriteriaForTarget(
                   effectiveStudentFilter,
@@ -10996,6 +11045,17 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               showCopyToast('Columna duplicada');
             }}
             onCopyColumnGrades={(col) => copyColumnAlphabetical({ kind: 'COL', col })}
+            onSendColumnToEducamos={(col) => {
+              const edSummary = getColumnEducamosSummary(
+                col,
+                activeBook.students,
+                activeBook.cells
+              );
+              void sendColumnToEducamos(
+                col,
+                edSummary.state === 'OUTDATED' ? 'DIFF_ONLY' : 'FULL'
+              );
+            }}
             onBatchAdjustColumn={(col) =>
               setBatchAdjustState({
                 title: 'Ajustar notas y comentar',

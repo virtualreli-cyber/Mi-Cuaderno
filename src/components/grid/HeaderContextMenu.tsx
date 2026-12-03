@@ -71,6 +71,7 @@ interface HeaderContextMenuProps {
   onMoveColumnsToTab: (columnIds: string[], targetTabId: string) => void;
   onDuplicateColumn: (colId: string) => void;
   onCopyColumnGrades: (col: ColumnEntity) => void;
+  onSendColumnToEducamos?: (col: ColumnEntity) => void;
   onBatchAdjustColumn: (col: ColumnEntity) => void;
   onFillEmptyWithNP: (colIds: string[], label: string) => void;
   onRemoveFromFolder: (colId: string) => void;
@@ -100,6 +101,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
   onMoveColumnsToTab,
   onDuplicateColumn,
   onCopyColumnGrades,
+  onSendColumnToEducamos,
   onBatchAdjustColumn,
   onFillEmptyWithNP,
   onRemoveFromFolder,
@@ -431,6 +433,26 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                       <span>Copiar notas (A–Z)</span>
                     </span>
                   </button>
+
+                  {onSendColumnToEducamos && !col.excludeFromEducamos && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onClose();
+                        onSendColumnToEducamos(col);
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 focus:bg-indigo-50 focus:outline-none flex items-center justify-between gap-2 text-indigo-800 font-semibold transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Send
+                          className="w-3.5 h-3.5 text-indigo-600 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Enviar a Educamos</span>
+                      </span>
+                    </button>
+                  )}
 
                   <div>
                     <button
