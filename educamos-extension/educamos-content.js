@@ -1092,7 +1092,7 @@
               targetText: act.targetText,
             })),
           },
-          15000
+          45000
         );
 
         if (!bridgeResp?.ok || !Array.isArray(bridgeResp.results)) {
@@ -1740,7 +1740,10 @@
                       `
                   }
 
-                  <div style="display:flex;justify-content:flex-end;padding-top:2px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;padding-top:2px;">
+                    <button type="button" class="link-btn" id="btn-clear-highlights" style="color:#059669;">
+                      Quitar resaltado de celdas
+                    </button>
                     <button type="button" class="link-btn" id="btn-remove-item" style="color:#64748b;">
                       Quitar esta columna de la cola
                     </button>
@@ -1753,7 +1756,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.1.1 · Ribarroja &amp; Manises</span>
+          <span>v1.1.2 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -1939,6 +1942,12 @@
         failedNames: [],
       };
       await handleConfirmSync();
+    });
+
+    shadow.getElementById('btn-clear-highlights')?.addEventListener('click', async () => {
+      await callPageBridge('CLEAR_HIGHLIGHTS', {}, 1500);
+      uiState.bannerMsg = { tone: 'ok', text: 'Resaltado de celdas limpiado.' };
+      render();
     });
 
     shadow.getElementById('btn-remove-item')?.addEventListener('click', async () => {
