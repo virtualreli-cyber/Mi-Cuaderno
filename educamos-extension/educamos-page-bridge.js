@@ -400,11 +400,35 @@
     };
   }
 
+  function createNativeKeyEvent(type, key, code, keyCode) {
+    const ev = new KeyboardEvent(type, {
+      key,
+      code,
+      keyCode,
+      which: keyCode,
+      bubbles: true,
+      cancelable: true,
+    });
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: () => keyCode });
+      Object.defineProperty(ev, 'which', { get: () => keyCode });
+    } catch {
+      // ignore
+    }
+    return ev;
+  }
+
+  function dispatchNativeClick(el) {
+    if (!el) return;
+    const opts = { bubbles: true, cancelable: true, view: window };
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new MouseEvent('click', opts));
+  }
+
   /**
-   * Edits a single live Educamos cell using Educamos's own MAIN-world jQuery + #editor flow.
-   * Because this executes in the MAIN world, window.jQuery triggers Educamos's exact
-   * keydown(which:13) / blur / focusout handlers, committing the grade, updating colors,
-   * recalculating all averages, and queueing the change for "Guardar".
+   * Edits a single live Educamos cell using native click to open #editor (proven 100% reliable)
+   * and BOTH Educamos's MAIN-world jQuery + native Enter/blur/outside-click to commit cleanly.
    */
   async function writeCellViaMainEditor(rowTr, bodyColIdx, targetText, isEvalCol) {
     const $ = window.jQuery || window.$ || null;
@@ -438,9 +462,9 @@
       if ($) {
         $(stray).trigger($.Event('keydown', { key: 'Enter', keyCode: 13, which: 13 }));
         $(stray).trigger('blur').trigger('focusout');
-      } else {
-        stray.blur();
       }
+      stray.blur();
+      dispatchNativeClick(rowTr.querySelector('td.indice') || document.body);
       for (let i = 0; i < 15; i += 1) {
         if (!document.querySelector('input#editor')) break;
         await sleep(15);
@@ -449,15 +473,11 @@
 
     initial.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-    // 1) Open #editor inside this cell
+    // 1) Open #editor inside this cell using native MouseEvents (proven reliable in Educamos)
     let input = findCellInput();
     if (!input) {
       initial.div.focus();
-      if ($) {
-        $(initial.div).trigger('mousedown').trigger('mouseup').trigger('click');
-      } else {
-        initial.div.click();
-      }
+      dispatchNativeClick(initial.div);
       for (let i = 0; i < 20; i += 1) {
         input = findCellInput();
         if (input) break;
@@ -466,11 +486,9 @@
     }
 
     if (!input) {
-      if ($) {
-        $(initial.div).trigger('dblclick');
-      } else {
-        initial.div.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
-      }
+      // Fallback: native click on td + dblclick on div
+      dispatchNativeClick(initial.td);
+      initial.div.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
       for (let i = 0; i < 20; i += 1) {
         input = findCellInput();
         if (input) break;
@@ -484,6 +502,7 @@
 
     // 2) Set the value cleanly via native setter + jQuery .val()
     input.focus();
+    await sleep(10);
     const nativeSetter = Object.getOwnPropertyDescriptor(
       window.HTMLInputElement.prototype,
       'value'
@@ -496,9 +515,11 @@
 
     if ($) {
       $(input).val(targetText);
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    if ($) {
       $(input).trigger('input');
-    } else {
-      input.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
     const waitClosed = async (ticks) => {
@@ -509,45 +530,58 @@
       return !input.isConnected && !findCellInput();
     };
 
-    // 3) Commit using Educamos's own jQuery Enter -> blur/focusout -> outside mousedown
+    // 3) Commit using BOTH jQuery and native Enter -> blur/focusout -> native click outside
     let closed = false;
     if ($) {
       $(input).trigger($.Event('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
       $(input).trigger($.Event('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
       $(input).trigger($.Event('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-      closed = await waitClosed(10);
+    }
+    input.dispatchEvent(createNativeKeyEvent('keydown', 'Enter', 'Enter', 13));
+    input.dispatchEvent(createNativeKeyEvent('keyup', 'Enter', 'Enter', 13));
+    closed = await waitClosed(10);
 
-      if (!closed) {
+    if (!closed) {
+      if ($) {
         $(input).trigger('change');
-        input.blur();
         $(input).trigger('blur');
         $(input).trigger('focusout');
-        closed = await waitClosed(12);
       }
-
-      if (!closed) {
-        $(input).trigger($.Event('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9 }));
-        const outside = rowTr.querySelector('td.indice') || document.querySelector('table.table thead th') || document.body;
-        $(outside).trigger('mousedown').trigger('mouseup').trigger('click');
-        $(document).trigger('mousedown').trigger('click');
-        closed = await waitClosed(15);
-      }
-    } else {
-      input.dispatchEvent(new Event('change', { bubbles: true }));
       input.blur();
-      closed = await waitClosed(15);
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      closed = await waitClosed(12);
+    }
+
+    if (!closed) {
+      // Genuine focus move + native click on non-editable row index cell
+      const outside = rowTr.querySelector('td.indice') || document.querySelector('table.table thead th') || document.body;
+      if (outside && outside !== document.body) {
+        const hadTab = outside.hasAttribute('tabindex');
+        if (!hadTab) outside.setAttribute('tabindex', '-1');
+        outside.focus({ preventScroll: true });
+        dispatchNativeClick(outside);
+        if (!hadTab) outside.removeAttribute('tabindex');
+      } else {
+        dispatchNativeClick(document.body);
+      }
+      if ($) {
+        $(input).trigger($.Event('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9 }));
+      }
+      closed = await waitClosed(18);
     }
 
     // 4) Poll until #editor is completely gone and cell text matches expected value
     const expectedNum = parseNumeric(targetText);
     let actualText = '';
     let verified = false;
+    let editorRemainedOpen = false;
 
     for (let tick = 0; tick < 30; tick += 1) {
       const { td, div } = getLiveNodes();
       const stillHasInput = Boolean(
         div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
       );
+      editorRemainedOpen = stillHasInput;
       if (!stillHasInput) {
         actualText = (div?.innerText || td?.innerText || '').trim();
         if (gradesEqual(parseNumeric(actualText), expectedNum, Boolean(isEvalCol))) {
@@ -583,7 +617,9 @@
       return {
         ok: false,
         actualText,
-        reason: `Esperado «${targetText || '(vacío)'}», quedó «${actualText || '(vacío)'}»`,
+        reason: editorRemainedOpen
+          ? `El editor (#editor) no se cerró (valor escrito: «${targetText || '(vacío)'}»)`
+          : `Esperado «${targetText || '(vacío)'}», quedó «${actualText || '(vacío)'}»`,
       };
     }
 
