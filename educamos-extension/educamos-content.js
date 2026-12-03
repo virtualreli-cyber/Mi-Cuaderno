@@ -253,17 +253,26 @@
   }
 
   /**
-   * Reads ALL Educamos columns (including off-screen columns beyond the visible viewport)
-   * via the MAIN-world Knockout bridge, falling back gracefully to DOM reading.
+   * Reads Educamos columns via the MAIN-world Knockout bridge:
+   * - scanAll=false (default on open): instant read of visible columns (ZERO slider movement!).
+   * - scanAll=true (on explicit user click): sweeps kendoSlider cleanly to catalog ALL columns.
+   * Always falls back to DOM reading if KO context isn't available or yields 0 columns.
    */
-  async function readEducamosTableAsync() {
+  async function readEducamosTableAsync(scanAll = false) {
     if (uiState.isScanning) return uiState.tableSnapshot;
     uiState.isScanning = true;
     try {
-      const resp = await callPageBridge('SCAN_FULL_TABLE', {}, 5000);
-      if (resp?.ok && Array.isArray(resp.columns) && Array.isArray(resp.rows) && resp.rows.length > 0) {
+      const action = scanAll ? 'SCAN_ALL_COLUMNS' : 'READ_CURRENT_TABLE';
+      const resp = await callPageBridge(action, {}, scanAll ? 12000 : 3000);
+      if (
+        resp?.ok &&
+        Array.isArray(resp.columns) &&
+        resp.columns.length > 0 &&
+        Array.isArray(resp.rows) &&
+        resp.rows.length > 0
+      ) {
         const columns = resp.columns.map((c) => ({
-          bodyColIdx: c.globalColIdx, // used as stable column key across all 34+ columns
+          bodyColIdx: c.globalColIdx, // stable global column key across all 34+ columns
           globalColIdx: c.globalColIdx,
           code: c.code,
           fullTitle: c.fullTitle,
@@ -303,6 +312,7 @@
 
         return {
           source: 'KO',
+          scannedAll: Boolean(resp.scannedAll),
           totalColumnsInEducamos: resp.totalColumnsInEducamos || columns.length,
           columns,
           rows,
@@ -311,7 +321,7 @@
         };
       }
     } catch (err) {
-      console.warn('[EducamosBridge] Full KO scan failed, using DOM fallback:', err);
+      console.warn('[EducamosBridge] KO bridge read failed, using DOM fallback:', err);
     } finally {
       uiState.isScanning = false;
     }
@@ -550,6 +560,19 @@
   // Extension storage communication
   // =========================================================================
 
+  async function safeSendMessage(message) {
+    try {
+      return await chrome.runtime.sendMessage(message);
+    } catch {
+      uiState.bannerMsg = {
+        tone: 'warn',
+        text: 'La extensión se ha actualizado. Recarga esta pestaña de Educamos (Cmd + R).',
+      };
+      render();
+      return null;
+    }
+  }
+
   async function refreshExtensionState() {
     try {
       const resp = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
@@ -561,8 +584,8 @@
             ? resp.state.ignoredPrefixes
             : ['ZZ,'];
       }
-    } catch (err) {
-      console.warn('[EducamosBridge] Failed to load state:', err);
+    } catch {
+      // Extension context may have been reloaded; user just needs to refresh the tab
     }
   }
 
@@ -1177,7 +1200,7 @@
     const rep = uiState.lastFillReport;
     if (!rep) return;
 
-    const resp = await chrome.runtime.sendMessage({
+    const resp = await safeSendMessage({
       type: 'CONFIRM_SYNC',
       confirmation: {
         itemKey: rep.itemKey,
@@ -1219,7 +1242,7 @@
         render();
         return false;
       }
-      const resp = await chrome.runtime.sendMessage({
+      const resp = await safeSendMessage({
         type: 'SAVE_BATCH',
         batch: parsed,
       });
@@ -1295,11 +1318,8 @@
       `;
       shadow.getElementById('open-panel-btn')?.addEventListener('click', async () => {
         await refreshExtensionState();
+        uiState.tableSnapshot = await readEducamosTableAsync(false);
         uiState.open = true;
-        uiState.bannerMsg = { tone: 'warn', text: 'Leyendo todas las columnas del cuaderno de Educamos...' };
-        render();
-        uiState.tableSnapshot = await readEducamosTableAsync();
-        uiState.bannerMsg = null;
         render();
       });
       return;
@@ -1519,7 +1539,20 @@
                   }
 
                   <div>
-                    <label class="field-label" for="educamos-col-select">Columna destino en Educamos</label>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
+                      <label class="field-label" for="educamos-col-select" style="margin-bottom:0;">
+                        Columna destino en Educamos
+                      </label>
+                      ${
+                        snapshot.source === 'KO' && !snapshot.scannedAll
+                          ? `<button type="button" class="link-btn" id="btn-scan-all-cols" title="Explora todas las columnas fuera de pantalla sin tener que hacer scroll manual">
+                              ⇄ Cargar todas (${snapshot.totalColumnsInEducamos || 'todas'})
+                            </button>`
+                          : snapshot.source === 'KO' && snapshot.scannedAll && snapshot.totalColumnsInEducamos > 7
+                            ? `<span style="font-size:10.5px;font-weight:700;color:#059669;">✓ Todas cargadas (${activityCols.length})</span>`
+                            : ''
+                      }
+                    </div>
                     <select id="educamos-col-select">
                       <option value="-1">— Selecciona la columna de Educamos —</option>
                       ${
@@ -1720,7 +1753,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.1 · Ribarroja &amp; Manises</span>
+          <span>v1.1.1 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -1734,14 +1767,29 @@
 
     shadow.getElementById('btn-refresh')?.addEventListener('click', async () => {
       await refreshExtensionState();
-      uiState.bannerMsg = { tone: 'warn', text: 'Releyendo todas las columnas de Educamos...' };
-      render();
-      uiState.tableSnapshot = await readEducamosTableAsync();
+      const keepAll = Boolean(uiState.tableSnapshot?.scannedAll);
+      uiState.tableSnapshot = await readEducamosTableAsync(keepAll);
       uiState.bannerMsg = {
         tone: 'ok',
         text: uiState.tableSnapshot
           ? `Leídas ${uiState.tableSnapshot.columns.length} columnas editables.`
           : 'Tabla de Educamos releída.',
+      };
+      render();
+    });
+
+    shadow.getElementById('btn-scan-all-cols')?.addEventListener('click', async () => {
+      uiState.bannerMsg = {
+        tone: 'warn',
+        text: 'Cargando todas las columnas de Educamos (un segundo)...',
+      };
+      render();
+      uiState.tableSnapshot = await readEducamosTableAsync(true);
+      uiState.bannerMsg = {
+        tone: 'ok',
+        text: uiState.tableSnapshot
+          ? `Listo: ${uiState.tableSnapshot.columns.length} columnas editables disponibles en el desplegable.`
+          : 'No se pudieron leer las columnas.',
       };
       render();
     });
@@ -1781,13 +1829,13 @@
         .split(';')
         .map((s) => s.trim())
         .filter(Boolean);
-      const resp = await chrome.runtime.sendMessage({
+      const resp = await safeSendMessage({
         type: 'SAVE_IGNORED_PREFIXES',
         prefixes: prefixes.length > 0 ? prefixes : ['ZZ,'],
       });
       if (resp?.ok) {
         uiState.ignoredPrefixes = resp.ignoredPrefixes;
-        uiState.tableSnapshot = await readEducamosTableAsync();
+        uiState.tableSnapshot = await readEducamosTableAsync(Boolean(uiState.tableSnapshot?.scannedAll));
         uiState.showSettings = false;
         uiState.bannerMsg = { tone: 'ok', text: 'Regla de alumnos ignorados guardada.' };
         render();
@@ -1795,7 +1843,7 @@
     });
 
     shadow.getElementById('btn-clear-queue')?.addEventListener('click', async () => {
-      const resp = await chrome.runtime.sendMessage({ type: 'CLEAR_QUEUE' });
+      const resp = await safeSendMessage({ type: 'CLEAR_QUEUE' });
       if (resp?.ok) {
         uiState.queueItems = {};
         uiState.selectedItemKey = null;
@@ -1828,7 +1876,7 @@
 
       const picked = snapshot.columns.find((c) => c.bodyColIdx === bodyIdx);
       if (picked) {
-        const resp = await chrome.runtime.sendMessage({
+        const resp = await safeSendMessage({
           type: 'SAVE_COLUMN_MAPPING',
           mappingKey: getMappingKey(selectedItem),
           code: picked.code,
@@ -1895,7 +1943,7 @@
 
     shadow.getElementById('btn-remove-item')?.addEventListener('click', async () => {
       if (!selectedItem) return;
-      const resp = await chrome.runtime.sendMessage({
+      const resp = await safeSendMessage({
         type: 'REMOVE_QUEUE_ITEM',
         itemKey: selectedItem.itemKey,
       });

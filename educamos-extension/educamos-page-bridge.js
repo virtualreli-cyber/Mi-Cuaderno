@@ -1,9 +1,10 @@
 /* MAIN-world bridge for Educamos (Manifest V3 world: "MAIN").
  * Accesses Educamos's live Knockout ViewModel (contenido, administradorEdicion, kendoSlider)
- * to:
- *  1) Scan ALL columns (including off-screen columns beyond the visible viewport)
- *  2) Slide automatically to any chosen column
- *  3) Write grades through Educamos's official administradorEdicion.modificarCelda()
+ * cleanly WITHOUT disturbing the page on panel open:
+ *  1) READ_CURRENT_TABLE: reads currently visible editable columns & students instantaneously (zero slider movement).
+ *  2) SCAN_ALL_COLUMNS: on explicit user click, sweeps kendoSlider cleanly to discover all off-screen columns.
+ *  3) FOCUS_COLUMN: slides only if the chosen column is off-screen.
+ *  4) FILL_COLUMN_CELLS: writes grades via Educamos's official administradorEdicion.modificarCelda()
  *     so averages, colors, and pilaModificaciones (Guardar) update cleanly and instantly.
  */
 
@@ -90,24 +91,31 @@
     const { slider, maxSlider } = getSliderState(root);
     if (!slider || typeof slider.value !== 'function') return false;
     const clamped = Math.max(0, Math.min(maxSlider, targetVal));
-    if (Number(slider.value()) === clamped) return true;
+    const prevFirst = unwrap(root.contenido)?.cabeceras?.[0]?.indiceColumnaSobreTotal;
+    if (Number(slider.value()) === clamped && prevFirst === clamped) return true;
 
     slider.value(clamped);
     if (typeof slider.trigger === 'function') {
       slider.trigger('change', { value: clamped });
     }
 
-    // Wait briefly until contenido.cabeceras reflects the new column offset
-    for (let i = 0; i < 15; i += 1) {
+    // Wait cleanly for Educamos to finish updating both model & rendered table rows
+    for (let i = 0; i < 35; i += 1) {
+      await sleep(25);
       const contenido = unwrap(root.contenido);
-      const firstGlobal = contenido?.cabeceras?.[0]?.indiceColumnaSobreTotal;
-      if (typeof firstGlobal === 'number' && Math.abs(firstGlobal - clamped) <= 1) {
-        await sleep(20);
+      const cab0 = contenido?.cabeceras?.[0];
+      const firstGlobal = cab0?.indiceColumnaSobreTotal;
+      const bodyReady = document.querySelectorAll('table.table tbody tr td.nota').length > 0;
+      if (bodyReady && typeof firstGlobal === 'number' && firstGlobal !== prevFirst) {
+        await sleep(35);
         return true;
       }
-      await sleep(20);
+      if (bodyReady && firstGlobal === clamped) {
+        await sleep(35);
+        return true;
+      }
     }
-    await sleep(30);
+    await sleep(60);
     return true;
   }
 
@@ -137,19 +145,20 @@
     return meta;
   }
 
-  function isColumnEditableInModel(cab, sampleSubCelda, domMeta, admEd, sampleCelda) {
-    if (!sampleSubCelda) return false;
-    if (sampleSubCelda.soloLectura) return false;
-    if (sampleSubCelda.tipoSubCelda && sampleSubCelda.tipoSubCelda !== 'calificacion') return false;
+  /**
+   * Determines whether a column is editable using verified Educamos model + DOM flags.
+   * Deliberately does NOT call admEd.puedoEditarCelda() whose internal arguments vary.
+   */
+  function isColumnEditableInModel(cab, sampleSubCelda, domMeta) {
     if (domMeta && domMeta.isMediaOrReadOnly) return false;
     const tipoCab = String(cab?.tipoCabecera || '').toLowerCase();
     if (tipoCab.includes('media') || tipoCab.includes('categoria')) return false;
-    if (admEd && typeof admEd.puedoEditarCelda === 'function' && sampleCelda) {
-      try {
-        const can = admEd.puedoEditarCelda(sampleCelda, 0, false);
-        if (can === false) return false;
-      } catch {
-        // ignore if signature differs
+    const codeUpper = String(unwrap(cab?.texto) || '').trim().toUpperCase();
+    if (codeUpper === 'MEDIA') return false;
+    if (sampleSubCelda) {
+      if (sampleSubCelda.soloLectura === true) return false;
+      if (sampleSubCelda.tipoSubCelda && sampleSubCelda.tipoSubCelda !== 'calificacion') {
+        return false;
       }
     }
     return true;
@@ -193,10 +202,12 @@
   }
 
   function captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx) {
-    const contenido = unwrap(ctx.root.contenido);
+    // Re-query tables in case Educamos swapped table DOM nodes after slider change
+    const freshCtx = getEducamosContext() || ctx;
+    const contenido = unwrap(freshCtx.root.contenido);
     const cabeceras = Array.isArray(contenido?.cabeceras) ? contenido.cabeceras : [];
     const celdas = Array.isArray(contenido?.celdas) ? contenido.celdas : [];
-    const domCols = getVisibleDomColumnMeta(ctx.headerTable, ctx.bodyTable);
+    const domCols = getVisibleDomColumnMeta(freshCtx.headerTable, freshCtx.bodyTable);
 
     cabeceras.forEach((cab, visIdx) => {
       const globalColIdx =
@@ -205,7 +216,7 @@
       const sampleSub = sampleCelda?.subCeldas?.[0];
       const domMeta = domCols[visIdx] || null;
 
-      if (!isColumnEditableInModel(cab, sampleSub, domMeta, ctx.admEd, sampleCelda)) {
+      if (!isColumnEditableInModel(cab, sampleSub, domMeta)) {
         return;
       }
 
@@ -230,7 +241,39 @@
     });
   }
 
-  async function scanFullTable() {
+  /**
+   * Instant, non-intrusive read of the currently visible columns (ZERO slider movement).
+   */
+  function readCurrentTable() {
+    const ctx = getEducamosContext();
+    if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
+
+    const { totalCols, visibleCols } = getSliderState(ctx.root);
+    const rows = readStudentRows(ctx.bodyTable, ctx.contenido);
+    const rowsByIdx = new Map(rows.map((r) => [r.rowIndex, r]));
+    const columnsByGlobalIdx = new Map();
+
+    captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx);
+
+    const columns = [...columnsByGlobalIdx.values()].sort(
+      (a, b) => a.globalColIdx - b.globalColIdx
+    );
+
+    return {
+      ok: true,
+      scannedAll: !(totalCols > visibleCols && visibleCols > 0),
+      totalColumnsInEducamos: totalCols || columns.length,
+      visibleColumnsCount: visibleCols || columns.length,
+      columns,
+      rows,
+    };
+  }
+
+  /**
+   * Explicitly sweeps kendoSlider across all pages to catalog ALL columns (including off-screen)
+   * and restores the user's original horizontal position.
+   */
+  async function scanAllColumns() {
     const ctx = getEducamosContext();
     if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
 
@@ -239,10 +282,8 @@
     const rowsByIdx = new Map(rows.map((r) => [r.rowIndex, r]));
     const columnsByGlobalIdx = new Map();
 
-    // Always capture the current visible window first
     captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx);
 
-    // If Educamos has off-screen columns via kendoSlider, sweep all windows cleanly and restore
     if (slider && totalCols > visibleCols && visibleCols > 0) {
       const step = Math.max(1, visibleCols);
       const positions = [];
@@ -259,7 +300,6 @@
         captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx);
       }
 
-      // Restore user's original horizontal position
       await moveSliderTo(ctx.root, currentCol);
     }
 
@@ -269,6 +309,7 @@
 
     return {
       ok: true,
+      scannedAll: true,
       totalColumnsInEducamos: totalCols || columns.length,
       visibleColumnsCount: visibleCols || columns.length,
       columns,
@@ -292,7 +333,6 @@
     const { slider, visibleCols, maxSlider } = getSliderState(ctx.root);
     if (!slider) return -1;
 
-    // Position the slider so targetGlobalColIdx is comfortably inside the viewport
     const desiredStart = Math.max(
       0,
       Math.min(maxSlider, targetGlobalColIdx - Math.floor(Math.max(1, visibleCols) / 3))
@@ -301,7 +341,6 @@
     visIdx = findVisIdx();
     if (visIdx >= 0) return visIdx;
 
-    // Fallback: jump directly to targetGlobalColIdx
     await moveSliderTo(ctx.root, Math.min(maxSlider, targetGlobalColIdx));
     return findVisIdx();
   }
@@ -313,7 +352,8 @@
     const visIdx = await ensureColumnVisible(ctx, targetGlobalColIdx);
     if (visIdx < 0) return { ok: false, reason: 'COLUMN_NOT_FOUND' };
 
-    const domCols = getVisibleDomColumnMeta(ctx.headerTable, ctx.bodyTable);
+    const fresh = getEducamosContext() || ctx;
+    const domCols = getVisibleDomColumnMeta(fresh.headerTable, fresh.bodyTable);
     const domMeta = domCols[visIdx];
     return {
       ok: true,
@@ -334,7 +374,8 @@
       return { ok: false, reason: 'No se pudo posicionar Educamos en la columna elegida' };
     }
 
-    const contenido = unwrap(ctx.root.contenido);
+    const freshCtx = getEducamosContext() || ctx;
+    const contenido = unwrap(freshCtx.root.contenido);
     const celdas = Array.isArray(contenido?.celdas) ? contenido.celdas : [];
     const results = [];
 
@@ -355,7 +396,7 @@
         continue;
       }
 
-      if (subCelda.soloLectura) {
+      if (subCelda.soloLectura === true) {
         results.push({
           rowIndex,
           studentId,
@@ -373,7 +414,7 @@
 
       try {
         celda[0] = targetText;
-        modRes = ctx.admEd.modificarCelda(celda, 0);
+        modRes = freshCtx.admEd.modificarCelda(celda, 0);
       } catch (err) {
         results.push({
           rowIndex,
@@ -427,50 +468,53 @@
       }
     }
 
-    // Ensure Educamos's Knockout/DOM table reflects all model updates & recalculated averages visually
+    // Notify Knockout / dirty flags so Educamos repaints cells, colors & averages
     try {
-      if (window.ko && window.ko.isObservable && window.ko.isObservable(ctx.root.contenido)) {
-        if (typeof ctx.root.contenido.valueHasMutated === 'function') {
-          ctx.root.contenido.valueHasMutated();
+      if (window.ko && window.ko.isObservable && window.ko.isObservable(freshCtx.root.contenido)) {
+        if (typeof freshCtx.root.contenido.valueHasMutated === 'function') {
+          freshCtx.root.contenido.valueHasMutated();
         }
       }
-      if (window.ko && window.ko.isObservable && window.ko.isObservable(ctx.root.seHaModificado)) {
-        ctx.root.seHaModificado(true);
+      if (window.ko && window.ko.isObservable && window.ko.isObservable(freshCtx.root.seHaModificado)) {
+        freshCtx.root.seHaModificado(true);
       }
-      if (window.ko && window.ko.isObservable && window.ko.isObservable(ctx.root.modificado)) {
-        ctx.root.modificado(true);
+      if (window.ko && window.ko.isObservable && window.ko.isObservable(freshCtx.root.modificado)) {
+        freshCtx.root.modificado(true);
       }
     } catch {
       // ignore optional observable hooks
     }
 
-    await sleep(30);
+    await sleep(40);
 
-    // Check if the live DOM cells visually match; if Knockout didn't auto-repaint, nudge slider on same index
-    const domCols = getVisibleDomColumnMeta(ctx.headerTable, ctx.bodyTable);
+    // Verify visual DOM repaint; if Knockout didn't repaint the cell text automatically,
+    // trigger a clean refresh on the same slider position
+    const postCtx = getEducamosContext() || freshCtx;
+    const domCols = getVisibleDomColumnMeta(postCtx.headerTable, postCtx.bodyTable);
     const domMeta = domCols[visIdx];
     if (domMeta && results.length > 0) {
       const sampleRes = results.find((r) => r.ok);
       if (sampleRes) {
-        const bodyTrs = [...ctx.bodyTable.querySelectorAll('tbody tr')];
+        const bodyTrs = [...postCtx.bodyTable.querySelectorAll('tbody tr')];
         const sampleTd = bodyTrs[sampleRes.rowIndex]?.children?.[domMeta.bodyColIdx];
         const sampleDiv = sampleTd?.querySelector('[id*="-celda-"], .elemento') || sampleTd;
         const domTxt = (sampleDiv?.innerText || '').trim();
         if (!gradesEqual(parseNumeric(domTxt), parseNumeric(sampleRes.actualText), Boolean(isEvalCol))) {
-          const { slider, currentCol } = getSliderState(ctx.root);
+          const { slider, currentCol } = getSliderState(postCtx.root);
           if (slider && typeof slider.trigger === 'function') {
             slider.trigger('change', { value: currentCol });
-            await sleep(40);
+            await sleep(60);
           }
         }
       }
     }
 
     // Highlight every modified cell in the live DOM (green = verified OK, red = error)
-    const freshDomCols = getVisibleDomColumnMeta(ctx.headerTable, ctx.bodyTable);
+    const finalCtx = getEducamosContext() || postCtx;
+    const freshDomCols = getVisibleDomColumnMeta(finalCtx.headerTable, finalCtx.bodyTable);
     const freshDomMeta = freshDomCols[visIdx];
     if (freshDomMeta) {
-      const bodyTrs = [...ctx.bodyTable.querySelectorAll('tbody tr')];
+      const bodyTrs = [...finalCtx.bodyTable.querySelectorAll('tbody tr')];
       await new Promise((resolve) =>
         requestAnimationFrame(() => {
           for (const r of results) {
@@ -510,8 +554,10 @@
       try {
         if (action === 'PING') {
           response = { ok: true, hasKoContext: Boolean(getEducamosContext()) };
-        } else if (action === 'SCAN_FULL_TABLE') {
-          response = await scanFullTable();
+        } else if (action === 'READ_CURRENT_TABLE') {
+          response = readCurrentTable();
+        } else if (action === 'SCAN_ALL_COLUMNS') {
+          response = await scanAllColumns();
         } else if (action === 'FOCUS_COLUMN') {
           response = await focusColumn(payload?.globalColIdx);
         } else if (action === 'FILL_COLUMN_CELLS') {
