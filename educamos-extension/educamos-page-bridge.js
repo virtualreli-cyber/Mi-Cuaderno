@@ -427,16 +427,32 @@
   }
 
   /**
-   * Edits a single live Educamos cell using native click to open #editor (proven 100% reliable)
+   * Edits a single live Educamos cell using native click to open #editor
    * and BOTH Educamos's MAIN-world jQuery + native Enter/blur/outside-click to commit cleanly.
+   * Re-queries live DOM rows by (rowIndex, visIdx) on every step so Knockout row/cell
+   * re-renders never leave stale detached references.
    */
-  async function writeCellViaMainEditor(rowTr, bodyColIdx, targetText, isEvalCol) {
+  async function writeCellViaMainEditor(rowIndex, visIdx, initialBodyColIdx, targetText, isEvalCol) {
     const $ = window.jQuery || window.$ || null;
 
     const getLiveNodes = () => {
-      const td = rowTr && rowTr.isConnected ? rowTr.children[bodyColIdx] : null;
+      const liveCtx = getEducamosContext();
+      if (!liveCtx) return { tr: null, td: null, div: null, subCelda: null, bodyColIdx: initialBodyColIdx };
+
+      const domCols = getVisibleDomColumnMeta(liveCtx.headerTable, liveCtx.bodyTable);
+      const liveBodyColIdx = domCols[visIdx] ? domCols[visIdx].bodyColIdx : initialBodyColIdx;
+
+      const trs = [...liveCtx.bodyTable.querySelectorAll('tbody tr')].filter(
+        (tr) => tr.children.length >= 3
+      );
+      const tr = trs[rowIndex] || null;
+      const td = tr ? tr.children[liveBodyColIdx] || null : null;
       const div = td ? td.querySelector('[id*="-celda-"], .elemento') || td : null;
-      return { td, div };
+
+      const contenido = unwrap(liveCtx.root?.contenido);
+      const subCelda = contenido?.celdas?.[rowIndex]?.[visIdx]?.subCeldas?.[0] || null;
+
+      return { tr, td, div, subCelda, bodyColIdx: liveBodyColIdx };
     };
 
     const findCellInput = () => {
@@ -464,7 +480,7 @@
         $(stray).trigger('blur').trigger('focusout');
       }
       stray.blur();
-      dispatchNativeClick(rowTr.querySelector('td.indice') || document.body);
+      dispatchNativeClick(initial.tr?.querySelector('td.indice') || document.body);
       for (let i = 0; i < 15; i += 1) {
         if (!document.querySelector('input#editor')) break;
         await sleep(15);
@@ -473,7 +489,7 @@
 
     initial.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-    // 1) Open #editor inside this cell using native MouseEvents (proven reliable in Educamos)
+    // 1) Open #editor inside this cell using native MouseEvents
     let input = findCellInput();
     if (!input) {
       initial.div.focus();
@@ -486,9 +502,13 @@
     }
 
     if (!input) {
-      // Fallback: native click on td + dblclick on div
-      dispatchNativeClick(initial.td);
-      initial.div.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+      const retryNodes = getLiveNodes();
+      if (retryNodes.td && retryNodes.div) {
+        dispatchNativeClick(retryNodes.td);
+        retryNodes.div.dispatchEvent(
+          new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window })
+        );
+      }
       for (let i = 0; i < 20; i += 1) {
         input = findCellInput();
         if (input) break;
@@ -553,8 +573,11 @@
     }
 
     if (!closed) {
-      // Genuine focus move + native click on non-editable row index cell
-      const outside = rowTr.querySelector('td.indice') || document.querySelector('table.table thead th') || document.body;
+      const liveForBlur = getLiveNodes();
+      const outside =
+        liveForBlur.tr?.querySelector('td.indice') ||
+        document.querySelector('table.table thead th') ||
+        document.body;
       if (outside && outside !== document.body) {
         const hadTab = outside.hasAttribute('tabindex');
         if (!hadTab) outside.setAttribute('tabindex', '-1');
@@ -570,31 +593,50 @@
       closed = await waitClosed(18);
     }
 
-    // 4) Poll until #editor is completely gone and cell text matches expected value
+    // 4) Poll FRESH live DOM nodes + Knockout model until Educamos finishes any re-render (up to 1200ms)
     const expectedNum = parseNumeric(targetText);
     let actualText = '';
     let verified = false;
     let editorRemainedOpen = false;
 
-    for (let tick = 0; tick < 30; tick += 1) {
-      const { td, div } = getLiveNodes();
+    for (let tick = 0; tick < 48; tick += 1) {
+      const { td, div, subCelda } = getLiveNodes();
       const stillHasInput = Boolean(
         div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
       );
       editorRemainedOpen = stillHasInput;
+
       if (!stillHasInput) {
-        actualText = (div?.innerText || td?.innerText || '').trim();
-        if (gradesEqual(parseNumeric(actualText), expectedNum, Boolean(isEvalCol))) {
+        const domTxt = (div?.innerText || div?.textContent || td?.innerText || td?.textContent || '').trim();
+        const koTxt = subCelda ? String(unwrap(subCelda.texto) ?? '').trim() : '';
+        actualText = domTxt || koTxt;
+
+        if (
+          gradesEqual(parseNumeric(domTxt), expectedNum, Boolean(isEvalCol)) ||
+          (subCelda && gradesEqual(parseNumeric(koTxt), expectedNum, Boolean(isEvalCol)))
+        ) {
           verified = true;
           break;
         }
       }
-      await sleep(20);
+      await sleep(25);
     }
 
+    // Small settle wait so if Knockout just replaced the <tr>, the final DOM cell is ready for highlight
+    await sleep(20);
     const finalNodes = getLiveNodes();
     if (!verified) {
-      actualText = (finalNodes.div?.innerText || finalNodes.td?.innerText || '').trim();
+      const domTxt = (
+        finalNodes.div?.innerText ||
+        finalNodes.div?.textContent ||
+        finalNodes.td?.innerText ||
+        finalNodes.td?.textContent ||
+        ''
+      ).trim();
+      const koTxt = finalNodes.subCelda
+        ? String(unwrap(finalNodes.subCelda.texto) ?? '').trim()
+        : '';
+      actualText = domTxt || koTxt;
     }
 
     ensureHighlightStyles();
@@ -642,29 +684,18 @@
       return { ok: false, reason: 'No se encontró la columna visible en la tabla de Educamos' };
     }
 
-    const bodyTrs = [...freshCtx.bodyTable.querySelectorAll('tbody tr')].filter(
-      (tr) => tr.children.length >= 3
-    );
-
     ensureHighlightStyles();
     const results = [];
 
     for (const target of targets || []) {
       const { rowIndex, studentId, fullName, targetText } = target;
-      const rowTr = bodyTrs[rowIndex];
-      if (!rowTr) {
-        results.push({
-          rowIndex,
-          studentId,
-          fullName,
-          ok: false,
-          actualText: '',
-          reason: 'Fila de alumno no encontrada en la tabla',
-        });
-        continue;
-      }
-
-      const res = await writeCellViaMainEditor(rowTr, domMeta.bodyColIdx, targetText, isEvalCol);
+      const res = await writeCellViaMainEditor(
+        rowIndex,
+        visIdx,
+        domMeta.bodyColIdx,
+        targetText,
+        isEvalCol
+      );
       results.push({
         rowIndex,
         studentId,
@@ -673,6 +704,35 @@
         actualText: res.actualText,
         reason: res.reason,
       });
+    }
+
+    // Re-apply highlights across all freshly rendered cells at the end so a row re-render
+    // on student N+1 never strips the green highlight from student N
+    const postCtx = getEducamosContext();
+    if (postCtx) {
+      const postDomCols = getVisibleDomColumnMeta(postCtx.headerTable, postCtx.bodyTable);
+      const postCol = postDomCols[visIdx];
+      const postTrs = [...postCtx.bodyTable.querySelectorAll('tbody tr')].filter(
+        (tr) => tr.children.length >= 3
+      );
+      if (postCol) {
+        const targetByRow = new Map((targets || []).map((t) => [t.rowIndex, t.targetText]));
+        for (const r of results) {
+          const td = postTrs[r.rowIndex]?.children?.[postCol.bodyColIdx];
+          if (!td) continue;
+          td.classList.remove(
+            'cuaderno-ext-updated-cell',
+            'cuaderno-ext-cleared-cell',
+            'cuaderno-ext-error-cell'
+          );
+          if (r.ok) {
+            const isEmpty = parseNumeric(targetByRow.get(r.rowIndex)) === null;
+            td.classList.add(isEmpty ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell');
+          } else {
+            td.classList.add('cuaderno-ext-error-cell');
+          }
+        }
+      }
     }
 
     return {

@@ -1092,7 +1092,7 @@
               targetText: act.targetText,
             })),
           },
-          45000
+          90000
         );
 
         if (!bridgeResp?.ok || !Array.isArray(bridgeResp.results)) {
@@ -1683,20 +1683,20 @@
                         <div class="btn-row">
                           <button
                             type="button"
-                            class="btn btn-secondary"
-                            id="btn-test-one"
-                            ${uiState.isFilling || checkedCount === 0 ? 'disabled' : ''}
-                            title="Rellena únicamente el primer alumno marcado para comprobar que Educamos lo acepta y recalcula medias"
-                          >
-                            Probar 1 celda
-                          </button>
-                          <button
-                            type="button"
                             class="btn btn-primary"
                             id="btn-fill-all"
                             ${uiState.isFilling || checkedCount === 0 ? 'disabled' : ''}
                           >
                             Rellenar en Educamos (${checkedCount})
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-secondary"
+                            id="btn-test-one"
+                            ${uiState.isFilling || checkedCount === 0 ? 'disabled' : ''}
+                            title="Rellena únicamente el primer alumno marcado para comprobar que Educamos lo acepta y recalcula medias"
+                          >
+                            Probar 1ª
                           </button>
                         </div>
 
@@ -1756,7 +1756,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.1.3 · Ribarroja &amp; Manises</span>
+          <span>v1.1.4 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
