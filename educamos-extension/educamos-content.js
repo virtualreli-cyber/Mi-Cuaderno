@@ -26,14 +26,55 @@
     selectedItemKey: null,
     selectedColIdxByItem: {},
     checkedMapByItem: {}, // itemKey -> { [studentId]: boolean }
+    isScanning: false,
     isFilling: false,
     fillProgress: '',
     lastFillReport: null, // { itemKey, okCount, failCount, syncedStudentIds, allTargetedOk, isTestOnly, failedNames }
     bannerMsg: null, // { tone: 'ok'|'warn'|'err', text }
-    tableSnapshot: null, // { headerTable, bodyTable, columns, rows, ignoredRows, classLabel }
+    tableSnapshot: null, // { source: 'KO'|'DOM', columns, rows, ignoredRows, classLabel, totalColumnsInEducamos }
     highlightedTh: null,
     highlightedThPrevStyle: '',
   };
+
+  const BRIDGE_REQ_SOURCE = 'CUADERNO_EDUCAMOS_ISOLATED_REQ';
+  const BRIDGE_RES_SOURCE = 'CUADERNO_EDUCAMOS_MAIN_RES';
+
+  function callPageBridge(action, payload = {}, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+      const requestId = `eb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let settled = false;
+      const finish = (resp) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('message', onMsg);
+        clearTimeout(timer);
+        resolve(resp);
+      };
+      const onMsg = (event) => {
+        if (event.source !== window) return;
+        const d = event.data;
+        if (
+          d &&
+          typeof d === 'object' &&
+          d.source === BRIDGE_RES_SOURCE &&
+          d.requestId === requestId
+        ) {
+          finish(d.response || { ok: false, reason: 'EMPTY_RESPONSE' });
+        }
+      };
+      const timer = setTimeout(() => finish({ ok: false, reason: 'TIMEOUT' }), timeoutMs);
+      window.addEventListener('message', onMsg);
+      window.postMessage(
+        {
+          source: BRIDGE_REQ_SOURCE,
+          requestId,
+          action,
+          payload,
+        },
+        window.location.origin
+      );
+    });
+  }
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -185,6 +226,7 @@
           : `${sortedClasses[0]} (+${sortedClasses.length - 1})`;
 
     return {
+      source: 'DOM',
       headerTable,
       bodyTable,
       columns,
@@ -192,6 +234,107 @@
       ignoredRows,
       classLabel,
     };
+  }
+
+  function findHeaderThForColumn(code, fullTitle) {
+    const tables = [...document.querySelectorAll('table.table')];
+    const headerTable = tables.find((t) => t.querySelector('thead th.has-tip'));
+    if (!headerTable) return null;
+    const ths = [...headerTable.querySelectorAll('thead th.has-tip')];
+    return (
+      ths.find(
+        (th) =>
+          (th.innerText || '').trim() === code &&
+          (th.getAttribute('title') || '').trim() === fullTitle
+      ) ||
+      ths.find((th) => (th.innerText || '').trim() === code) ||
+      null
+    );
+  }
+
+  /**
+   * Reads ALL Educamos columns (including off-screen columns beyond the visible viewport)
+   * via the MAIN-world Knockout bridge, falling back gracefully to DOM reading.
+   */
+  async function readEducamosTableAsync() {
+    if (uiState.isScanning) return uiState.tableSnapshot;
+    uiState.isScanning = true;
+    try {
+      const resp = await callPageBridge('SCAN_FULL_TABLE', {}, 5000);
+      if (resp?.ok && Array.isArray(resp.columns) && Array.isArray(resp.rows) && resp.rows.length > 0) {
+        const columns = resp.columns.map((c) => ({
+          bodyColIdx: c.globalColIdx, // used as stable column key across all 34+ columns
+          globalColIdx: c.globalColIdx,
+          code: c.code,
+          fullTitle: c.fullTitle,
+          isEvalColumn: M.isEvaluationColumn(c.code, c.fullTitle),
+          thEl: null,
+        }));
+
+        const rows = [];
+        const ignoredRows = [];
+        const classCounts = new Map();
+
+        for (const r of resp.rows) {
+          if (M.isIgnoredEducamosStudent(r.fullName, uiState.ignoredPrefixes)) {
+            ignoredRows.push({ rowIndex: r.rowIndex, fullName: r.fullName, className: r.className });
+            continue;
+          }
+          if (r.className) {
+            classCounts.set(r.className, (classCounts.get(r.className) || 0) + 1);
+          }
+          rows.push({
+            rowIndex: r.rowIndex,
+            fullName: r.fullName,
+            className: r.className,
+            cellsByBodyIdx: r.cellsByColKey || {},
+          });
+        }
+
+        const sortedClasses = [...classCounts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([c]) => c);
+        const classLabel =
+          sortedClasses.length === 0
+            ? 'Clase abierta'
+            : sortedClasses.length <= 2
+              ? sortedClasses.join(' / ')
+              : `${sortedClasses[0]} (+${sortedClasses.length - 1})`;
+
+        return {
+          source: 'KO',
+          totalColumnsInEducamos: resp.totalColumnsInEducamos || columns.length,
+          columns,
+          rows,
+          ignoredRows,
+          classLabel,
+        };
+      }
+    } catch (err) {
+      console.warn('[EducamosBridge] Full KO scan failed, using DOM fallback:', err);
+    } finally {
+      uiState.isScanning = false;
+    }
+
+    return readEducamosTable();
+  }
+
+  async function focusColumnInEducamos(col) {
+    if (!col) {
+      clearHeaderHighlight();
+      return;
+    }
+    if (uiState.tableSnapshot?.source === 'KO' && typeof col.globalColIdx === 'number') {
+      uiState.isScanning = true;
+      try {
+        await callPageBridge('FOCUS_COLUMN', { globalColIdx: col.globalColIdx }, 3000);
+      } finally {
+        uiState.isScanning = false;
+      }
+    }
+    const th = col.thEl?.isConnected ? col.thEl : findHeaderThForColumn(col.code, col.fullTitle);
+    if (th) highlightHeaderColumn(th);
+    else clearHeaderHighlight();
   }
 
   function createKeyEventWithCode(type, key, code, keyCode) {
@@ -902,29 +1045,71 @@
     const failedNames = [];
 
     try {
-      for (let i = 0; i < targets.length; i += 1) {
-        const act = targets[i];
-        uiState.fillProgress = `Rellenando ${i + 1} / ${targets.length}: ${act.fullName}`;
+      const useKoBridge =
+        uiState.tableSnapshot?.source === 'KO' && typeof educamosCol.globalColIdx === 'number';
+
+      if (useKoBridge) {
+        uiState.fillProgress = `Rellenando ${targets.length} ${
+          targets.length === 1 ? 'celda' : 'celdas'
+        } en Educamos...`;
         const progressEl = shadow.getElementById('fill-progress-banner');
         if (progressEl) {
           progressEl.textContent = `⏳ ${uiState.fillProgress}`;
         }
 
-        const cellInfo = act.educamosRow.cellsByBodyIdx[educamosCol.bodyColIdx];
-        const res = await writeEducamosCell(
-          cellInfo,
-          act.targetText,
-          educamosCol.isEvalColumn,
-          act.educamosRow.tr,
-          educamosCol.bodyColIdx
+        const bridgeResp = await callPageBridge(
+          'FILL_COLUMN_CELLS',
+          {
+            globalColIdx: educamosCol.globalColIdx,
+            isEvalCol: educamosCol.isEvalColumn,
+            targets: targets.map((act) => ({
+              rowIndex: act.educamosRow.rowIndex,
+              studentId: act.studentId,
+              fullName: act.fullName,
+              targetText: act.targetText,
+            })),
+          },
+          15000
         );
 
-        if (res.ok) {
-          okCount += 1;
-          syncedStudentIds.push(act.studentId);
-        } else {
-          failCount += 1;
-          failedNames.push(`${act.fullName} (${res.reason})`);
+        if (!bridgeResp?.ok || !Array.isArray(bridgeResp.results)) {
+          throw new Error(bridgeResp?.reason || 'No se pudo escribir en Educamos');
+        }
+
+        for (const r of bridgeResp.results) {
+          if (r.ok) {
+            okCount += 1;
+            syncedStudentIds.push(r.studentId);
+          } else {
+            failCount += 1;
+            failedNames.push(`${r.fullName} (${r.reason})`);
+          }
+        }
+      } else {
+        for (let i = 0; i < targets.length; i += 1) {
+          const act = targets[i];
+          uiState.fillProgress = `Rellenando ${i + 1} / ${targets.length}: ${act.fullName}`;
+          const progressEl = shadow.getElementById('fill-progress-banner');
+          if (progressEl) {
+            progressEl.textContent = `⏳ ${uiState.fillProgress}`;
+          }
+
+          const cellInfo = act.educamosRow.cellsByBodyIdx[educamosCol.bodyColIdx];
+          const res = await writeEducamosCell(
+            cellInfo,
+            act.targetText,
+            educamosCol.isEvalColumn,
+            act.educamosRow.tr,
+            educamosCol.bodyColIdx
+          );
+
+          if (res.ok) {
+            okCount += 1;
+            syncedStudentIds.push(act.studentId);
+          } else {
+            failCount += 1;
+            failedNames.push(`${act.fullName} (${res.reason})`);
+          }
         }
       }
 
@@ -956,8 +1141,24 @@
         failedNames,
       };
 
-      // Refresh snapshot after writing so preview reflects live DOM
-      uiState.tableSnapshot = readEducamosTable();
+      // Update cached snapshot values directly (and keep Educamos positioned on the filled column!)
+      if (useKoBridge && uiState.tableSnapshot?.rows) {
+        const updatedByStudentRow = new Map();
+        for (const act of targets) {
+          if (syncedStudentIds.includes(act.studentId)) {
+            updatedByStudentRow.set(act.educamosRow.rowIndex, act.targetText);
+          }
+        }
+        for (const row of uiState.tableSnapshot.rows) {
+          if (updatedByStudentRow.has(row.rowIndex)) {
+            row.cellsByBodyIdx[educamosCol.bodyColIdx] = {
+              text: updatedByStudentRow.get(row.rowIndex),
+            };
+          }
+        }
+      } else {
+        uiState.tableSnapshot = readEducamosTable();
+      }
       // Reset checked map so newly identical cells uncheck automatically
       delete uiState.checkedMapByItem[item.itemKey];
     } catch (err) {
@@ -1094,8 +1295,11 @@
       `;
       shadow.getElementById('open-panel-btn')?.addEventListener('click', async () => {
         await refreshExtensionState();
-        uiState.tableSnapshot = readEducamosTable();
         uiState.open = true;
+        uiState.bannerMsg = { tone: 'warn', text: 'Leyendo todas las columnas del cuaderno de Educamos...' };
+        render();
+        uiState.tableSnapshot = await readEducamosTableAsync();
+        uiState.bannerMsg = null;
         render();
       });
       return;
@@ -1108,8 +1312,13 @@
     const selectedCol =
       selectedItem && snapshot ? getSelectedColumnForItem(selectedItem, snapshot) : null;
 
-    if (selectedCol?.thEl) {
-      highlightHeaderColumn(selectedCol.thEl);
+    if (selectedCol) {
+      const liveTh =
+        selectedCol.thEl?.isConnected
+          ? selectedCol.thEl
+          : findHeaderThForColumn(selectedCol.code, selectedCol.fullTitle);
+      if (liveTh) highlightHeaderColumn(liveTh);
+      else clearHeaderHighlight();
     } else {
       clearHeaderHighlight();
     }
@@ -1511,7 +1720,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.0 · Ribarroja &amp; Manises</span>
+          <span>v1.1 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -1525,8 +1734,15 @@
 
     shadow.getElementById('btn-refresh')?.addEventListener('click', async () => {
       await refreshExtensionState();
-      uiState.tableSnapshot = readEducamosTable();
-      uiState.bannerMsg = { tone: 'ok', text: 'Tabla de Educamos releída.' };
+      uiState.bannerMsg = { tone: 'warn', text: 'Releyendo todas las columnas de Educamos...' };
+      render();
+      uiState.tableSnapshot = await readEducamosTableAsync();
+      uiState.bannerMsg = {
+        tone: 'ok',
+        text: uiState.tableSnapshot
+          ? `Leídas ${uiState.tableSnapshot.columns.length} columnas editables.`
+          : 'Tabla de Educamos releída.',
+      };
       render();
     });
 
@@ -1571,7 +1787,7 @@
       });
       if (resp?.ok) {
         uiState.ignoredPrefixes = resp.ignoredPrefixes;
-        uiState.tableSnapshot = readEducamosTable();
+        uiState.tableSnapshot = await readEducamosTableAsync();
         uiState.showSettings = false;
         uiState.bannerMsg = { tone: 'ok', text: 'Regla de alumnos ignorados guardada.' };
         render();
@@ -1621,6 +1837,9 @@
         if (resp?.ok && resp.columnMappings) {
           uiState.columnMappings = resp.columnMappings;
         }
+        await focusColumnInEducamos(picked);
+      } else {
+        clearHeaderHighlight();
       }
       render();
     });
@@ -1695,23 +1914,36 @@
 
   let rescanTimer = null;
   function scheduleTableRescan() {
-    if (uiState.isFilling) return;
+    if (uiState.isFilling || uiState.isScanning) return;
     if (rescanTimer) clearTimeout(rescanTimer);
-    rescanTimer = setTimeout(() => {
-      const nextSnap = readEducamosTable();
-      const prevKey = uiState.tableSnapshot
-        ? `${uiState.tableSnapshot.classLabel}|${uiState.tableSnapshot.rows.length}|${uiState.tableSnapshot.columns.length}`
+    rescanTimer = setTimeout(async () => {
+      if (uiState.isFilling || uiState.isScanning) return;
+      const quickDom = readEducamosTable();
+      const prevClass = uiState.tableSnapshot
+        ? `${uiState.tableSnapshot.classLabel}|${uiState.tableSnapshot.rows.length}`
         : '';
-      const nextKey = nextSnap
-        ? `${nextSnap.classLabel}|${nextSnap.rows.length}|${nextSnap.columns.length}`
+      const nextClass = quickDom
+        ? `${quickDom.classLabel}|${quickDom.rows.length}`
         : '';
-      uiState.tableSnapshot = nextSnap;
-      if (prevKey !== nextKey) {
+
+      if (!uiState.open) {
+        // When panel is minimized, keep pill updated without moving Educamos's slider
+        uiState.tableSnapshot = quickDom;
+        if (prevClass !== nextClass) {
+          uiState.checkedMapByItem = {};
+          uiState.lastFillReport = null;
+          render();
+        }
+        return;
+      }
+
+      if (prevClass !== nextClass) {
+        uiState.tableSnapshot = await readEducamosTableAsync();
         uiState.checkedMapByItem = {};
         uiState.lastFillReport = null;
         render();
       }
-    }, 350);
+    }, 400);
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -1725,13 +1957,19 @@
     }
     if (changes.ignoredPrefixes) {
       uiState.ignoredPrefixes = changes.ignoredPrefixes.newValue || ['ZZ,'];
-      uiState.tableSnapshot = readEducamosTable();
+      void (async () => {
+        uiState.tableSnapshot = uiState.open
+          ? await readEducamosTableAsync()
+          : readEducamosTable();
+        render();
+      })();
+      return;
     }
     render();
   });
 
   const observer = new MutationObserver((mutations) => {
-    if (uiState.isFilling) return;
+    if (uiState.isFilling || uiState.isScanning) return;
     for (const m of mutations) {
       if (m.target === host || host.contains(m.target)) continue;
       if (m.addedNodes.length > 0 || m.removedNodes.length > 0) {
