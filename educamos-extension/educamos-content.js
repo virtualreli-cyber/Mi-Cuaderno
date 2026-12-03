@@ -194,30 +194,73 @@
     };
   }
 
+  function createKeyEventWithCode(type, key, code, keyCode) {
+    const ev = new KeyboardEvent(type, {
+      key,
+      code,
+      keyCode,
+      which: keyCode,
+      bubbles: true,
+      cancelable: true,
+    });
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: () => keyCode });
+      Object.defineProperty(ev, 'which', { get: () => keyCode });
+    } catch {
+      // ignore if non-configurable
+    }
+    return ev;
+  }
+
   /**
    * Writes a single grade into Educamos via its real #editor input and verifies DOM readback.
    */
-  async function writeEducamosCell(cellInfo, targetText, isEvalCol, rowTr) {
-    if (!cellInfo || !cellInfo.div || !cellInfo.div.isConnected) {
+  async function writeEducamosCell(cellInfo, targetText, isEvalCol, rowTr, bodyColIdx) {
+    const getLiveNodes = () => {
+      const liveTd =
+        (rowTr && rowTr.isConnected && rowTr.children[bodyColIdx]) || cellInfo?.td || null;
+      const liveDiv =
+        (liveTd && (liveTd.querySelector('[id*="-celda-"], .elemento') || liveTd)) ||
+        cellInfo?.div ||
+        null;
+      return { td: liveTd, div: liveDiv };
+    };
+
+    const initial = getLiveNodes();
+    if (!initial.div || !initial.div.isConnected) {
       return { ok: false, reason: 'Celda no conectada al DOM' };
     }
 
-    const { td, div } = cellInfo;
-    div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    initial.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
     const findEditorInput = () => {
-      const inside = div.querySelector('input#editor, input[type="text"], input');
+      const { td, div } = getLiveNodes();
+      const inside = div?.querySelector('input#editor, input[type="text"], input');
       if (inside) return inside;
-      const tdInside = td.querySelector('input#editor, input');
+      const tdInside = td?.querySelector('input#editor, input');
       if (tdInside) return tdInside;
       const globalEd = document.querySelector('input#editor');
-      if (globalEd && (div.contains(globalEd) || td.contains(globalEd))) return globalEd;
+      if (globalEd && ((div && div.contains(globalEd)) || (td && td.contains(globalEd)))) {
+        return globalEd;
+      }
       return null;
     };
+
+    // If some OTHER cell still has #editor open, close it cleanly first
+    const strayEditor = document.querySelector('input#editor');
+    if (strayEditor && !initial.td.contains(strayEditor)) {
+      strayEditor.blur();
+      strayEditor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      for (let i = 0; i < 15; i += 1) {
+        if (!document.querySelector('input#editor')) break;
+        await sleep(15);
+      }
+    }
 
     let input = findEditorInput();
 
     if (!input) {
+      const { div } = getLiveNodes();
       div.focus();
       const mouseOpts = { bubbles: true, cancelable: true, view: window };
       div.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
@@ -232,6 +275,7 @@
     }
 
     if (!input) {
+      const { div } = getLiveNodes();
       div.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
       for (let i = 0; i < 20; i += 1) {
         input = findEditorInput();
@@ -245,6 +289,8 @@
     }
 
     input.focus();
+    await sleep(10);
+
     const nativeSetter = Object.getOwnPropertyDescriptor(
       window.HTMLInputElement.prototype,
       'value'
@@ -258,55 +304,87 @@
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
 
-    // Commit with Enter first (standard Educamos behavior)
-    const enterInit = {
-      key: 'Enter',
-      code: 'Enter',
-      keyCode: 13,
-      which: 13,
-      bubbles: true,
-      cancelable: true,
-    };
-    input.dispatchEvent(new KeyboardEvent('keydown', enterInit));
-    input.dispatchEvent(new KeyboardEvent('keypress', enterInit));
-    input.dispatchEvent(new KeyboardEvent('keyup', enterInit));
+    // 1) Try Enter with genuine keyCode/which = 13 (required by legacy jQuery/Educamos handlers)
+    input.dispatchEvent(createKeyEventWithCode('keydown', 'Enter', 'Enter', 13));
+    input.dispatchEvent(createKeyEventWithCode('keypress', 'Enter', 'Enter', 13));
+    input.dispatchEvent(createKeyEventWithCode('keyup', 'Enter', 'Enter', 13));
 
-    for (let i = 0; i < 12; i += 1) {
-      if (!input.isConnected) break;
-      await sleep(15);
-    }
-
-    // Fallback commit via blur / focusout / neutral click if #editor is still open
-    if (input.isConnected) {
-      input.blur();
-      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      const neutral = rowTr?.querySelector('td.indice') || document.body;
-      neutral?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      neutral?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      for (let i = 0; i < 15; i += 1) {
-        if (!input.isConnected) break;
+    const waitEditorClosed = async (maxTicks) => {
+      for (let i = 0; i < maxTicks; i += 1) {
+        if (!input.isConnected && !findEditorInput()) return true;
         await sleep(15);
       }
+      return !input.isConnected && !findEditorInput();
+    };
+
+    let closed = await waitEditorClosed(10);
+
+    // 2) If still open, perform a genuine native focus transfer to a neutral cell (triggers real blur/focusout)
+    if (!closed) {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.blur();
+      input.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+
+      const neutral = rowTr?.querySelector('td.indice') || document.body;
+      if (neutral && neutral !== document.body) {
+        const hadTabIndex = neutral.hasAttribute('tabindex');
+        if (!hadTabIndex) neutral.setAttribute('tabindex', '-1');
+        neutral.focus({ preventScroll: true });
+        neutral.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+        neutral.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+        neutral.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        if (!hadTabIndex) neutral.removeAttribute('tabindex');
+      }
+      closed = await waitEditorClosed(18);
     }
 
-    await sleep(45);
+    // 3) Final fallback: Tab key (keyCode 9) if still open
+    if (!closed && input.isConnected) {
+      input.dispatchEvent(createKeyEventWithCode('keydown', 'Tab', 'Tab', 9));
+      input.dispatchEvent(createKeyEventWithCode('keyup', 'Tab', 'Tab', 9));
+      input.blur();
+      closed = await waitEditorClosed(15);
+    }
 
-    // Readback verification against the live DOM
-    const actualText = (div.innerText || td.innerText || '').trim();
-    const actualNum = M.parseEducamosGradeText(actualText);
+    // Poll live DOM text until Educamos commits the value & recalculates averages (up to 700ms)
     const expectedNum = M.parseEducamosGradeText(targetText);
-    const verified = M.gradesAreEqual(actualNum, expectedNum, isEvalCol);
+    let actualText = '';
+    let verified = false;
+
+    for (let tick = 0; tick < 28; tick += 1) {
+      const { td, div } = getLiveNodes();
+      const editorStillInside = Boolean(
+        div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
+      );
+      if (!editorStillInside) {
+        actualText = (div?.innerText || td?.innerText || '').trim();
+        const actualNum = M.parseEducamosGradeText(actualText);
+        if (M.gradesAreEqual(actualNum, expectedNum, isEvalCol)) {
+          verified = true;
+          break;
+        }
+      }
+      await sleep(25);
+    }
+
+    const finalNodes = getLiveNodes();
+    if (!verified) {
+      actualText = (finalNodes.div?.innerText || finalNodes.td?.innerText || '').trim();
+    }
 
     await new Promise((resolve) =>
       requestAnimationFrame(() => {
-        if (verified) {
-          td.style.outline = '2px solid #10b981';
-          td.style.outlineOffset = '-2px';
-          td.style.backgroundColor = 'rgba(16, 185, 129, 0.14)';
-        } else {
-          td.style.outline = '2px solid #ef4444';
-          td.style.outlineOffset = '-2px';
-          td.style.backgroundColor = 'rgba(239, 68, 68, 0.16)';
+        if (finalNodes.td) {
+          if (verified) {
+            finalNodes.td.style.outline = '2px solid #10b981';
+            finalNodes.td.style.outlineOffset = '-2px';
+            finalNodes.td.style.backgroundColor = 'rgba(16, 185, 129, 0.14)';
+          } else {
+            finalNodes.td.style.outline = '2px solid #ef4444';
+            finalNodes.td.style.outlineOffset = '-2px';
+            finalNodes.td.style.backgroundColor = 'rgba(239, 68, 68, 0.16)';
+          }
         }
         resolve();
       })
@@ -827,14 +905,18 @@
       for (let i = 0; i < targets.length; i += 1) {
         const act = targets[i];
         uiState.fillProgress = `Rellenando ${i + 1} / ${targets.length}: ${act.fullName}`;
-        render();
+        const progressEl = shadow.getElementById('fill-progress-banner');
+        if (progressEl) {
+          progressEl.textContent = `⏳ ${uiState.fillProgress}`;
+        }
 
         const cellInfo = act.educamosRow.cellsByBodyIdx[educamosCol.bodyColIdx];
         const res = await writeEducamosCell(
           cellInfo,
           act.targetText,
           educamosCol.isEvalColumn,
-          act.educamosRow.tr
+          act.educamosRow.tr,
+          educamosCol.bodyColIdx
         );
 
         if (res.ok) {
@@ -1352,7 +1434,7 @@
 
                         ${
                           uiState.isFilling
-                            ? `<div class="banner banner-warn">⏳ ${escapeHtml(uiState.fillProgress || 'Rellenando celdas...')}</div>`
+                            ? `<div id="fill-progress-banner" class="banner banner-warn">⏳ ${escapeHtml(uiState.fillProgress || 'Rellenando celdas...')}</div>`
                             : ''
                         }
 

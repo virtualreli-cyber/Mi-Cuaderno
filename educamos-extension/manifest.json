@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Puente Cuaderno → Educamos",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Pasa columnas completas y notas sueltas desde tu Cuaderno a Educamos (Ribarroja y Manises) emparejando alumnos por nombre y con vista previa segura.",
   "permissions": [
     "storage",
