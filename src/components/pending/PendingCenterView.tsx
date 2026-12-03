@@ -23,6 +23,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Send,
   Sparkles,
   Trash2,
   Undo2,
@@ -63,6 +64,12 @@ import type {
 } from '../../types/gradebook';
 import { StudentTagIcon } from '../common/StudentTagIcon';
 import { LomloeCriteriaPickerPopover } from '../lomloe/LomloeCriteriaPickerPopover';
+import {
+  buildEducamosTransferItem,
+  createEducamosTransferBatch,
+  sendBatchToEducamosExtension,
+  type EducamosTransferItem,
+} from '../../services/educamosBridge';
 
 type PendingFilterTab =
   | 'IMMEDIATE'
@@ -586,6 +593,90 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     );
   };
 
+  const handleSendSingleToEducamos = async (
+    bookId: string,
+    col: ColumnEntity,
+    mode: 'FULL' | 'DIFF_ONLY'
+  ) => {
+    const book = bookMap.get(bookId);
+    if (!book) return;
+    const item = buildEducamosTransferItem(book, col, mode);
+    if (item.grades.length === 0) {
+      showToast(`No hay notas para enviar en «${col.title}»`);
+      return;
+    }
+    const batch = createEducamosTransferBatch({
+      label: `${book.name} · ${col.title}`,
+      items: [item],
+      mergeStrategy: 'UPSERT',
+    });
+    const res = await sendBatchToEducamosExtension(batch);
+    if (res.deliveredToExtension) {
+      showToast(
+        mode === 'DIFF_ONLY'
+          ? `«${col.title}»: ${res.studentEntryCount} ${
+              res.studentEntryCount === 1 ? 'cambio enviado' : 'cambios enviados'
+            } a la extensión Educamos`
+          : `«${col.title}» enviada a la extensión Educamos (${res.studentEntryCount} alumnos)`
+      );
+    } else if (res.copiedToClipboard) {
+      showToast('Extensión no detectada: lote copiado al portapapeles como respaldo');
+    } else {
+      showToast('No se detectó la extensión de Educamos en este navegador');
+    }
+  };
+
+  const handleSendBatchToEducamos = async (
+    outdatedItems: PendingEducamosOutdatedColumn[],
+    pendingItems: PendingEducamosUnsyncedColumn[],
+    customLabel?: string,
+    replaceSchool?: string
+  ) => {
+    const transferItems: EducamosTransferItem[] = [];
+    for (const item of outdatedItems) {
+      const book = bookMap.get(item.bookId);
+      if (!book) continue;
+      transferItems.push(buildEducamosTransferItem(book, item.column, 'DIFF_ONLY'));
+    }
+    for (const item of pendingItems) {
+      const book = bookMap.get(item.bookId);
+      if (!book) continue;
+      transferItems.push(buildEducamosTransferItem(book, item.column, 'FULL'));
+    }
+    if (transferItems.length === 0) {
+      showToast('No hay columnas pendientes para enviar a Educamos');
+      return;
+    }
+    const uniqueBooks = new Set(transferItems.map((i) => i.bookId)).size;
+    const label =
+      customLabel ||
+      (selectedSchool !== 'ALL'
+        ? `Pendientes de ${selectedSchool} (${transferItems.length} col.)`
+        : `Pendientes Educamos (${transferItems.length} col. · ${uniqueBooks} ${
+            uniqueBooks === 1 ? 'curso' : 'cursos'
+          })`);
+    const batch = createEducamosTransferBatch({
+      label,
+      items: transferItems,
+      mergeStrategy: replaceSchool ? 'REPLACE_ALL' : 'UPSERT',
+      replaceSchool,
+    });
+    const res = await sendBatchToEducamosExtension(batch);
+    if (res.deliveredToExtension) {
+      showToast(
+        `Lote enviado a Educamos: ${res.itemCount} ${
+          res.itemCount === 1 ? 'columna' : 'columnas'
+        } (${uniqueBooks} ${uniqueBooks === 1 ? 'curso' : 'cursos'})`
+      );
+    } else if (res.copiedToClipboard) {
+      showToast(
+        `Extensión no detectada: lote de ${res.itemCount} col. copiado al portapapeles`
+      );
+    } else {
+      showToast('No se detectó la extensión de Educamos en este navegador');
+    }
+  };
+
   const handleSaveInlineGrade = (
     bookId: string,
     col: ColumnEntity,
@@ -738,6 +829,15 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() => void handleSendSingleToEducamos(item.bookId, item.column, 'DIFF_ONLY')}
+            title="Enviar solo las notas cambiadas de esta columna a la extensión de Educamos"
+            className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors"
+          >
+            <Send className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Enviar cambios</span>
+          </button>
+          <button
+            type="button"
             onClick={() => void handleCopyColumnGrades(item.bookId, item.column)}
             title="Copiar todas las notas de esta columna en orden alfabético (A–Z)"
             className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors"
@@ -866,6 +966,15 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => void handleSendSingleToEducamos(item.bookId, item.column, 'FULL')}
+          title="Enviar esta columna completa a la extensión de Educamos"
+          className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors"
+        >
+          <Send className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Enviar</span>
+        </button>
         <button
           type="button"
           onClick={() => void handleCopyColumnGrades(item.bookId, item.column)}
@@ -2284,13 +2393,30 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
               {(activeFilter === 'IMMEDIATE' || activeFilter === 'EDUCAMOS') &&
                 filteredCounts.educamos > 0 && (
                   <section className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                         <span className="w-5 h-5 rounded-md bg-orange-500 text-white text-[10px] font-black inline-flex items-center justify-center">
                           E
                         </span>
                         <span>Educamos ({filteredCounts.educamos})</span>
                       </h2>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleSendBatchToEducamos(
+                            filtered.educamosOutdated,
+                            filtered.educamosPending,
+                            undefined,
+                            selectedSchool !== 'ALL' ? selectedSchool : undefined
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors"
+                      >
+                        <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          Enviar lote a Educamos ({filteredCounts.educamos})
+                        </span>
+                      </button>
                     </div>
 
                     {filtered.educamosOutdated.length > 0 && (
@@ -2395,6 +2521,35 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
           {/* =============================================================== */}
           {groupBy === 'CLASS' && (
             <div className="space-y-5">
+              {(activeFilter === 'IMMEDIATE' || activeFilter === 'EDUCAMOS') &&
+                filteredCounts.educamos > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5">
+                    <div className="text-xs font-semibold text-indigo-950">
+                      {filteredCounts.educamos}{' '}
+                      {filteredCounts.educamos === 1
+                        ? 'columna lista'
+                        : 'columnas listas'}{' '}
+                      para pasar a Educamos
+                      {selectedSchool !== 'ALL' ? ` (${selectedSchool})` : ''}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleSendBatchToEducamos(
+                          filtered.educamosOutdated,
+                          filtered.educamosPending,
+                          undefined,
+                          selectedSchool !== 'ALL' ? selectedSchool : undefined
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors"
+                    >
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Enviar lote completo a Educamos</span>
+                    </button>
+                  </div>
+                )}
+
               {(activeFilter === 'IMMEDIATE' || activeFilter === 'TASKS') &&
                 renderManualTasksSection(true)}
 
@@ -2424,9 +2579,27 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-white text-slate-800 text-xs font-bold tabular-nums">
-                      {group.total}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {group.edOut.length + group.edPend.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSendBatchToEducamos(
+                              group.edOut,
+                              group.edPend,
+                              `${group.cls.name} (${group.edOut.length + group.edPend.length} col.)`
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
+                        >
+                          <Send className="w-3 h-3" aria-hidden="true" />
+                          <span>Enviar curso</span>
+                        </button>
+                      )}
+                      <span className="px-2 py-0.5 rounded-full bg-white text-slate-800 text-xs font-bold tabular-nums">
+                        {group.total}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="p-3.5 space-y-2.5">

@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "Puente Cuaderno → Educamos",
+  "version": "1.0.0",
+  "description": "Pasa columnas completas y notas sueltas desde tu Cuaderno a Educamos (Ribarroja y Manises) emparejando alumnos por nombre y con vista previa segura.",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://asuncionntraseniora-diocesanos-riba.educamos.com/*",
+    "https://sagradafamilia-diocesanos-manises.educamos.com/*",
+    "https://virtualreli-cyber.github.io/Mi-Cuaderno/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Puente Cuaderno → Educamos",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://virtualreli-cyber.github.io/Mi-Cuaderno/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "cuaderno-bridge.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://asuncionntraseniora-diocesanos-riba.educamos.com/*",
+        "https://sagradafamilia-diocesanos-manises.educamos.com/*"
+      ],
+      "js": [
+        "educamos-matcher.js",
+        "educamos-content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

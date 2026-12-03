@@ -91,6 +91,11 @@ import {
   isCellOutdatedForEducamos,
 } from '../../engine/educamos';
 import {
+  buildEducamosTransferItem,
+  createEducamosTransferBatch,
+  sendBatchToEducamosExtension,
+} from '../../services/educamosBridge';
+import {
   isLomloeRowVisible,
   resolveBookCurriculum,
   resolveColumnLomloeSummary,
@@ -2111,6 +2116,39 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       const title = target.kind === 'COL' ? target.col.title : target.folder.title;
       showCopyToast(`«${title}» copiada (${studentCount} alumnos · orden alfabético por apellidos)`);
       return true;
+    },
+    [activeBook, showCopyToast]
+  );
+
+  const sendColumnToEducamos = useCallback(
+    async (col: ColumnEntity, mode: 'FULL' | 'DIFF_ONLY') => {
+      if (!activeBook) return;
+      const item = buildEducamosTransferItem(activeBook, col, mode);
+      if (item.grades.length === 0) {
+        showCopyToast(`No hay notas para enviar en «${col.title}»`);
+        return;
+      }
+      const batch = createEducamosTransferBatch({
+        label: `${activeBook.name} · ${col.title}`,
+        items: [item],
+        mergeStrategy: 'UPSERT',
+      });
+      const res = await sendBatchToEducamosExtension(batch);
+      if (res.deliveredToExtension) {
+        showCopyToast(
+          mode === 'DIFF_ONLY'
+            ? `«${col.title}»: ${res.studentEntryCount} ${
+                res.studentEntryCount === 1 ? 'cambio enviado' : 'cambios enviados'
+              } a la extensión de Educamos`
+            : `«${col.title}» enviada a la extensión de Educamos (${res.studentEntryCount} alumnos)`
+        );
+      } else if (res.copiedToClipboard) {
+        showCopyToast(
+          `Extensión no detectada: «${col.title}» copiada al portapapeles para pegar en Educamos`
+        );
+      } else {
+        showCopyToast('No se detectó la extensión de Educamos en este navegador');
+      }
     },
     [activeBook, showCopyToast]
   );
@@ -11167,36 +11205,87 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
             <div className="p-3 space-y-2.5 overflow-y-auto">
               {summary.state === 'PENDING' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setColumnEducamosStatus(targetCol.id, 'DONE');
-                    setEducamosMenu(null);
-                    showCopyToast('Columna marcada como pasada a Educamos');
-                  }}
-                  className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Check className="w-4 h-4" aria-hidden="true" />
-                  <span>Marcar columna como pasada</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void sendColumnToEducamos(targetCol, 'FULL');
+                      setEducamosMenu(null);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Enviar a extensión Educamos</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColumnEducamosStatus(targetCol.id, 'DONE');
+                      setEducamosMenu(null);
+                      showCopyToast('Columna marcada como pasada a Educamos');
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Check className="w-4 h-4" aria-hidden="true" />
+                    <span>Marcar columna como pasada</span>
+                  </button>
+                </>
               )}
 
               {summary.state === 'SYNCED' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setColumnEducamosStatus(targetCol.id, 'PENDING');
-                    setEducamosMenu(null);
-                    showCopyToast('Columna marcada como no pasada a Educamos');
-                  }}
-                  className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold transition-colors"
-                >
-                  Quitar marca de pasada (Pendiente)
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void sendColumnToEducamos(targetCol, 'FULL');
+                      setEducamosMenu(null);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Reenviar columna a Educamos</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColumnEducamosStatus(targetCol.id, 'PENDING');
+                      setEducamosMenu(null);
+                      showCopyToast('Columna marcada como no pasada a Educamos');
+                    }}
+                    className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold transition-colors"
+                  >
+                    Quitar marca de pasada (Pendiente)
+                  </button>
+                </>
               )}
 
               {summary.state === 'OUTDATED' && (
                 <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void sendColumnToEducamos(targetCol, 'DIFF_ONLY');
+                      setEducamosMenu(null);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      Enviar {sortedDirty.length}{' '}
+                      {sortedDirty.length === 1 ? 'cambio' : 'cambios'} a Educamos
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void sendColumnToEducamos(targetCol, 'FULL');
+                      setEducamosMenu(null);
+                    }}
+                    className="w-full py-1.5 px-3 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800 font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Enviar columna completa</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

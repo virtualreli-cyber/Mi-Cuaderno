@@ -30,6 +30,7 @@ import { PendingCenterView } from './components/pending/PendingCenterView';
 import { GradebookProvider, useGradebook } from './context/GradebookContext';
 import { organizeStudentsForGrid } from './engine/gradeMath';
 import { collectPendingItems } from './engine/pendingItems';
+import { subscribeEducamosSyncConfirmations } from './services/educamosBridge';
 import type {
   ClassBook,
   ColumnEntity,
@@ -43,12 +44,56 @@ const CuadernoShell: React.FC = () => {
   usePreventGlobalBrowserZoom();
   useIOSViewportStabilizer();
   const device = useDeviceProfile();
-  const { workspace, activeBook, activeTab, syncConflicts } = useGradebook();
+  const {
+    workspace,
+    activeBook,
+    activeTab,
+    syncConflicts,
+    setColumnEducamosStatus,
+    markCellEducamosUpdated,
+  } = useGradebook();
   const dockedWidth = useModalDockWidth();
   const hasBlockingTouchModal = useHasBlockingTouchModal();
   const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showPendingView, setShowPendingView] = useState(false);
+  const [educamosSyncToast, setEducamosSyncToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    let toastTimer: number | null = null;
+    const unsubscribe = subscribeEducamosSyncConfirmations((confirmations) => {
+      let syncedCols = 0;
+      let syncedCells = 0;
+      for (const conf of confirmations) {
+        if (conf.allStudentsSynced) {
+          setColumnEducamosStatus(conf.columnId, 'DONE', conf.bookId);
+          syncedCols += 1;
+        } else {
+          for (const studentId of conf.syncedStudentIds) {
+            markCellEducamosUpdated(studentId, conf.columnId, conf.bookId);
+            syncedCells += 1;
+          }
+        }
+      }
+      const msg =
+        confirmations.length === 1 && confirmations[0].columnTitle
+          ? `Educamos sincronizado: «${confirmations[0].columnTitle}»${
+              confirmations[0].bookName ? ` (${confirmations[0].bookName})` : ''
+            }`
+          : `Educamos sincronizado: ${
+              syncedCols > 0 ? `${syncedCols} col.` : ''
+            }${syncedCols > 0 && syncedCells > 0 ? ' · ' : ''}${
+              syncedCells > 0 ? `${syncedCells} celdas` : ''
+            }`;
+      setEducamosSyncToast(msg);
+      if (toastTimer) window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => setEducamosSyncToast(null), 4000);
+    });
+    return () => {
+      unsubscribe();
+      if (toastTimer) window.clearTimeout(toastTimer);
+    };
+  }, [setColumnEducamosStatus, markCellEducamosUpdated]);
 
   const pendingSummary = useMemo(
     () =>
@@ -367,6 +412,15 @@ const CuadernoShell: React.FC = () => {
         onClose={() => setShowViewModal(false)}
         onOpenBackup={() => setShowBackupModal(true)}
       />
+
+      {educamosSyncToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-2xl bg-emerald-700 text-white text-xs font-bold shadow-xl border border-emerald-500/40 pointer-events-none"
+        >
+          {educamosSyncToast}
+        </div>
+      )}
     </>
   );
 };
