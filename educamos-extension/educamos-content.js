@@ -175,7 +175,11 @@
     }
 
     const firstRowCommentsTd = [...firstRow.children].find((td) =>
-      Boolean(td.querySelector('.elemento.comentarios, [id*="-prismaticos-"], span.comentario'))
+      Boolean(
+        td.querySelector(
+          'span[id*="-prismaticos-"], span[id*="-editar-"], span.comentario, .glyph_observaciones'
+        )
+      )
     );
     const commentsColumn = firstRowCommentsTd
       ? {
@@ -219,7 +223,11 @@
       }
 
       const commentTd = [...tr.children].find((td) =>
-        Boolean(td.querySelector('.elemento.comentarios, [id*="-prismaticos-"], span.comentario'))
+        Boolean(
+          td.querySelector(
+            'span[id*="-prismaticos-"], span[id*="-editar-"], span.comentario, .glyph_observaciones'
+          )
+        )
       );
       const commentSpan = commentTd?.querySelector('span[id*="-editar-"], span.comentario') || null;
       const currentComment = (
@@ -286,12 +294,16 @@
    * - scanAll=true (on explicit user click): sweeps kendoSlider cleanly to catalog ALL columns.
    * Always falls back to DOM reading if KO context isn't available or yields 0 columns.
    */
-  async function readEducamosTableAsync(scanAll = false) {
+  async function readEducamosTableAsync(scanAll = false, ensureCommentsVisible = false) {
     if (uiState.isScanning) return uiState.tableSnapshot;
     uiState.isScanning = true;
     try {
-      const action = scanAll ? 'SCAN_ALL_COLUMNS' : 'READ_CURRENT_TABLE';
-      const resp = await callPageBridge(action, {}, scanAll ? 12000 : 3000);
+      const action = scanAll
+        ? 'SCAN_ALL_COLUMNS'
+        : ensureCommentsVisible
+          ? 'READ_COMMENTS_TABLE'
+          : 'READ_CURRENT_TABLE';
+      const resp = await callPageBridge(action, {}, scanAll ? 12000 : 5000);
       if (
         resp?.ok &&
         Array.isArray(resp.columns) &&
@@ -1398,7 +1410,7 @@
       };
 
       // Re-read real Educamos state so the preview reflects actual live saved/modified comments
-      uiState.tableSnapshot = await readEducamosTableAsync(Boolean(uiState.tableSnapshot?.scannedAll));
+      uiState.tableSnapshot = await readEducamosTableAsync(false, true);
       delete uiState.checkedMapByItem[item.itemKey];
     } catch (err) {
       uiState.bannerMsg = {
@@ -1535,7 +1547,10 @@
       `;
       shadow.getElementById('open-panel-btn')?.addEventListener('click', async () => {
         await refreshExtensionState();
-        uiState.tableSnapshot = await readEducamosTableAsync(false);
+        const hasQueuedComments = Object.values(uiState.queueItems || {}).some(
+          (it) => it?.itemKind === 'COMMENTS'
+        );
+        uiState.tableSnapshot = await readEducamosTableAsync(false, hasQueuedComments);
         uiState.open = true;
         render();
       });
@@ -1809,7 +1824,10 @@
                             `
                             : commentsCol && commentsCol.soloLectura
                               ? `<div class="banner banner-err">⚠ La columna «Comentarios del profesor» está en modo solo lectura en esta página de Educamos.</div>`
-                              : `<div class="banner banner-err">⚠ No se detectó la columna «Comentarios del profesor» en esta tabla. Pulsa ↻ para releer la página.</div>`
+                              : `<div class="banner banner-err" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                  <span>⚠ La columna «Comentarios del profesor» está fuera de pantalla (a la derecha de la tabla).</span>
+                                  <button type="button" class="link-btn" id="btn-locate-comments" style="color:#991b1b;">Desplazar a Comentarios ↦</button>
+                                </div>`
                         }
 
                         ${
@@ -2235,7 +2253,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.3.1 · Ribarroja &amp; Manises</span>
+          <span>v1.3.2 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -2250,13 +2268,25 @@
     shadow.getElementById('btn-refresh')?.addEventListener('click', async () => {
       await refreshExtensionState();
       const keepAll = Boolean(uiState.tableSnapshot?.scannedAll);
-      uiState.tableSnapshot = await readEducamosTableAsync(keepAll);
+      uiState.tableSnapshot = await readEducamosTableAsync(keepAll, isCommentsItem);
       uiState.bannerMsg = {
         tone: 'ok',
-        text: uiState.tableSnapshot
-          ? `Leídas ${uiState.tableSnapshot.columns.length} columnas editables.`
-          : 'Tabla de Educamos releída.',
+        text: isCommentsItem
+          ? uiState.tableSnapshot?.commentsColumn
+            ? 'Columna «Comentarios del profesor» cargada y lista.'
+            : 'No se encontró la columna «Comentarios del profesor» en esta vista.'
+          : uiState.tableSnapshot
+            ? `Leídas ${uiState.tableSnapshot.columns.length} columnas editables.`
+            : 'Tabla de Educamos releída.',
       };
+      render();
+    });
+
+    shadow.getElementById('btn-locate-comments')?.addEventListener('click', async () => {
+      uiState.tableSnapshot = await readEducamosTableAsync(false, true);
+      uiState.bannerMsg = uiState.tableSnapshot?.commentsColumn
+        ? { tone: 'ok', text: 'Columna «Comentarios del profesor» localizada.' }
+        : { tone: 'err', text: 'No se encontró «Comentarios del profesor» en esta página.' };
       render();
     });
 
@@ -2342,9 +2372,13 @@
     });
 
     shadow.querySelectorAll('[data-pick-item]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         uiState.selectedItemKey = btn.getAttribute('data-pick-item');
         uiState.bannerMsg = null;
+        const picked = uiState.queueItems[uiState.selectedItemKey];
+        if (picked?.itemKind === 'COMMENTS' && !uiState.tableSnapshot?.commentsColumn) {
+          uiState.tableSnapshot = await readEducamosTableAsync(false, true);
+        }
         render();
       });
     });
@@ -2498,7 +2532,10 @@
       }
 
       if (prevClass !== nextClass) {
-        uiState.tableSnapshot = await readEducamosTableAsync();
+        const hasQueuedComments = Object.values(uiState.queueItems || {}).some(
+          (it) => it?.itemKind === 'COMMENTS'
+        );
+        uiState.tableSnapshot = await readEducamosTableAsync(false, hasQueuedComments);
         uiState.checkedMapByItem = {};
         uiState.lastFillReport = null;
         render();

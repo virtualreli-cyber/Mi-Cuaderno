@@ -174,7 +174,13 @@
   function findCommentsTdInRow(tr) {
     if (!tr) return null;
     for (const td of [...tr.children]) {
-      if (td.querySelector('.elemento.comentarios, [id*="-prismaticos-"], span.comentario')) {
+      // IMPORTANT: NEVER match `.elemento.comentarios` alone — grade cells in Educamos ALSO carry that class!
+      // Only the real "Comentarios del profesor" column has `-prismaticos-`, `-editar-`, `span.comentario`, or `.glyph_observaciones`.
+      if (
+        td.querySelector(
+          'span[id*="-prismaticos-"], span[id*="-editar-"], span.comentario, .glyph_observaciones'
+        )
+      ) {
         return td;
       }
     }
@@ -604,6 +610,46 @@
     return findVisIdx();
   }
 
+  async function ensureCommentsColumnVisible(ctx) {
+    const isVisibleNow = () => {
+      const live = getEducamosContext() || ctx;
+      const contenido = unwrap(live.root.contenido);
+      const obsColIdx = findCommentsColumnIndex(contenido);
+      if (obsColIdx < 0) return { ok: false, obsColIdx: -1, ctx: live };
+      const firstTr = [...live.bodyTable.querySelectorAll('tbody tr')].find(
+        (tr) => tr.children.length >= 3
+      );
+      const hasTd = Boolean(findCommentsTdInRow(firstTr));
+      return { ok: hasTd, obsColIdx, ctx: live };
+    };
+
+    let state = isVisibleNow();
+    if (state.ok) return state;
+
+    const { slider, maxSlider } = getSliderState(ctx.root);
+    if (slider && maxSlider > 0) {
+      await moveSliderTo(ctx.root, maxSlider);
+      for (let i = 0; i < 25; i += 1) {
+        state = isVisibleNow();
+        if (state.ok) return state;
+        await sleep(30);
+      }
+    }
+
+    return isVisibleNow();
+  }
+
+  /**
+   * Slides to the far right (if needed) so "Comentarios del profesor" is rendered in the DOM,
+   * then returns the full table + live comments metadata & student UUIDs.
+   */
+  async function readCommentsTable() {
+    const ctx = getEducamosContext();
+    if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
+
+    await ensureCommentsColumnVisible(ctx);
+    return readCurrentTable();
+  }
   async function focusColumn(targetGlobalColIdx) {
     const ctx = getEducamosContext();
     if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
@@ -998,6 +1044,10 @@
 
   function findModalButtons(modalContainer) {
     if (!modalContainer) return { acceptBtn: null, cancelBtn: null, allLabels: [] };
+
+    // Exact verified Educamos jQuery UI dialog Accept button
+    const exactAccept = modalContainer.querySelector('button#btnAceptarObservaciones, #btnAceptarObservaciones');
+
     const candidates = [
       ...modalContainer.querySelectorAll(
         'button, input[type="button"], input[type="submit"], a.button, a.btn, a.k-button, a.k-window-action, span.button, [role="button"]'
@@ -1007,10 +1057,11 @@
     const allLabels = candidates.map((el) => getButtonLabel(el)).filter(Boolean);
 
     const scoreAccept = (el) => {
+      if (el.id === 'btnAceptarObservaciones') return 200;
       const label = normalizeName(getButtonLabel(el));
       const db = String(el.getAttribute('data-bind') || '').toLowerCase();
-      if (/CANCELAR|CERRAR|SALIR|ANULAR|BORRAR|ELIMINAR/.test(label)) return -1;
-      if (/cancelar|cerrar/.test(db)) return -1;
+      if (/CANCELAR|CERRAR|SALIR|ANULAR|BORRAR|ELIMINAR|LIMPIAR/.test(label)) return -1;
+      if (/cancelar|cerrar|limpiar/.test(db)) return -1;
       if (/^(ACEPTAR|APLICAR|CONFIRMAR)$/.test(label)) return 100;
       if (/^(GUARDAR|OK)$/.test(label)) return 90;
       if (/ACEPTAR|APLICAR|CONFIRMAR|GUARDAR/.test(label)) return 75;
@@ -1022,16 +1073,19 @@
       const label = normalizeName(getButtonLabel(el));
       const cls = String(el.className || '').toLowerCase();
       const db = String(el.getAttribute('data-bind') || '').toLowerCase();
-      if (/CANCELAR|CERRAR|SALIR/.test(label)) return 100;
-      if (cls.includes('close') || cls.includes('k-i-close') || el.querySelector('.k-i-close')) {
+      if (/^(CERRAR|CANCELAR|SALIR)$/.test(label)) return 100;
+      if (cls.includes('ui-dialog-titlebar-close') || cls.includes('close') || cls.includes('k-i-close') || el.querySelector('.k-i-close')) {
         return 80;
       }
       if (/cancelar|cerrar/.test(db)) return 70;
       return 0;
     };
 
-    let acceptBtn = null;
-    let bestAccept = 0;
+    let acceptBtn =
+      exactAccept && isElementVisible(exactAccept) && !exactAccept.disabled && !isMainPageGuardarButton(exactAccept)
+        ? exactAccept
+        : null;
+    let bestAccept = acceptBtn ? 200 : 0;
     let cancelBtn = null;
     let bestCancel = 0;
 
@@ -1227,35 +1281,48 @@
       return isElementVisible(ta) ? ta : null;
     };
 
-    // 2) Open Educamos's official comment editor (prefer modal via prismáticos OR inline via editar)
-    // Try clicking editar span first; if inline opens use inline, if modal opens use modal; else click prismáticos.
-    const editSpan =
-      initial.td.querySelector('span[id*="-editar-"]') ||
-      initial.td.querySelector('span.comentario');
+    // 2) Open Educamos's official comment editor modal (#editorBancoObservaciones)
+    // Prefer clicking the binoculars/observations icon (`-prismaticos-`) FIRST so we always get the
+    // verified jQuery UI Dialog with Modal Identity Lock (`selectorAlumnos.alumnoSeleccionado()` + `btnAceptarObservaciones`).
     const prismSpan =
       initial.td.querySelector('span[id*="-prismaticos-"]') ||
       initial.td.querySelector('.glyph_observaciones');
+    const editSpan =
+      initial.td.querySelector('span[id*="-editar-"]') ||
+      initial.td.querySelector('span.comentario');
 
-    let inlineEl = findInlineEditor();
     let modalTa = getVisibleModalTextarea();
+    let inlineEl = findInlineEditor();
 
-    if (!inlineEl && !modalTa && editSpan) {
-      dispatchNativeClick(editSpan);
-      for (let i = 0; i < 14; i += 1) {
-        inlineEl = findInlineEditor();
-        modalTa = getVisibleModalTextarea();
-        if (inlineEl || modalTa) break;
-        await sleep(20);
+    const triggerOpenClick = (el) => {
+      if (!el) return;
+      dispatchNativeClick(el);
+      if (typeof el.click === 'function') {
+        try {
+          el.click();
+        } catch {
+          // ignore
+        }
       }
-    }
+    };
 
-    if (!inlineEl && !modalTa && prismSpan) {
-      dispatchNativeClick(prismSpan);
-      for (let i = 0; i < 32; i += 1) {
+    if (!modalTa && !inlineEl && prismSpan) {
+      triggerOpenClick(prismSpan);
+      for (let i = 0; i < 40; i += 1) {
         modalTa = getVisibleModalTextarea();
         inlineEl = findInlineEditor();
         if (modalTa || inlineEl) break;
-        await sleep(25);
+        await sleep(35);
+      }
+    }
+
+    if (!modalTa && !inlineEl && editSpan) {
+      triggerOpenClick(editSpan);
+      for (let i = 0; i < 30; i += 1) {
+        modalTa = getVisibleModalTextarea();
+        inlineEl = findInlineEditor();
+        if (modalTa || inlineEl) break;
+        await sleep(30);
       }
     }
 
@@ -1265,7 +1332,7 @@
         ok: false,
         fatal: true,
         actualText: initial.info.text,
-        reason: 'No se abrió ni el editor inline ni el cuadro de observaciones (#editorBancoObservaciones)',
+        reason: 'No se abrió ni el cuadro de observaciones (#editorBancoObservaciones) ni un editor inline en Educamos',
       };
     }
 
@@ -1527,9 +1594,9 @@
     const ctx = getEducamosContext();
     if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
 
-    const obsColIdx = findCommentsColumnIndex(ctx.contenido);
-    if (obsColIdx < 0) {
-      return { ok: false, reason: 'No se encontró la columna «Comentarios del profesor» en Educamos' };
+    const vis = await ensureCommentsColumnVisible(ctx);
+    if (!vis.ok || vis.obsColIdx < 0) {
+      return { ok: false, reason: 'No se encontró la columna «Comentarios del profesor» en Educamos (ni tras desplazar la tabla a la derecha)' };
     }
 
     ensureHighlightStyles();
@@ -1599,6 +1666,8 @@
           response = { ok: true, hasKoContext: Boolean(getEducamosContext()) };
         } else if (action === 'READ_CURRENT_TABLE') {
           response = readCurrentTable();
+        } else if (action === 'READ_COMMENTS_TABLE') {
+          response = await readCommentsTable();
         } else if (action === 'SCAN_ALL_COLUMNS') {
           response = await scanAllColumns();
         } else if (action === 'FOCUS_COLUMN') {
