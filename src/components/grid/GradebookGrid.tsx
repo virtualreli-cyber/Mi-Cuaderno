@@ -146,6 +146,13 @@ import {
   type BatchAdjustTargetState,
 } from '../modals/BatchAdjustGradeModal';
 import {
+  buildEducamosCommentsTransferItem,
+  buildEducamosTransferItem,
+  createEducamosTransferBatch,
+  sendBatchToEducamosExtension,
+  type EducamosTransferItem,
+} from '../../services/educamosBridge';
+import {
   HeaderContextMenu,
   type HeaderContextMenuTarget,
 } from './HeaderContextMenu';
@@ -2208,6 +2215,125 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     [activeBook, showCopyToast]
   );
 
+  const handleSendColumnToEducamos = useCallback(
+    async (col: ColumnEntity) => {
+      if (!activeBook) return;
+      if (col.type === 'TEXT') {
+        const item = buildEducamosCommentsTransferItem(activeBook, col);
+        const nonEmptyCount = (item.comments ?? []).filter((c) => c.comment.length > 0).length;
+        if (nonEmptyCount === 0) {
+          showCopyToast(`«${col.title}» no tiene comentarios escritos para enviar`);
+          return;
+        }
+        const batch = createEducamosTransferBatch({
+          label: `${activeBook.name} · ${col.title}`,
+          items: [item],
+          mergeStrategy: 'UPSERT',
+        });
+        const res = await sendBatchToEducamosExtension(batch);
+        if (res.deliveredToExtension || res.syncedToCloud) {
+          const cloudNote = res.syncedToCloud ? ' · disponible en todos los espacios' : '';
+          showCopyToast(
+            `Comentarios «${col.title}» enviados a Educamos (${nonEmptyCount} alumnos${cloudNote})`
+          );
+        } else if (res.copiedToClipboard) {
+          showCopyToast('Extensión no detectada: comentarios copiados al portapapeles como respaldo');
+        } else {
+          showCopyToast('No se detectó la extensión de Educamos en este navegador');
+        }
+        return;
+      }
+
+      const item = buildEducamosTransferItem(activeBook, col, 'FULL');
+      if (item.grades.length === 0) {
+        showCopyToast(`No hay alumnos para enviar en «${col.title}»`);
+        return;
+      }
+      const batch = createEducamosTransferBatch({
+        label: `${activeBook.name} · ${col.title}`,
+        items: [item],
+        mergeStrategy: 'UPSERT',
+      });
+      const res = await sendBatchToEducamosExtension(batch);
+      if (res.deliveredToExtension || res.syncedToCloud) {
+        const cloudNote = res.syncedToCloud ? ' · disponible en todos los espacios' : '';
+        showCopyToast(
+          `«${col.title}» enviada a Educamos (${res.studentEntryCount} alumnos${cloudNote})`
+        );
+      } else if (res.copiedToClipboard) {
+        showCopyToast('Extensión no detectada: lote copiado al portapapeles como respaldo');
+      } else {
+        showCopyToast('No se detectó la extensión de Educamos en este navegador');
+      }
+    },
+    [activeBook, showCopyToast]
+  );
+
+  const handleSendAllCommentsToEducamos = useCallback(
+    async (sourceCol: ColumnEntity) => {
+      if (!activeBook) return;
+      const normTitle = sourceCol.title.trim().toLowerCase();
+      const transferItems: EducamosTransferItem[] = [];
+      let totalNonEmpty = 0;
+
+      for (const book of workspace.classes) {
+        if (book.isTemplate) continue;
+        let matchedCol: ColumnEntity | null = null;
+        for (const tab of book.tabs) {
+          const exact = tab.columns.find(
+            (c) => c.type === 'TEXT' && c.title.trim().toLowerCase() === normTitle
+          );
+          if (exact) {
+            matchedCol = exact;
+            break;
+          }
+        }
+        if (!matchedCol && activeTab) {
+          const sameTab = book.tabs.find(
+            (t) => t.title.trim().toLowerCase() === activeTab.title.trim().toLowerCase()
+          );
+          const textCols = sameTab?.columns.filter((c) => c.type === 'TEXT') ?? [];
+          if (textCols.length === 1) {
+            matchedCol = textCols[0];
+          }
+        }
+        if (!matchedCol) continue;
+        const item = buildEducamosCommentsTransferItem(book, matchedCol);
+        const nonEmpty = (item.comments ?? []).filter((c) => c.comment.length > 0).length;
+        if (nonEmpty === 0) continue;
+        totalNonEmpty += nonEmpty;
+        transferItems.push(item);
+      }
+
+      if (transferItems.length === 0) {
+        showCopyToast(`No se encontraron comentarios escritos en «${sourceCol.title}»`);
+        return;
+      }
+
+      const batch = createEducamosTransferBatch({
+        label: `Comentarios «${sourceCol.title}» (${transferItems.length} clases)`,
+        items: transferItems,
+        mergeStrategy: 'UPSERT',
+      });
+      const res = await sendBatchToEducamosExtension(batch);
+      if (res.deliveredToExtension || res.syncedToCloud) {
+        const cloudNote = res.syncedToCloud ? ' · disponible en Ribarroja y Manises' : '';
+        showCopyToast(
+          `Comentarios enviados a Educamos: ${transferItems.length} ${
+            transferItems.length === 1 ? 'clase' : 'clases'
+          } (${totalNonEmpty} alumnos${cloudNote})`
+        );
+      } else if (res.copiedToClipboard) {
+        showCopyToast(
+          `Extensión no detectada: lote de ${transferItems.length} clases copiado al portapapeles`
+        );
+      } else {
+        showCopyToast('No se detectó la extensión de Educamos en este navegador');
+      }
+    },
+    [activeBook, activeTab, workspace.classes, showCopyToast]
+  );
+
   const triggerFillEmptyWithNP = useCallback(
     (columnIds: string[], targetLabel: string) => {
       const res = fillEmptyGradesWithNP(columnIds);
@@ -3773,10 +3899,29 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           <div className="relative z-20 shrink-0 w-full flex flex-wrap items-center justify-between gap-0.5">
             <div className="flex items-center gap-0.5 min-w-0">
               {col.type === 'TEXT' ? (
-                <span className="h-[18px] px-1.5 rounded border border-teal-300/80 bg-teal-50/95 text-teal-800 inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shrink-0">
-                  <FileText className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                  <span>Texto</span>
-                </span>
+                <div className="inline-flex items-center gap-1 shrink-0">
+                  <span className="h-[18px] px-1.5 rounded border border-teal-300/80 bg-teal-50/95 text-teal-800 inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shrink-0">
+                    <FileText className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                    <span>Texto</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-educamos-text-send-btn={col.id}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleSendColumnToEducamos(col);
+                    }}
+                    title="Enviar comentarios de esta clase al puente de Educamos (1 clic)"
+                    aria-label={`Enviar comentarios de ${col.title} a Educamos`}
+                    className="h-[18px] px-1.5 rounded border border-teal-500/80 bg-teal-600 hover:bg-teal-700 text-white inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shadow-2xs transition-colors shrink-0"
+                  >
+                    <Send className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                    <span>Educamos</span>
+                  </button>
+                </div>
               ) : educamosSummary.state === 'EXCLUDED' ? (
                 <button
                   type="button"
@@ -11379,6 +11524,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               showCopyToast('Columna duplicada');
             }}
             onCopyColumnGrades={(col) => copyColumnAlphabetical({ kind: 'COL', col })}
+            onSendColumnToEducamos={(col) => void handleSendColumnToEducamos(col)}
+            onSendAllCommentsToEducamos={(col) => void handleSendAllCommentsToEducamos(col)}
             onBatchAdjustColumn={(col) =>
               setBatchAdjustState({
                 title: 'Ajustar notas y comentar',

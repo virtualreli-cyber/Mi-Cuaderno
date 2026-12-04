@@ -102,6 +102,208 @@
     return Number.isFinite(num) ? num : null;
   }
 
+  function normalizeName(str) {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9,]+/g, ' ')
+      .replace(/\s*,\s*/g, ', ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function normalizeNameTokens(str) {
+    return normalizeName(str)
+      .replace(/,/g, ' ')
+      .split(' ')
+      .filter(Boolean)
+      .sort()
+      .join(' ');
+  }
+
+  function namesMatchStrictly(a, b) {
+    const na = normalizeName(a);
+    const nb = normalizeName(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const ta = normalizeNameTokens(a);
+    const tb = normalizeNameTokens(b);
+    return Boolean(ta && ta === tb);
+  }
+
+  function normalizeCommentText(str) {
+    return String(str ?? '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00a0/g, ' ')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+$/g, ''))
+      .join('\n')
+      .trim();
+  }
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  function findCommentsColumnIndex(contenido) {
+    const cabeceras = Array.isArray(contenido?.cabeceras) ? contenido.cabeceras : [];
+    const byTipo = cabeceras.findIndex(
+      (c) => String(c?.tipoCabecera || '').toLowerCase() === 'prismaticos'
+    );
+    if (byTipo >= 0) return byTipo;
+
+    const firstRowCeldas = Array.isArray(contenido?.celdas?.[0]) ? contenido.celdas[0] : [];
+    const bySub = firstRowCeldas.findIndex(
+      (cel) => String(cel?.subCeldas?.[0]?.tipoSubCelda || '') === 'observacionesProfesor'
+    );
+    if (bySub >= 0) return bySub;
+
+    return cabeceras.findIndex((c) => {
+      const txt = normalizeName(unwrap(c?.texto) || unwrap(c?.title) || '');
+      return txt.includes('COMENTARIOS DEL PROFESOR') || txt === 'OBSERVACIONES';
+    });
+  }
+
+  function findCommentsTdInRow(tr) {
+    if (!tr) return null;
+    for (const td of [...tr.children]) {
+      if (td.querySelector('.elemento.comentarios, [id*="-prismaticos-"], span.comentario')) {
+        return td;
+      }
+    }
+    return null;
+  }
+
+  function readLiveCommentFromCell(subCelda, td) {
+    const alumno = subCelda?.alumno || null;
+    const nuevo =
+      alumno && 'nuevoObservacionesProfesor' in alumno
+        ? unwrap(alumno.nuevoObservacionesProfesor)
+        : undefined;
+    const obsTexto =
+      alumno && '_observacionesTexto' in alumno ? unwrap(alumno._observacionesTexto) : undefined;
+    const saved =
+      alumno && 'observacionesProfesor' in alumno
+        ? unwrap(alumno.observacionesProfesor)
+        : undefined;
+    const subTxt = subCelda && 'texto' in subCelda ? unwrap(subCelda.texto) : undefined;
+
+    const commentSpan = td?.querySelector('span[id*="-editar-"], span.comentario') || null;
+    const domTitle = (commentSpan?.getAttribute('title') || '').trim();
+    const domText = (commentSpan?.innerText || commentSpan?.textContent || '').trim();
+
+    // Determine effective current text (prefer modified model fields, then saved, then DOM title)
+    let text = '';
+    const modelCandidates = [nuevo, obsTexto, saved, subTxt];
+    let hasExplicitEmptyNuevo = typeof nuevo === 'string' && nuevo.trim() === '' && nuevo !== null;
+
+    if (typeof nuevo === 'string' && nuevo.trim().length > 0) {
+      text = nuevo.trim();
+    } else if (typeof obsTexto === 'string' && obsTexto.trim().length > 0) {
+      text = obsTexto.trim();
+    } else if (!hasExplicitEmptyNuevo && typeof saved === 'string' && saved.trim().length > 0) {
+      text = saved.trim();
+    } else if (!hasExplicitEmptyNuevo && typeof subTxt === 'string' && subTxt.trim().length > 0) {
+      text = subTxt.trim();
+    } else if (domTitle.length > 0) {
+      text = domTitle;
+    } else if (domText.length > 0) {
+      text = domText;
+    }
+
+    const permiso =
+      alumno && 'permisoObservacionesProfesor' in alumno
+        ? unwrap(alumno.permisoObservacionesProfesor)
+        : undefined;
+    const limiteRaw =
+      alumno && 'limiteObservaciones' in alumno ? unwrap(alumno.limiteObservaciones) : undefined;
+    const limiteNum = Number(limiteRaw);
+    const maxCommentLength =
+      Number.isFinite(limiteNum) && limiteNum > 0 ? Math.floor(limiteNum) : null;
+
+    const soloLectura =
+      Boolean(unwrap(subCelda?.soloLectura)) ||
+      (permiso !== undefined && permiso !== null && Number.isFinite(Number(permiso)) && Number(permiso) < 2);
+
+    const educamosStudentId = alumno?.id ? String(alumno.id) : '';
+    const alumnoModelName = String(
+      unwrap(alumno?.nombreCompleto) || unwrap(alumno?.nombre) || ''
+    ).trim();
+
+    return {
+      text,
+      domTitle,
+      domText,
+      modelValues: modelCandidates
+        .filter((v) => typeof v === 'string')
+        .map((v) => v.trim()),
+      educamosStudentId,
+      alumnoModelName,
+      soloLectura,
+      maxCommentLength,
+    };
+  }
+
+  function captureCommentsMetadata(ctx, rowsByIdx) {
+    const freshCtx = getEducamosContext() || ctx;
+    const contenido = unwrap(freshCtx.root.contenido);
+    const obsColIdx = findCommentsColumnIndex(contenido);
+    if (obsColIdx < 0) return null;
+
+    const cab = contenido?.cabeceras?.[obsColIdx];
+    const celdas = Array.isArray(contenido?.celdas) ? contenido.celdas : [];
+    const bodyTrs = [...freshCtx.bodyTable.querySelectorAll('tbody tr')].filter(
+      (tr) => tr.children.length >= 3
+    );
+
+    const rootAllowsObs =
+      typeof freshCtx.root.permiteEditarObservaciones === 'function'
+        ? Boolean(unwrap(freshCtx.root.permiteEditarObservaciones))
+        : true;
+
+    let detectedMaxLen = null;
+    let anyEditable = false;
+
+    for (let r = 0; r < Math.max(celdas.length, bodyTrs.length); r += 1) {
+      const rowObj = rowsByIdx.get(r);
+      const sub = celdas[r]?.[obsColIdx]?.subCeldas?.[0] || null;
+      const td = findCommentsTdInRow(bodyTrs[r]);
+      const info = readLiveCommentFromCell(sub, td);
+
+      if (info.maxCommentLength && (!detectedMaxLen || info.maxCommentLength < detectedMaxLen)) {
+        detectedMaxLen = info.maxCommentLength;
+      }
+      if (!info.soloLectura) {
+        anyEditable = true;
+      }
+
+      if (rowObj) {
+        rowObj.currentComment = info.text;
+        rowObj.educamosStudentId = info.educamosStudentId;
+        rowObj.alumnoModelName = info.alumnoModelName;
+        rowObj.commentReadOnly = !rootAllowsObs || info.soloLectura;
+      }
+    }
+
+    const code = String(unwrap(cab?.texto) || 'Comentarios del profesor').trim();
+    const fullTitle = String(unwrap(cab?.title) || code).trim();
+
+    return {
+      obsColIdx,
+      code,
+      fullTitle,
+      soloLectura: !rootAllowsObs || !anyEditable,
+      maxCommentLength: detectedMaxLen,
+    };
+  }
+
   function gradesEqual(a, b, isEvalCol) {
     if (a === null && b === null) return true;
     if (a === null || b === null) return false;
@@ -292,6 +494,7 @@
     const columnsByGlobalIdx = new Map();
 
     captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx);
+    const commentsColumn = captureCommentsMetadata(ctx, rowsByIdx);
 
     const columns = [...columnsByGlobalIdx.values()].sort(
       (a, b) => a.globalColIdx - b.globalColIdx
@@ -303,6 +506,7 @@
       totalColumnsInEducamos: totalCols || columns.length,
       visibleColumnsCount: visibleCols || columns.length,
       columns,
+      commentsColumn,
       rows,
     };
   }
@@ -321,6 +525,7 @@
     const columnsByGlobalIdx = new Map();
 
     captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx);
+    let commentsColumn = captureCommentsMetadata(ctx, rowsByIdx);
 
     if (slider && totalCols > visibleCols && visibleCols > 0) {
       const step = Math.max(1, visibleCols);
@@ -336,6 +541,9 @@
         if (pos === currentCol) continue;
         await moveSliderTo(ctx.root, pos);
         captureCurrentWindow(ctx, columnsByGlobalIdx, rowsByIdx);
+        if (!commentsColumn) {
+          commentsColumn = captureCommentsMetadata(ctx, rowsByIdx);
+        }
       }
 
       await moveSliderTo(ctx.root, currentCol);
@@ -351,6 +559,7 @@
       totalColumnsInEducamos: totalCols || columns.length,
       visibleColumnsCount: visibleCols || columns.length,
       columns,
+      commentsColumn,
       rows,
     };
   }
@@ -743,6 +952,628 @@
     };
   }
 
+  function findModalContainerForTextarea(textarea) {
+    if (!textarea) return null;
+    const explicit = textarea.closest(
+      '.k-window, .ui-dialog, .modal, [role="dialog"], .popup, .ventana, .dialog, .k-widget.k-window'
+    );
+    if (explicit && explicit !== document.body && explicit !== document.documentElement) {
+      return explicit;
+    }
+    let cur = textarea.parentElement;
+    for (let depth = 0; depth < 8 && cur && cur !== document.body; depth += 1) {
+      const btns = cur.querySelectorAll('button, input[type="button"], input[type="submit"], a.button, a.btn');
+      if (btns.length > 0) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return textarea.parentElement || null;
+  }
+
+  function isMainPageGuardarButton(el) {
+    if (!el) return false;
+    const db = String(el.getAttribute('data-bind') || '');
+    if (db.includes('enviarModificaciones')) return true;
+    return false;
+  }
+
+  function getButtonLabel(el) {
+    return String(el.value || el.innerText || el.textContent || el.getAttribute('title') || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function findModalButtons(modalContainer) {
+    if (!modalContainer) return { acceptBtn: null, cancelBtn: null, allLabels: [] };
+    const candidates = [
+      ...modalContainer.querySelectorAll(
+        'button, input[type="button"], input[type="submit"], a.button, a.btn, a.k-button, a.k-window-action, span.button, [role="button"]'
+      ),
+    ].filter((el) => isElementVisible(el) && !el.disabled && !isMainPageGuardarButton(el));
+
+    const allLabels = candidates.map((el) => getButtonLabel(el)).filter(Boolean);
+
+    const scoreAccept = (el) => {
+      const label = normalizeName(getButtonLabel(el));
+      const db = String(el.getAttribute('data-bind') || '').toLowerCase();
+      if (/CANCELAR|CERRAR|SALIR|ANULAR|BORRAR|ELIMINAR/.test(label)) return -1;
+      if (/cancelar|cerrar/.test(db)) return -1;
+      if (/^(ACEPTAR|APLICAR|CONFIRMAR)$/.test(label)) return 100;
+      if (/^(GUARDAR|OK)$/.test(label)) return 90;
+      if (/ACEPTAR|APLICAR|CONFIRMAR|GUARDAR/.test(label)) return 75;
+      if (/aceptar|aplicar|guardar/.test(db)) return 60;
+      return 0;
+    };
+
+    const scoreCancel = (el) => {
+      const label = normalizeName(getButtonLabel(el));
+      const cls = String(el.className || '').toLowerCase();
+      const db = String(el.getAttribute('data-bind') || '').toLowerCase();
+      if (/CANCELAR|CERRAR|SALIR/.test(label)) return 100;
+      if (cls.includes('close') || cls.includes('k-i-close') || el.querySelector('.k-i-close')) {
+        return 80;
+      }
+      if (/cancelar|cerrar/.test(db)) return 70;
+      return 0;
+    };
+
+    let acceptBtn = null;
+    let bestAccept = 0;
+    let cancelBtn = null;
+    let bestCancel = 0;
+
+    for (const el of candidates) {
+      const sa = scoreAccept(el);
+      if (sa > bestAccept) {
+        bestAccept = sa;
+        acceptBtn = el;
+      }
+      const sc = scoreCancel(el);
+      if (sc > bestCancel) {
+        bestCancel = sc;
+        cancelBtn = el;
+      }
+    }
+
+    return { acceptBtn, cancelBtn, allLabels };
+  }
+
+  async function closeModalWithoutSaving(textarea) {
+    const container = findModalContainerForTextarea(textarea);
+    const { cancelBtn } = findModalButtons(container);
+    if (cancelBtn) {
+      dispatchNativeClick(cancelBtn);
+    } else if (textarea) {
+      textarea.dispatchEvent(createNativeKeyEvent('keydown', 'Escape', 'Escape', 27));
+      document.dispatchEvent(createNativeKeyEvent('keydown', 'Escape', 'Escape', 27));
+    }
+    for (let i = 0; i < 20; i += 1) {
+      if (!isElementVisible(document.getElementById('editorBancoObservaciones'))) break;
+      await sleep(25);
+    }
+  }
+
+  /**
+   * Zero-error single-student comment writer for Educamos "Comentarios del profesor".
+   * Enforces:
+   *  1) Triple Just-in-Time Identity Lock (DOM name, Titulo model name, subCelda.alumno.nombreCompleto + UUID).
+   *  2) Modal-Open Identity Lock (selectorAlumnos.alumnoSeleccionado() must match exact student).
+   *  3) Official Educamos UI commit (inline editor or #editorBancoObservaciones modal Accept — NEVER main Guardar).
+   *  4) Strict Post-Write exact normalized readback verification + seHaModificado dirty check.
+   */
+  async function writeCommentCellSafely(rowIndex, target, maxCommentLength) {
+    const $ = window.jQuery || window.$ || null;
+    const targetText = String(target.targetText ?? '').trim();
+    const expectedNorm = normalizeCommentText(targetText);
+
+    const getLiveCommentNodes = () => {
+      const liveCtx = getEducamosContext();
+      if (!liveCtx) return null;
+      const contenido = unwrap(liveCtx.root.contenido);
+      const obsColIdx = findCommentsColumnIndex(contenido);
+      if (obsColIdx < 0) return null;
+
+      const bodyTrs = [...liveCtx.bodyTable.querySelectorAll('tbody tr')].filter(
+        (tr) => tr.children.length >= 3
+      );
+      const tr = bodyTrs[rowIndex] || null;
+      const td = findCommentsTdInRow(tr);
+      const nameTd = tr ? tr.querySelector('td[id*="-alumno-"]') || tr.children[1] : null;
+      const domName = (nameTd?.getAttribute('title') || nameTd?.innerText || '').trim();
+
+      const tit = contenido?.titulos?.[rowIndex];
+      const titName = String(
+        unwrap(tit?.subTitulos?.[0]?.nombre) || unwrap(tit?.subTitulos?.[0]?.texto) || ''
+      ).trim();
+
+      const subCelda = contenido?.celdas?.[rowIndex]?.[obsColIdx]?.subCeldas?.[0] || null;
+      const info = readLiveCommentFromCell(subCelda, td);
+
+      return {
+        liveCtx,
+        contenido,
+        obsColIdx,
+        tr,
+        td,
+        domName,
+        titName,
+        subCelda,
+        info,
+      };
+    };
+
+    const paintTd = (td, cls) => {
+      ensureHighlightStyles();
+      if (!td) return;
+      td.classList.remove(
+        'cuaderno-ext-updated-cell',
+        'cuaderno-ext-cleared-cell',
+        'cuaderno-ext-error-cell'
+      );
+      if (cls) td.classList.add(cls);
+    };
+
+    const initial = getLiveCommentNodes();
+    if (!initial || !initial.tr || !initial.td) {
+      return {
+        ok: false,
+        fatal: true,
+        actualText: '',
+        reason: 'No se encontró la celda de comentarios en la tabla de Educamos',
+      };
+    }
+
+    // 1) TRIPLE JUST-IN-TIME IDENTITY LOCK
+    if (!namesMatchStrictly(initial.domName, target.fullName)) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: initial.info.text,
+        reason: `BLOQUEO DE SEGURIDAD (DOM): fila ${rowIndex + 1} muestra «${initial.domName}», se esperaba «${target.fullName}»`,
+      };
+    }
+    if (initial.titName && !namesMatchStrictly(initial.titName, target.fullName)) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: initial.info.text,
+        reason: `BLOQUEO DE SEGURIDAD (Modelo fila): «${initial.titName}» ≠ «${target.fullName}»`,
+      };
+    }
+    if (
+      initial.info.alumnoModelName &&
+      !namesMatchStrictly(initial.info.alumnoModelName, target.fullName)
+    ) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: initial.info.text,
+        reason: `BLOQUEO DE SEGURIDAD (Objeto comentario): «${initial.info.alumnoModelName}» ≠ «${target.fullName}»`,
+      };
+    }
+    if (
+      target.educamosStudentId &&
+      initial.info.educamosStudentId &&
+      target.educamosStudentId !== initial.info.educamosStudentId
+    ) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: initial.info.text,
+        reason: `BLOQUEO DE SEGURIDAD (ID Educamos): el ID interno no coincide para «${target.fullName}»`,
+      };
+    }
+
+    if (initial.info.soloLectura) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: false,
+        actualText: initial.info.text,
+        reason: 'Celda de comentarios en solo lectura',
+      };
+    }
+
+    const effectiveMaxLen = initial.info.maxCommentLength || maxCommentLength || null;
+    if (effectiveMaxLen && targetText.length > effectiveMaxLen) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: false,
+        actualText: initial.info.text,
+        reason: `Excede el límite de Educamos (${targetText.length}/${effectiveMaxLen} caracteres)`,
+      };
+    }
+
+    const prevNorm = normalizeCommentText(initial.info.text);
+
+    // Close any stray modal left open from a previous interaction
+    const strayModalTa = document.getElementById('editorBancoObservaciones');
+    if (isElementVisible(strayModalTa)) {
+      await closeModalWithoutSaving(strayModalTa);
+    }
+
+    initial.td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    await sleep(25);
+
+    const findInlineEditor = () => {
+      const live = getLiveCommentNodes();
+      if (!live?.td) return null;
+      const el = live.td.querySelector(
+        'textarea, input#editor, input[type="text"], input:not([type="hidden"])'
+      );
+      return isElementVisible(el) ? el : null;
+    };
+
+    const getVisibleModalTextarea = () => {
+      const ta = document.getElementById('editorBancoObservaciones');
+      return isElementVisible(ta) ? ta : null;
+    };
+
+    // 2) Open Educamos's official comment editor (prefer modal via prismáticos OR inline via editar)
+    // Try clicking editar span first; if inline opens use inline, if modal opens use modal; else click prismáticos.
+    const editSpan =
+      initial.td.querySelector('span[id*="-editar-"]') ||
+      initial.td.querySelector('span.comentario');
+    const prismSpan =
+      initial.td.querySelector('span[id*="-prismaticos-"]') ||
+      initial.td.querySelector('.glyph_observaciones');
+
+    let inlineEl = findInlineEditor();
+    let modalTa = getVisibleModalTextarea();
+
+    if (!inlineEl && !modalTa && editSpan) {
+      dispatchNativeClick(editSpan);
+      for (let i = 0; i < 14; i += 1) {
+        inlineEl = findInlineEditor();
+        modalTa = getVisibleModalTextarea();
+        if (inlineEl || modalTa) break;
+        await sleep(20);
+      }
+    }
+
+    if (!inlineEl && !modalTa && prismSpan) {
+      dispatchNativeClick(prismSpan);
+      for (let i = 0; i < 32; i += 1) {
+        modalTa = getVisibleModalTextarea();
+        inlineEl = findInlineEditor();
+        if (modalTa || inlineEl) break;
+        await sleep(25);
+      }
+    }
+
+    if (!inlineEl && !modalTa) {
+      paintTd(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: initial.info.text,
+        reason: 'No se abrió ni el editor inline ni el cuadro de observaciones (#editorBancoObservaciones)',
+      };
+    }
+
+    if (modalTa) {
+      // 3A) MODAL PATH (#editorBancoObservaciones)
+      // Verify MODAL IDENTITY LOCK right before typing!
+      const taCtx = window.ko?.contextFor ? window.ko.contextFor(modalTa) : null;
+      const modalVm = taCtx?.$data || null;
+      const selAlumno = modalVm?.selectorAlumnos?.alumnoSeleccionado
+        ? unwrap(modalVm.selectorAlumnos.alumnoSeleccionado)
+        : null;
+      const selName = selAlumno
+        ? String(unwrap(selAlumno.nombreCompleto) || unwrap(selAlumno.nombre) || '').trim()
+        : '';
+      const selId = selAlumno?.id ? String(selAlumno.id) : '';
+
+      if (selName && !namesMatchStrictly(selName, target.fullName)) {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: true,
+          actualText: initial.info.text,
+          reason: `BLOQUEO DE SEGURIDAD (Modal): Educamos abrió «${selName}» en lugar de «${target.fullName}»`,
+        };
+      }
+      if (target.educamosStudentId && selId && selId !== target.educamosStudentId) {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: true,
+          actualText: initial.info.text,
+          reason: `BLOQUEO DE SEGURIDAD (Modal ID): el alumno del modal no coincide con «${target.fullName}»`,
+        };
+      }
+
+      if (modalTa.readOnly || modalTa.disabled) {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: false,
+          actualText: initial.info.text,
+          reason: 'El cuadro de comentarios está en modo solo lectura',
+        };
+      }
+
+      if (modalTa.maxLength > 0 && targetText.length > modalTa.maxLength) {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: false,
+          actualText: initial.info.text,
+          reason: `Excede el máximo del editor (${targetText.length}/${modalTa.maxLength} caracteres)`,
+        };
+      }
+
+      modalTa.focus();
+      await sleep(15);
+
+      const taSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value'
+      )?.set;
+      if (taSetter) {
+        taSetter.call(modalTa, targetText);
+      } else {
+        modalTa.value = targetText;
+      }
+      if ($) {
+        $(modalTa).val(targetText);
+      }
+      modalTa.dispatchEvent(new Event('input', { bubbles: true }));
+      modalTa.dispatchEvent(new Event('change', { bubbles: true }));
+      if ($) {
+        $(modalTa).trigger('input').trigger('change');
+      }
+      await sleep(25);
+
+      // Immediate truncation check inside the textarea itself
+      if (normalizeCommentText(modalTa.value) !== expectedNorm) {
+        const truncatedLen = modalTa.value.length;
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: true,
+          actualText: initial.info.text,
+          reason: `El editor truncó o alteró el texto (${truncatedLen}/${targetText.length} caracteres). Abortado.`,
+        };
+      }
+
+      // Click the modal's Accept/Apply button (NEVER the main page's enviarModificaciones button!)
+      const modalContainer = findModalContainerForTextarea(modalTa);
+      const { acceptBtn, allLabels } = findModalButtons(modalContainer);
+      if (acceptBtn) {
+        dispatchNativeClick(acceptBtn);
+      } else {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: true,
+          actualText: initial.info.text,
+          reason: `No se encontró el botón Aceptar del modal (botones vistos: ${allLabels.join(', ') || 'ninguno'})`,
+        };
+      }
+
+      // Wait for modal to close cleanly
+      let modalClosed = false;
+      for (let i = 0; i < 45; i += 1) {
+        if (!getVisibleModalTextarea()) {
+          modalClosed = true;
+          break;
+        }
+        await sleep(30);
+      }
+      if (!modalClosed) {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(initial.td, 'cuaderno-ext-error-cell');
+        return {
+          ok: false,
+          fatal: true,
+          actualText: initial.info.text,
+          reason: 'El cuadro de comentarios de Educamos no se cerró tras pulsar Aceptar',
+        };
+      }
+    } else if (inlineEl) {
+      // 3B) INLINE EDITOR PATH
+      inlineEl.focus();
+      await sleep(15);
+
+      const proto =
+        inlineEl.tagName === 'TEXTAREA'
+          ? window.HTMLTextAreaElement.prototype
+          : window.HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) {
+        setter.call(inlineEl, targetText);
+      } else {
+        inlineEl.value = targetText;
+      }
+      if ($) {
+        $(inlineEl).val(targetText);
+      }
+      inlineEl.dispatchEvent(new Event('input', { bubbles: true }));
+      inlineEl.dispatchEvent(new Event('change', { bubbles: true }));
+      if ($) {
+        $(inlineEl).trigger('input').trigger('change');
+      }
+
+      if (inlineEl.tagName !== 'TEXTAREA') {
+        if ($) {
+          $(inlineEl).trigger($.Event('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+          $(inlineEl).trigger($.Event('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+        }
+        inlineEl.dispatchEvent(createNativeKeyEvent('keydown', 'Enter', 'Enter', 13));
+        inlineEl.dispatchEvent(createNativeKeyEvent('keyup', 'Enter', 'Enter', 13));
+      }
+
+      await sleep(30);
+      if (inlineEl.isConnected) {
+        if ($) {
+          $(inlineEl).trigger('blur').trigger('focusout');
+        }
+        inlineEl.blur();
+        inlineEl.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+
+        const liveNow = getLiveCommentNodes();
+        const neutral =
+          liveNow?.tr?.querySelector('td.indice') ||
+          document.querySelector('table.table thead th') ||
+          document.body;
+        if (neutral && neutral !== document.body) {
+          const hadTab = neutral.hasAttribute('tabindex');
+          if (!hadTab) neutral.setAttribute('tabindex', '-1');
+          neutral.focus({ preventScroll: true });
+          dispatchNativeClick(neutral);
+          if (!hadTab) neutral.removeAttribute('tabindex');
+        }
+      }
+
+      for (let i = 0; i < 30; i += 1) {
+        if (!findInlineEditor()) break;
+        await sleep(25);
+      }
+    }
+
+    // 4) STRICT POST-WRITE EXACT CHARACTER-FOR-CHARACTER READBACK VERIFICATION
+    let verified = false;
+    let actualText = '';
+    let identityMismatch = '';
+    let dirtyFailed = false;
+
+    for (let tick = 0; tick < 50; tick += 1) {
+      const live = getLiveCommentNodes();
+      if (live && !findInlineEditor() && !getVisibleModalTextarea()) {
+        if (!namesMatchStrictly(live.domName, target.fullName)) {
+          identityMismatch = `La fila cambió tras escribir («${live.domName}» ≠ «${target.fullName}»)`;
+          break;
+        }
+        actualText = live.info.text;
+
+        const modelMatches =
+          expectedNorm === ''
+            ? normalizeCommentText(live.info.text) === '' && normalizeCommentText(live.info.domTitle) === ''
+            : live.info.modelValues.some((mv) => normalizeCommentText(mv) === expectedNorm) ||
+              normalizeCommentText(live.info.domTitle) === expectedNorm;
+
+        const hasDirtyFlag = live.liveCtx.root && 'seHaModificado' in live.liveCtx.root;
+        const dirtyOk =
+          expectedNorm === prevNorm ||
+          !hasDirtyFlag ||
+          Boolean(unwrap(live.liveCtx.root.seHaModificado));
+
+        if (modelMatches && dirtyOk) {
+          verified = true;
+          break;
+        }
+        if (modelMatches && !dirtyOk) {
+          dirtyFailed = true;
+        }
+      }
+      await sleep(30);
+    }
+
+    const finalLive = getLiveCommentNodes();
+    if (finalLive?.td) {
+      paintTd(
+        finalLive.td,
+        verified
+          ? expectedNorm === ''
+            ? 'cuaderno-ext-cleared-cell'
+            : 'cuaderno-ext-updated-cell'
+          : 'cuaderno-ext-error-cell'
+      );
+    }
+
+    if (identityMismatch) {
+      return { ok: false, fatal: true, actualText, reason: identityMismatch };
+    }
+    if (!verified) {
+      return {
+        ok: false,
+        fatal: true,
+        actualText,
+        reason: dirtyFailed
+          ? 'El texto se escribió pero Educamos no activó el botón Guardar (seHaModificado = false). Abortado por seguridad.'
+          : `Verificación fallida: esperados ${expectedNorm.length} caracteres, Educamos devolvió ${normalizeCommentText(actualText).length} caracteres.`,
+      };
+    }
+
+    return { ok: true, fatal: false, actualText: targetText };
+  }
+
+  async function fillCommentCells({ targets, maxCommentLength }) {
+    const ctx = getEducamosContext();
+    if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
+
+    const obsColIdx = findCommentsColumnIndex(ctx.contenido);
+    if (obsColIdx < 0) {
+      return { ok: false, reason: 'No se encontró la columna «Comentarios del profesor» en Educamos' };
+    }
+
+    ensureHighlightStyles();
+    const results = [];
+    let abortedReason = '';
+
+    for (const target of targets || []) {
+      const res = await writeCommentCellSafely(target.rowIndex, target, maxCommentLength);
+      results.push({
+        rowIndex: target.rowIndex,
+        studentId: target.studentId,
+        fullName: target.fullName,
+        ok: res.ok,
+        actualText: res.actualText,
+        reason: res.reason,
+      });
+
+      // ZERO-ERROR POLICY: halt immediately on ANY fatal mismatch or verification error
+      if (!res.ok && res.fatal) {
+        abortedReason = res.reason || 'Error de verificación';
+        break;
+      }
+    }
+
+    // Re-apply green/amber/red highlights across all processed comment cells
+    const postCtx = getEducamosContext();
+    if (postCtx) {
+      const postTrs = [...postCtx.bodyTable.querySelectorAll('tbody tr')].filter(
+        (tr) => tr.children.length >= 3
+      );
+      const targetByRow = new Map((targets || []).map((t) => [t.rowIndex, t.targetText]));
+      for (const r of results) {
+        const td = findCommentsTdInRow(postTrs[r.rowIndex]);
+        if (!td) continue;
+        td.classList.remove(
+          'cuaderno-ext-updated-cell',
+          'cuaderno-ext-cleared-cell',
+          'cuaderno-ext-error-cell'
+        );
+        if (r.ok) {
+          const isEmpty = normalizeCommentText(targetByRow.get(r.rowIndex)) === '';
+          td.classList.add(isEmpty ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell');
+        } else {
+          td.classList.add('cuaderno-ext-error-cell');
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      aborted: Boolean(abortedReason),
+      abortedReason,
+      results,
+    };
+  }
+
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
     const data = event.data;
@@ -762,6 +1593,8 @@
           response = await focusColumn(payload?.globalColIdx);
         } else if (action === 'FILL_COLUMN_CELLS') {
           response = await fillColumnCells(payload || {});
+        } else if (action === 'FILL_COMMENT_CELLS') {
+          response = await fillCommentCells(payload || {});
         } else if (action === 'CLEAR_HIGHLIGHTS') {
           clearAllCellHighlights();
           response = { ok: true };

@@ -73,6 +73,7 @@ interface HeaderContextMenuProps {
   onDuplicateColumn: (colId: string) => void;
   onCopyColumnGrades: (col: ColumnEntity) => void;
   onSendColumnToEducamos?: (col: ColumnEntity) => void;
+  onSendAllCommentsToEducamos?: (col: ColumnEntity) => void;
   onBatchAdjustColumn: (col: ColumnEntity) => void;
   onFillEmptyWithNP: (colIds: string[], label: string) => void;
   onRemoveFromFolder: (colId: string) => void;
@@ -103,6 +104,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
   onDuplicateColumn,
   onCopyColumnGrades,
   onSendColumnToEducamos,
+  onSendAllCommentsToEducamos,
   onBatchAdjustColumn,
   onFillEmptyWithNP,
   onRemoveFromFolder,
@@ -466,6 +468,46 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                           aria-hidden="true"
                         />
                         <span>Enviar a Educamos</span>
+                      </span>
+                    </button>
+                  )}
+
+                  {onSendColumnToEducamos && col.type === 'TEXT' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onClose();
+                        onSendColumnToEducamos(col);
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-teal-50 focus:bg-teal-50 focus:outline-none flex items-center justify-between gap-2 text-teal-800 font-semibold transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Send
+                          className="w-3.5 h-3.5 text-teal-600 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Enviar comentarios a Educamos</span>
+                      </span>
+                    </button>
+                  )}
+
+                  {onSendAllCommentsToEducamos && col.type === 'TEXT' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onClose();
+                        onSendAllCommentsToEducamos(col);
+                      }}
+                      className="w-full px-3 py-1.5 text-left hover:bg-teal-50 focus:bg-teal-50 focus:outline-none flex items-center justify-between gap-2 text-teal-700 font-medium transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Send
+                          className="w-3.5 h-3.5 text-teal-500 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>Enviar todas las clases a Educamos</span>
                       </span>
                     </button>
                   )}

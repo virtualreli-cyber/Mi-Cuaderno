@@ -52,7 +52,9 @@ function fromRtdbQueue(raw) {
     out[itemKey] = {
       ...item,
       itemKey,
+      itemKind: item.itemKind === 'COMMENTS' ? 'COMMENTS' : 'GRADES',
       grades: Array.isArray(item.grades) ? item.grades : [],
+      ...(Array.isArray(item.comments) ? { comments: item.comments } : {}),
       classRosterNames: Array.isArray(item.classRosterNames) ? item.classRosterNames : [],
     };
   }
@@ -484,6 +486,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           const syncedSet = new Set(conf.syncedStudentIds || []);
           if (conf.allStudentsSynced) {
             delete nextQueue[conf.itemKey];
+          } else if (existingItem.itemKind === 'COMMENTS') {
+            const remainingComments = (existingItem.comments || []).filter(
+              (c) => !syncedSet.has(c.studentId)
+            );
+            if (remainingComments.length === 0) {
+              delete nextQueue[conf.itemKey];
+            } else {
+              nextQueue[conf.itemKey] = {
+                ...existingItem,
+                comments: remainingComments,
+              };
+            }
           } else {
             const remainingGrades = (existingItem.grades || []).filter(
               (g) => !syncedSet.has(g.studentId)
@@ -502,6 +516,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const confirmationRecord = {
           confirmationId: `conf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           itemKey: conf.itemKey,
+          itemKind: conf.itemKind || existingItem?.itemKind || 'GRADES',
           bookId: conf.bookId,
           columnId: conf.columnId,
           columnTitle: conf.columnTitle || '',

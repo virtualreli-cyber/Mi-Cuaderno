@@ -93,8 +93,14 @@ async function renderPopup() {
                     <div class="item-title">${escapeHtml(item.bookName)} · ${escapeHtml(item.columnTitle)}</div>
                     <div class="item-sub">${escapeHtml(item.tabTitle || '')}</div>
                   </div>
-                  <span class="badge ${item.mode === 'DIFF_ONLY' ? 'badge-diff' : 'badge-full'}">
-                    ${item.mode === 'DIFF_ONLY' ? `${item.grades.length} camb.` : `${item.grades.length} alum.`}
+                  <span class="badge ${item.itemKind === 'COMMENTS' ? 'badge-full' : item.mode === 'DIFF_ONLY' ? 'badge-diff' : 'badge-full'}" ${item.itemKind === 'COMMENTS' ? 'style="background:#ccfbf1;color:#0f766e;"' : ''}>
+                    ${
+                      item.itemKind === 'COMMENTS'
+                        ? `${(item.comments || []).filter((c) => (c.comment || '').trim().length > 0).length} com.`
+                        : item.mode === 'DIFF_ONLY'
+                          ? `${item.grades.length} camb.`
+                          : `${item.grades.length} alum.`
+                    }
                   </span>
                 </div>
               `

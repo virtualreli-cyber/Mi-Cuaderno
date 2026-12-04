@@ -3,6 +3,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  buildEducamosCommentsTransferItem,
   buildEducamosTransferItem,
   createEducamosTransferBatch,
   EDUCAMOS_BRIDGE_PROTOCOL,
@@ -186,6 +187,50 @@ describe('educamosBridge payload builder', () => {
       'López, Eva'
     );
   });
+
+  it('builds a COMMENTS transfer item for TEXT columns with grades=[] and alphabetical trimmed comments', () => {
+    const students = [
+      makeStudent('s2', 'Pérez Gómez', 'Luis'),
+      makeStudent('s1', 'Álvarez Ruiz', 'Ana'),
+      makeStudent('s3', 'Oculto', 'Pedro', true),
+    ];
+    const col = makeColumn({ id: 'col-com', title: 'Comentarios 1ª Ev.', type: 'TEXT' });
+    const cells = {
+      [cellKey('s1', col.id)]: { grade: null, comment: '  Buen trabajo en el portfolio.  ' },
+      [cellKey('s2', col.id)]: { grade: null, comment: '' },
+      [cellKey('s3', col.id)]: { grade: null, comment: 'No debe enviarse' },
+    };
+    const book = makeBook(col, students, cells);
+
+    const item = buildEducamosCommentsTransferItem(book, col);
+    expect(item.itemKind).toBe('COMMENTS');
+    expect(item.grades).toEqual([]);
+    expect(item.classRosterNames).toEqual(['Álvarez Ruiz, Ana', 'Pérez Gómez, Luis']);
+    expect(item.comments).toEqual([
+      {
+        studentId: 's1',
+        lastName: 'Álvarez Ruiz',
+        firstName: 'Ana',
+        fullName: 'Álvarez Ruiz, Ana',
+        comment: 'Buen trabajo en el portfolio.',
+      },
+      {
+        studentId: 's2',
+        lastName: 'Pérez Gómez',
+        firstName: 'Luis',
+        fullName: 'Pérez Gómez, Luis',
+        comment: '',
+      },
+    ]);
+
+    const batch = createEducamosTransferBatch({
+      label: 'Comentarios 4º ESO B',
+      items: [item],
+      mergeStrategy: 'UPSERT',
+    });
+    expect(batch.items).toHaveLength(1);
+    expect(batch.items[0].itemKind).toBe('COMMENTS');
+  });
 });
 
 describe('educamos-extension matcher logic', () => {
@@ -352,5 +397,71 @@ describe('educamos-extension matcher logic', () => {
       defaultChecked: true,
     });
     expect(plan.actions[2]).toMatchObject({ status: 'UNCHANGED', defaultChecked: false });
+  });
+
+  it('builds a strict zero-error comments fill plan blocking overwrites/clears by default, length overflows, and collisions', () => {
+    const educamosRows = [
+      { rowIndex: 0, fullName: 'ALVAREZ RUIZ, ANA', educamosStudentId: 'u1', currentComment: '' },
+      { rowIndex: 1, fullName: 'PEREZ GOMEZ, LUIS', educamosStudentId: 'u2', currentComment: 'Comentario previo en Educamos.' },
+      { rowIndex: 2, fullName: 'MARTIN DIAZ, SARA', educamosStudentId: 'u3', currentComment: 'Texto igual.\r\nSegunda línea.' },
+      { rowIndex: 3, fullName: 'LOPEZ VERA, CARLOS', educamosStudentId: 'u4', currentComment: 'No borrar automáticamente.' },
+      { rowIndex: 4, fullName: 'GARCIA SOL, ELENA', educamosStudentId: 'u5', currentComment: '' },
+    ];
+
+    const commentsItem = {
+      itemKey: '4esob::col-com',
+      itemKind: 'COMMENTS',
+      school: 'Ribarroja',
+      classRosterNames: educamosRows.map((r) => r.fullName),
+      grades: [],
+      comments: [
+        { studentId: 's1', fullName: 'Álvarez Ruiz, Ana', comment: 'Buen progreso general.' },
+        { studentId: 's2', fullName: 'Pérez Gómez, Luis', comment: 'Nuevo comentario distinto.' },
+        { studentId: 's3', fullName: 'Martín Díaz, Sara', comment: 'Texto igual.\nSegunda línea.  ' },
+        { studentId: 's4', fullName: 'López Vera, Carlos', comment: '' },
+        { studentId: 's5', fullName: 'García Sol, Elena', comment: 'X'.repeat(60) },
+        { studentId: 's6', fullName: 'Inexistente, Alumno', comment: 'No debe asignarse nunca.' },
+      ],
+    };
+
+    const plan = matcher.buildCommentsFillPlan(
+      commentsItem,
+      { soloLectura: false, maxCommentLength: 50 },
+      educamosRows
+    );
+
+    expect(plan.counts).toEqual({
+      total: 6,
+      willSet: 1,
+      willOverwrite: 1,
+      willClear: 1,
+      unchanged: 1,
+      unmatched: 1,
+      tooLong: 1,
+      readOnly: 0,
+    });
+
+    expect(plan.actions[0]).toMatchObject({ status: 'WILL_SET', defaultChecked: true, selectable: true, educamosStudentId: 'u1' });
+    expect(plan.actions[1]).toMatchObject({ status: 'WILL_OVERWRITE', defaultChecked: false, selectable: true });
+    expect(plan.actions[2]).toMatchObject({ status: 'UNCHANGED', defaultChecked: false, selectable: true });
+    expect(plan.actions[3]).toMatchObject({ status: 'WILL_CLEAR', defaultChecked: false, selectable: true });
+    expect(plan.actions[4]).toMatchObject({ status: 'TOO_LONG', defaultChecked: false, selectable: false });
+    expect(plan.actions[5]).toMatchObject({ status: 'UNMATCHED', defaultChecked: false, selectable: false });
+
+    // Also verify 2-to-1 collision detection hard-blocks both colliding entries
+    const collisionPlan = matcher.buildCommentsFillPlan(
+      {
+        itemKind: 'COMMENTS',
+        comments: [
+          { studentId: 'a1', fullName: 'Álvarez Ruiz, Ana', comment: 'Texto A' },
+          { studentId: 'a2', fullName: 'ALVAREZ, RUIZ ANA', comment: 'Texto B' },
+        ],
+      },
+      { soloLectura: false, maxCommentLength: null },
+      educamosRows
+    );
+    expect(collisionPlan.counts.unmatched).toBe(2);
+    expect(collisionPlan.actions[0]).toMatchObject({ status: 'AMBIGUOUS', selectable: false });
+    expect(collisionPlan.actions[1]).toMatchObject({ status: 'AMBIGUOUS', selectable: false });
   });
 });

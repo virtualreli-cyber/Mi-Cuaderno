@@ -21,6 +21,8 @@ export const EDUCAMOS_BRIDGE_PROTOCOL = 'CUADERNO_EDUCAMOS_BRIDGE_V1' as const;
 export const EDUCAMOS_APP_MSG_SOURCE = 'CUADERNO_EDUCAMOS_APP' as const;
 export const EDUCAMOS_EXT_MSG_SOURCE = 'CUADERNO_EDUCAMOS_EXT' as const;
 
+export type EducamosTransferItemKind = 'GRADES' | 'COMMENTS';
+
 export interface EducamosTransferStudentGrade {
   studentId: string;
   lastName: string;
@@ -33,9 +35,21 @@ export interface EducamosTransferStudentGrade {
   previousGrade?: number | null;
 }
 
+export interface EducamosTransferStudentComment {
+  studentId: string;
+  lastName: string;
+  firstName: string;
+  /** Canonical "Apellidos, Nombre" format matching Educamos */
+  fullName: string;
+  /** Evaluation comment text for Educamos "Comentarios del profesor" */
+  comment: string;
+}
+
 export interface EducamosTransferItem {
   /** Stable key `${bookId}::${columnId}` */
   itemKey: string;
+  /** Defaults to 'GRADES' for backward compatibility */
+  itemKind?: EducamosTransferItemKind;
   bookId: string;
   bookName: string;
   school: string;
@@ -51,6 +65,8 @@ export interface EducamosTransferItem {
    */
   mode: 'FULL' | 'DIFF_ONLY';
   grades: EducamosTransferStudentGrade[];
+  /** Present when itemKind === 'COMMENTS' */
+  comments?: EducamosTransferStudentComment[];
   /**
    * Full active student roster ("Apellidos, Nombre") for this ClassBook so the
    * extension can accurately match the Educamos class even when `grades` has 1 diff row.
@@ -76,6 +92,7 @@ export interface EducamosTransferBatch {
 export interface EducamosSyncConfirmation {
   confirmationId: string;
   itemKey: string;
+  itemKind?: EducamosTransferItemKind;
   bookId: string;
   columnId: string;
   columnTitle?: string;
@@ -259,6 +276,7 @@ export function buildEducamosTransferItem(
 
   return {
     itemKey: `${book.id}::${col.id}`,
+    itemKind: 'GRADES',
     bookId: book.id,
     bookName: book.name,
     school: book.school?.trim() || '',
@@ -270,6 +288,49 @@ export function buildEducamosTransferItem(
     decimals: col.decimals,
     mode,
     grades,
+    classRosterNames,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Builds a transfer item for a TEXT column ("Comentarios del profesor" in Educamos).
+ * Keeps `grades: []` so legacy numeric grade logic can never misinterpret comments as grades.
+ */
+export function buildEducamosCommentsTransferItem(
+  book: ClassBook,
+  col: ColumnEntity
+): EducamosTransferItem {
+  const activeStudents = sortStudentsAlphabetically(book.students);
+  const classRosterNames = activeStudents.map(formatEducamosStudentName);
+  const loc = resolveColumnLocation(book, col.id);
+
+  const comments: EducamosTransferStudentComment[] = activeStudents.map((s) => {
+    const cell = book.cells[cellKey(s.id, col.id)];
+    return {
+      studentId: s.id,
+      lastName: s.lastName,
+      firstName: s.firstName,
+      fullName: formatEducamosStudentName(s),
+      comment: (cell?.comment ?? '').trim(),
+    };
+  });
+
+  return {
+    itemKey: `${book.id}::${col.id}`,
+    itemKind: 'COMMENTS',
+    bookId: book.id,
+    bookName: book.name,
+    school: book.school?.trim() || '',
+    tabId: loc.tabId,
+    tabTitle: loc.tabTitle,
+    folderTitle: loc.folderTitle,
+    columnId: col.id,
+    columnTitle: col.title,
+    decimals: col.decimals,
+    mode: 'FULL',
+    grades: [],
+    comments,
     classRosterNames,
     createdAt: new Date().toISOString(),
   };
@@ -290,7 +351,11 @@ export function createEducamosTransferBatch(params: {
     label: params.label,
     mergeStrategy: params.mergeStrategy ?? 'UPSERT',
     ...(params.replaceSchool ? { replaceSchool: params.replaceSchool } : {}),
-    items: params.items.filter((item) => item.grades.length > 0),
+    items: params.items.filter((item) =>
+      item.itemKind === 'COMMENTS'
+        ? (item.comments?.length ?? 0) > 0
+        : item.grades.length > 0
+    ),
   };
 }
 
@@ -308,7 +373,11 @@ export async function sendBatchToEducamosExtension(
   batch: EducamosTransferBatch
 ): Promise<EducamosSendResult> {
   const itemCount = batch.items.length;
-  const studentEntryCount = batch.items.reduce((acc, it) => acc + it.grades.length, 0);
+  const studentEntryCount = batch.items.reduce(
+    (acc, it) =>
+      acc + (it.itemKind === 'COMMENTS' ? (it.comments?.length ?? 0) : it.grades.length),
+    0
+  );
 
   if (typeof window === 'undefined' || itemCount === 0) {
     return {
@@ -494,6 +563,7 @@ export function subscribeFirebaseEducamosConfirmations(
             conf: {
               confirmationId: c.confirmationId,
               itemKey: typeof c.itemKey === 'string' ? c.itemKey : `${c.bookId}::${c.columnId}`,
+              itemKind: c.itemKind === 'COMMENTS' ? 'COMMENTS' : 'GRADES',
               bookId: c.bookId,
               columnId: c.columnId,
               columnTitle: typeof c.columnTitle === 'string' ? c.columnTitle : '',

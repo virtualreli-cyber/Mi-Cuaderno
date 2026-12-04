@@ -129,6 +129,19 @@
   }
 
   /**
+   * Normalizes free-text comments for exact equality comparison across CRLF/LF and outer whitespace.
+   */
+  function normalizeCommentText(str) {
+    return String(str ?? '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00a0/g, ' ')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+$/g, ''))
+      .join('\n')
+      .trim();
+  }
+
+  /**
    * Computes how well a queued Cuaderno item matches the currently open Educamos class
    * based on school check + student roster overlap (works even for mixed groups like 1º BAC).
    */
@@ -140,7 +153,9 @@
     const roster =
       Array.isArray(item.classRosterNames) && item.classRosterNames.length > 0
         ? item.classRosterNames
-        : (item.grades || []).map((g) => g.fullName);
+        : item.itemKind === 'COMMENTS'
+          ? (item.comments || []).map((c) => c.fullName)
+          : (item.grades || []).map((g) => g.fullName);
 
     let matchedRosterCount = 0;
     for (const name of roster) {
@@ -331,10 +346,137 @@
     return { actions, counts };
   }
 
+  /**
+   * Builds a strict, zero-error dry-run preview plan for filling Educamos
+   * "Comentarios del profesor" from a Cuaderno TEXT column.
+   *
+   * Safety invariants:
+   * - Never guesses student matches (UNMATCHED / AMBIGUOUS -> hard blocked).
+   * - Detects duplicate target row collisions (if 2 Cuaderno students ever map to 1 Educamos row -> both blocked).
+   * - Never checks WILL_OVERWRITE or WILL_CLEAR by default (requires explicit user opt-in).
+   * - Hard-blocks TOO_LONG comments if Educamos exposes a positive maxCommentLength.
+   */
+  function buildCommentsFillPlan(item, commentsCol, educamosRows) {
+    const maxLen =
+      commentsCol && typeof commentsCol.maxCommentLength === 'number' && commentsCol.maxCommentLength > 0
+        ? commentsCol.maxCommentLength
+        : null;
+    const colReadOnly = Boolean(commentsCol?.soloLectura);
+
+    const entries = Array.isArray(item.comments) ? item.comments : [];
+    const firstPass = entries.map((entry) => ({
+      entry,
+      match: matchStudentName(entry.fullName, educamosRows),
+    }));
+
+    // Detect any 2-to-1 collision on Educamos rowIndex
+    const rowHitCounts = new Map();
+    for (const itemMatch of firstPass) {
+      if (itemMatch.match.status === 'MATCHED' && itemMatch.match.row) {
+        const idx = itemMatch.match.row.rowIndex;
+        rowHitCounts.set(idx, (rowHitCounts.get(idx) || 0) + 1);
+      }
+    }
+
+    const actions = [];
+    const counts = {
+      total: 0,
+      willSet: 0,
+      willOverwrite: 0,
+      willClear: 0,
+      unchanged: 0,
+      unmatched: 0,
+      tooLong: 0,
+      readOnly: 0,
+    };
+
+    for (const { entry, match } of firstPass) {
+      counts.total += 1;
+      const targetText = String(entry.comment ?? '').trim();
+      const targetNorm = normalizeCommentText(targetText);
+
+      const isCollision =
+        match.status === 'MATCHED' && match.row && (rowHitCounts.get(match.row.rowIndex) || 0) > 1;
+
+      if (match.status !== 'MATCHED' || isCollision) {
+        counts.unmatched += 1;
+        actions.push({
+          studentId: entry.studentId,
+          fullName: entry.fullName,
+          educamosRow: null,
+          educamosName: '',
+          educamosStudentId: '',
+          currentText: '',
+          targetText,
+          targetLength: targetText.length,
+          maxCommentLength: maxLen,
+          status: isCollision ? 'AMBIGUOUS' : match.status,
+          defaultChecked: false,
+          selectable: false,
+        });
+        continue;
+      }
+
+      const row = match.row;
+      const currentText = String(row.currentComment ?? '').trim();
+      const currentNorm = normalizeCommentText(currentText);
+      const isReadOnly = colReadOnly || Boolean(row.commentReadOnly);
+
+      let status;
+      let defaultChecked = false;
+      let selectable = true;
+
+      if (isReadOnly) {
+        status = 'READ_ONLY';
+        counts.readOnly += 1;
+        selectable = false;
+      } else if (maxLen && targetText.length > maxLen) {
+        status = 'TOO_LONG';
+        counts.tooLong += 1;
+        selectable = false;
+      } else if (currentNorm === targetNorm) {
+        status = 'UNCHANGED';
+        counts.unchanged += 1;
+        defaultChecked = false;
+      } else if (!targetNorm && currentNorm) {
+        status = 'WILL_CLEAR';
+        counts.willClear += 1;
+        defaultChecked = false;
+      } else if (targetNorm && currentNorm) {
+        status = 'WILL_OVERWRITE';
+        counts.willOverwrite += 1;
+        defaultChecked = false;
+      } else {
+        status = 'WILL_SET';
+        counts.willSet += 1;
+        defaultChecked = true;
+      }
+
+      actions.push({
+        studentId: entry.studentId,
+        fullName: entry.fullName,
+        educamosRow: row,
+        educamosName: row.fullName,
+        educamosStudentId: row.educamosStudentId || '',
+        matchTier: match.matchTier,
+        currentText,
+        targetText,
+        targetLength: targetText.length,
+        maxCommentLength: maxLen,
+        status,
+        defaultChecked,
+        selectable,
+      });
+    }
+
+    return { actions, counts, maxCommentLength: maxLen };
+  }
+
   const api = {
     detectSchoolFromHostname,
     normalizeText,
     normalizeTokenSignature,
+    normalizeCommentText,
     isIgnoredEducamosStudent,
     isEvaluationColumn,
     formatGradeForEducamos,
@@ -345,6 +487,7 @@
     rankQueuedItemsForPage,
     suggestEducamosColumn,
     buildFillPlan,
+    buildCommentsFillPlan,
   };
 
   root.CuadernoEducamosMatcher = api;

@@ -174,6 +174,19 @@
       bodyColIdx += span;
     }
 
+    const firstRowCommentsTd = [...firstRow.children].find((td) =>
+      Boolean(td.querySelector('.elemento.comentarios, [id*="-prismaticos-"], span.comentario'))
+    );
+    const commentsColumn = firstRowCommentsTd
+      ? {
+          obsColIdx: -1,
+          code: 'Comentarios del profesor',
+          fullTitle: 'Comentarios del profesor',
+          soloLectura: false,
+          maxCommentLength: null,
+        }
+      : null;
+
     // Parse student rows & filter ignored dummy rows (e.g. ZZ, ANS ALUMNO...)
     const rows = [];
     const ignoredRows = [];
@@ -205,6 +218,16 @@
         cellsByBodyIdx[col.bodyColIdx] = { td, div, text };
       }
 
+      const commentTd = [...tr.children].find((td) =>
+        Boolean(td.querySelector('.elemento.comentarios, [id*="-prismaticos-"], span.comentario'))
+      );
+      const commentSpan = commentTd?.querySelector('span[id*="-editar-"], span.comentario') || null;
+      const currentComment = (
+        commentSpan?.getAttribute('title') ||
+        commentSpan?.innerText ||
+        ''
+      ).trim();
+
       rows.push({
         rowIndex,
         tr,
@@ -212,6 +235,10 @@
         fullName,
         className,
         cellsByBodyIdx,
+        currentComment,
+        educamosStudentId: '',
+        alumnoModelName: '',
+        commentReadOnly: false,
       });
     });
 
@@ -230,6 +257,7 @@
       headerTable,
       bodyTable,
       columns,
+      commentsColumn,
       rows,
       ignoredRows,
       classLabel,
@@ -267,7 +295,7 @@
       if (
         resp?.ok &&
         Array.isArray(resp.columns) &&
-        resp.columns.length > 0 &&
+        (resp.columns.length > 0 || Boolean(resp.commentsColumn)) &&
         Array.isArray(resp.rows) &&
         resp.rows.length > 0
       ) {
@@ -297,6 +325,10 @@
             fullName: r.fullName,
             className: r.className,
             cellsByBodyIdx: r.cellsByColKey || {},
+            currentComment: typeof r.currentComment === 'string' ? r.currentComment : '',
+            educamosStudentId: typeof r.educamosStudentId === 'string' ? r.educamosStudentId : '',
+            alumnoModelName: typeof r.alumnoModelName === 'string' ? r.alumnoModelName : '',
+            commentReadOnly: Boolean(r.commentReadOnly),
           });
         }
 
@@ -315,6 +347,7 @@
           scannedAll: Boolean(resp.scannedAll),
           totalColumnsInEducamos: resp.totalColumnsInEducamos || columns.length,
           columns,
+          commentsColumn: resp.commentsColumn || null,
           rows,
           ignoredRows,
           classLabel,
@@ -752,6 +785,8 @@
     .tag-orange { background: #ffedd5; color: #c2410c; }
     .tag-indigo { background: #e0e7ff; color: #3730a3; }
     .tag-emerald { background: #d1fae5; color: #065f46; }
+    .tag-teal { background: #ccfbf1; color: #0f766e; }
+    .tag-red { background: #fee2e2; color: #991b1b; }
 
     .subline {
       font-size: 11.5px;
@@ -967,6 +1002,61 @@
       flex: 1;
     }
     .btn-primary:hover:not(:disabled) { background: #4338ca; }
+    .btn-teal {
+      background: #0d9488;
+      color: #ffffff;
+      flex: 1;
+    }
+    .btn-teal:hover:not(:disabled) { background: #0f766e; }
+    .comment-snippet {
+      font-size: 11px;
+      color: #334155;
+      margin-top: 2px;
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .comment-prev {
+      font-size: 10.5px;
+      color: #92400e;
+      background: #fef3c7;
+      border-radius: 6px;
+      padding: 3px 6px;
+      margin-top: 3px;
+      line-height: 1.3;
+    }
+    .comment-details {
+      margin-top: 3px;
+      font-size: 11px;
+      color: #334155;
+    }
+    .comment-details summary {
+      cursor: pointer;
+      color: #0f766e;
+      font-weight: 700;
+      font-size: 10.5px;
+      user-select: none;
+    }
+    .comment-full {
+      margin-top: 4px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      white-space: pre-wrap;
+      line-height: 1.4;
+      color: #0f172a;
+    }
+    .target-box {
+      padding: 8px 10px;
+      border-radius: 11px;
+      border: 1px solid #99f6e4;
+      background: #f0fdfa;
+      color: #134e4a;
+      font-size: 11.5px;
+    }
     .btn-emerald {
       background: #059669;
       color: #ffffff;
@@ -1151,6 +1241,7 @@
 
       uiState.lastFillReport = {
         itemKey: item.itemKey,
+        itemKind: 'GRADES',
         bookId: item.bookId,
         bookName: item.bookName,
         columnId: item.columnId,
@@ -1196,6 +1287,131 @@
     }
   }
 
+  async function executeCommentsFill(item, commentsCol, plan, testOneOnly) {
+    if (!commentsCol || commentsCol.soloLectura) {
+      uiState.bannerMsg = {
+        tone: 'err',
+        text: 'La columna «Comentarios del profesor» no está disponible o es de solo lectura en esta página.',
+      };
+      render();
+      return;
+    }
+
+    const checkedMap = getCheckedStateForItem(item, plan);
+    let targets = plan.actions.filter(
+      (a) => a.educamosRow && a.selectable && checkedMap[a.studentId]
+    );
+
+    if (targets.length === 0) {
+      uiState.bannerMsg = { tone: 'warn', text: 'No hay ningún comentario marcado para rellenar.' };
+      render();
+      return;
+    }
+
+    if (testOneOnly) {
+      targets = [targets[0]];
+    }
+
+    uiState.isFilling = true;
+    uiState.bannerMsg = null;
+    uiState.lastFillReport = null;
+    uiState.fillProgress = testOneOnly
+      ? `Probando 1º alumno: ${targets[0].fullName}...`
+      : `Escribiendo y verificando ${targets.length} comentarios uno a uno...`;
+    render();
+
+    let okCount = 0;
+    let failCount = 0;
+    const syncedStudentIds = [];
+    const failedNames = [];
+    let aborted = false;
+    let abortedReason = '';
+
+    try {
+      // Always ensure fresh KO context before writing comments so UUID + model identity lock is active
+      if (uiState.tableSnapshot?.source !== 'KO') {
+        uiState.tableSnapshot = await readEducamosTableAsync(false);
+      }
+
+      const bridgeResp = await callPageBridge(
+        'FILL_COMMENT_CELLS',
+        {
+          maxCommentLength: commentsCol.maxCommentLength ?? null,
+          targets: targets.map((act) => ({
+            rowIndex: act.educamosRow.rowIndex,
+            studentId: act.studentId,
+            fullName: act.fullName,
+            educamosStudentId: act.educamosStudentId || '',
+            targetText: act.targetText,
+          })),
+        },
+        180000
+      );
+
+      if (!bridgeResp?.ok || !Array.isArray(bridgeResp.results)) {
+        throw new Error(bridgeResp?.reason || 'No se pudo escribir comentarios en Educamos');
+      }
+
+      aborted = Boolean(bridgeResp.aborted);
+      abortedReason = String(bridgeResp.abortedReason || '');
+
+      for (const r of bridgeResp.results) {
+        if (r.ok) {
+          okCount += 1;
+          syncedStudentIds.push(r.studentId);
+        } else {
+          failCount += 1;
+          failedNames.push(`${r.fullName} (${r.reason})`);
+        }
+      }
+
+      const unchangedMatchedIds = plan.actions
+        .filter((a) => a.educamosRow && a.status === 'UNCHANGED')
+        .map((a) => a.studentId);
+
+      const allSyncedIds = Array.from(new Set([...syncedStudentIds, ...unchangedMatchedIds]));
+      const allStudentsSynced =
+        !testOneOnly &&
+        failCount === 0 &&
+        !aborted &&
+        plan.counts.unmatched === 0 &&
+        plan.counts.tooLong === 0 &&
+        plan.counts.readOnly === 0 &&
+        allSyncedIds.length === plan.actions.length;
+
+      uiState.lastFillReport = {
+        itemKey: item.itemKey,
+        itemKind: 'COMMENTS',
+        bookId: item.bookId,
+        bookName: item.bookName,
+        columnId: item.columnId,
+        columnTitle: item.columnTitle,
+        mode: 'FULL',
+        okCount,
+        failCount,
+        aborted,
+        abortedReason,
+        syncedStudentIds: testOneOnly ? syncedStudentIds : allSyncedIds,
+        allStudentsSynced,
+        isTestOnly: testOneOnly,
+        failedNames,
+      };
+
+      // Re-read real Educamos state so the preview reflects actual live saved/modified comments
+      uiState.tableSnapshot = await readEducamosTableAsync(Boolean(uiState.tableSnapshot?.scannedAll));
+      delete uiState.checkedMapByItem[item.itemKey];
+    } catch (err) {
+      uiState.bannerMsg = {
+        tone: 'err',
+        text: `Error al rellenar comentarios: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      uiState.isFilling = false;
+      uiState.fillProgress = '';
+      render();
+    }
+  }
+
   async function handleConfirmSync() {
     const rep = uiState.lastFillReport;
     if (!rep) return;
@@ -1204,6 +1420,7 @@
       type: 'CONFIRM_SYNC',
       confirmation: {
         itemKey: rep.itemKey,
+        itemKind: rep.itemKind || 'GRADES',
         bookId: rep.bookId,
         bookName: rep.bookName,
         columnId: rep.columnId,
@@ -1329,10 +1546,14 @@
     const selectedEntry = getSelectedItem(ranked);
     const selectedItem = selectedEntry?.item || null;
     const selectedScore = selectedEntry?.score || null;
+    const isCommentsItem = selectedItem?.itemKind === 'COMMENTS';
+    const commentsCol = snapshot?.commentsColumn || null;
     const selectedCol =
-      selectedItem && snapshot ? getSelectedColumnForItem(selectedItem, snapshot) : null;
+      !isCommentsItem && selectedItem && snapshot
+        ? getSelectedColumnForItem(selectedItem, snapshot)
+        : null;
 
-    if (selectedCol) {
+    if (!isCommentsItem && selectedCol) {
       const liveTh =
         selectedCol.thEl?.isConnected
           ? selectedCol.thEl
@@ -1345,11 +1566,24 @@
 
     const plan =
       selectedItem && snapshot
-        ? M.buildFillPlan(selectedItem, selectedCol, snapshot.rows)
+        ? isCommentsItem
+          ? M.buildCommentsFillPlan(selectedItem, commentsCol, snapshot.rows)
+          : M.buildFillPlan(selectedItem, selectedCol, snapshot.rows)
         : null;
     const checkedMap = selectedItem && plan ? getCheckedStateForItem(selectedItem, plan) : {};
     const checkedCount = plan
-      ? plan.actions.filter((a) => a.educamosRow && checkedMap[a.studentId]).length
+      ? plan.actions.filter(
+          (a) => a.educamosRow && (!isCommentsItem || a.selectable) && checkedMap[a.studentId]
+        ).length
+      : 0;
+    const commentsSafetyBlocked = Boolean(
+      isCommentsItem &&
+        ((selectedScore && (!selectedScore.schoolMatches || !selectedScore.isClassMatch)) ||
+          !commentsCol ||
+          commentsCol.soloLectura)
+    );
+    const nonEmptyCommentCount = isCommentsItem
+      ? (selectedItem.comments || []).filter((c) => (c.comment || '').trim().length > 0).length
       : 0;
 
     const schoolTagCls =
@@ -1463,7 +1697,13 @@
                               ({ item }) => `
                                 <button type="button" class="tab-pill ${selectedItem?.itemKey === item.itemKey ? 'active' : ''}" data-pick-item="${escapeHtml(item.itemKey)}">
                                   <span>${escapeHtml(item.columnTitle)}</span>
-                                  <span class="tab-pill-sub">${item.mode === 'DIFF_ONLY' ? `(${item.grades.length} camb.)` : '(completa)'}</span>
+                                  <span class="tab-pill-sub">${
+                                    item.itemKind === 'COMMENTS'
+                                      ? `(${(item.comments || []).filter((c) => (c.comment || '').trim().length > 0).length} com.)`
+                                      : item.mode === 'DIFF_ONLY'
+                                        ? `(${item.grades.length} camb.)`
+                                        : '(completa)'
+                                  }</span>
                                 </button>
                               `
                             )
@@ -1521,23 +1761,260 @@
                         ${escapeHtml(selectedItem.bookName)}${selectedItem.school ? ` · ${escapeHtml(selectedItem.school)}` : ''}${selectedItem.tabTitle ? ` · ${escapeHtml(selectedItem.tabTitle)}` : ''}
                       </div>
                     </div>
-                    <span class="tag ${selectedItem.mode === 'DIFF_ONLY' ? 'tag-orange' : 'tag-indigo'}">
-                      ${selectedItem.mode === 'DIFF_ONLY' ? `Solo cambios (${selectedItem.grades.length})` : `Reflejo total (${selectedItem.grades.length})`}
+                    <span class="tag ${
+                      isCommentsItem
+                        ? 'tag-teal'
+                        : selectedItem.mode === 'DIFF_ONLY'
+                          ? 'tag-orange'
+                          : 'tag-indigo'
+                    }">
+                      ${
+                        isCommentsItem
+                          ? `Comentarios (${nonEmptyCommentCount} alum.)`
+                          : selectedItem.mode === 'DIFF_ONLY'
+                            ? `Solo cambios (${selectedItem.grades.length})`
+                            : `Reflejo total (${selectedItem.grades.length})`
+                      }
                     </span>
                   </div>
 
                   ${
                     selectedScore && !selectedScore.schoolMatches
-                      ? `<div class="banner banner-err">⚠ Atención: esta columna es de <strong>${escapeHtml(selectedItem.school)}</strong>, pero estás en Educamos de <strong>${escapeHtml(pageSchool)}</strong>.</div>`
+                      ? `<div class="banner banner-err">⚠ Atención: esta columna es de <strong>${escapeHtml(selectedItem.school)}</strong>, pero estás en Educamos de <strong>${escapeHtml(pageSchool)}</strong>.${isCommentsItem ? ' Botones bloqueados por seguridad.' : ''}</div>`
                       : ''
                   }
 
                   ${
                     selectedScore && selectedScore.schoolMatches && !selectedScore.isClassMatch
-                      ? `<div class="banner banner-err">⚠ Los alumnos de <strong>${escapeHtml(selectedItem.bookName)}</strong> apenas coinciden con esta tabla (${selectedScore.matchedRosterCount}/${selectedScore.rosterCount}). Comprueba que estás en el curso correcto.</div>`
+                      ? `<div class="banner banner-err">⚠ Los alumnos de <strong>${escapeHtml(selectedItem.bookName)}</strong> apenas coinciden con esta tabla (${selectedScore.matchedRosterCount}/${selectedScore.rosterCount}). Comprueba que estás en el curso correcto.${isCommentsItem ? ' Botones bloqueados por seguridad.' : ''}</div>`
                       : ''
                   }
 
+                  ${
+                    isCommentsItem
+                      ? `
+                        ${
+                          commentsCol && !commentsCol.soloLectura
+                            ? `
+                              <div class="target-box">
+                                <div style="font-weight:800;">✓ Destino: ${escapeHtml(commentsCol.fullTitle || 'Comentarios del profesor')}</div>
+                                <div style="font-size:10.5px;margin-top:2px;opacity:0.9;">
+                                  Verificación triple por alumno (DOM + Modelo + ID) · ${
+                                    commentsCol.maxCommentLength
+                                      ? `Límite Educamos: ${commentsCol.maxCommentLength} car.`
+                                      : 'Sin límite fijo detectado'
+                                  }
+                                </div>
+                              </div>
+                            `
+                            : commentsCol && commentsCol.soloLectura
+                              ? `<div class="banner banner-err">⚠ La columna «Comentarios del profesor» está en modo solo lectura en esta página de Educamos.</div>`
+                              : `<div class="banner banner-err">⚠ No se detectó la columna «Comentarios del profesor» en esta tabla. Pulsa ↻ para releer la página.</div>`
+                        }
+
+                        ${
+                          plan
+                            ? `
+                              <div class="stats-row">
+                                <span class="tag tag-teal">Nuevos: ${plan.counts.willSet}</span>
+                                ${plan.counts.willOverwrite > 0 ? `<span class="tag tag-orange">Sobrescribirían: ${plan.counts.willOverwrite}</span>` : ''}
+                                <span class="tag tag-emerald">Ya iguales: ${plan.counts.unchanged}</span>
+                                ${plan.counts.tooLong > 0 ? `<span class="tag tag-red">Exceden límite: ${plan.counts.tooLong}</span>` : ''}
+                                ${plan.counts.unmatched > 0 ? `<span class="tag tag-red">Sin coincidencia: ${plan.counts.unmatched}</span>` : ''}
+                              </div>
+
+                              ${
+                                plan.counts.unmatched > 0
+                                  ? `<div class="banner banner-err">⚠ ${plan.counts.unmatched} ${plan.counts.unmatched === 1 ? 'alumno no coincide' : 'alumnos no coinciden'} por nombre exacto en Educamos (se omitirán y nunca se desplazará ninguna fila).</div>`
+                                  : ''
+                              }
+
+                              ${
+                                plan.counts.tooLong > 0
+                                  ? `<div class="banner banner-err">⚠ ${plan.counts.tooLong} ${plan.counts.tooLong === 1 ? 'comentario supera' : 'comentarios superan'} el límite de ${plan.maxCommentLength} caracteres de Educamos y están bloqueados para evitar recortes.</div>`
+                                  : ''
+                              }
+
+                              ${
+                                plan.counts.willOverwrite > 0
+                                  ? `
+                                    <div class="banner banner-warn" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                      <span>⚠ ${plan.counts.willOverwrite} ${plan.counts.willOverwrite === 1 ? 'alumno ya tiene' : 'alumnos ya tienen'} comentario distinto en Educamos (desmarcados por seguridad).</span>
+                                      <button type="button" class="link-btn" id="btn-check-overwrites" style="color:#92400e;">Marcar sobrescrituras (${plan.counts.willOverwrite})</button>
+                                    </div>
+                                  `
+                                  : ''
+                              }
+
+                              <div class="preview-wrap">
+                                <div class="preview-head">
+                                  <span>Vista previa (${checkedCount} seleccionados)</span>
+                                  <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600;">
+                                    <input type="checkbox" id="toggle-unchanged" ${uiState.showUnchanged ? 'checked' : ''} style="width:auto;" />
+                                    <span>Ver iguales (${plan.counts.unchanged})</span>
+                                  </label>
+                                </div>
+                                <div class="preview-list">
+                                  ${
+                                    visibleActions.length === 0
+                                      ? `<div class="empty-state" style="padding:14px;">✅ Todos los comentarios ya coinciden exactamente con Educamos.</div>`
+                                      : visibleActions
+                                          .map((act) => {
+                                            const rowCls =
+                                              act.status === 'UNMATCHED' ||
+                                              act.status === 'AMBIGUOUS' ||
+                                              act.status === 'TOO_LONG' ||
+                                              act.status === 'READ_ONLY'
+                                                ? 'is-unmatched'
+                                                : act.status === 'WILL_OVERWRITE'
+                                                  ? 'is-conflict'
+                                                  : act.status === 'WILL_CLEAR'
+                                                    ? 'is-clear'
+                                                    : act.status === 'UNCHANGED'
+                                                      ? 'is-unchanged'
+                                                      : '';
+                                            const isChecked = Boolean(
+                                              act.educamosRow && act.selectable && checkedMap[act.studentId]
+                                            );
+                                            const statusTag =
+                                              act.status === 'WILL_SET'
+                                                ? '<span class="tag tag-teal">NUEVO</span>'
+                                                : act.status === 'WILL_OVERWRITE'
+                                                  ? '<span class="tag tag-orange">SOBRESCRIBIRÁ</span>'
+                                                  : act.status === 'WILL_CLEAR'
+                                                    ? '<span class="tag tag-orange">VACIARÍA</span>'
+                                                    : act.status === 'UNCHANGED'
+                                                      ? '<span class="tag tag-emerald">IGUAL ✓</span>'
+                                                      : act.status === 'TOO_LONG'
+                                                        ? `<span class="tag tag-red">${act.targetLength}/${act.maxCommentLength}</span>`
+                                                        : act.status === 'READ_ONLY'
+                                                          ? '<span class="tag tag-red">SOLO LECT.</span>'
+                                                          : '<span class="tag tag-red">BLOQUEADO</span>';
+
+                                            return `
+                                              <div class="preview-row ${rowCls}" style="align-items:start;">
+                                                <input
+                                                  type="checkbox"
+                                                  data-st-check="${escapeHtml(act.studentId)}"
+                                                  ${isChecked ? 'checked' : ''}
+                                                  ${!act.educamosRow || !act.selectable || uiState.isFilling ? 'disabled' : ''}
+                                                  style="width:auto;margin-top:2px;"
+                                                />
+                                                <div style="min-width:0;">
+                                                  <div class="st-name" title="${escapeHtml(act.fullName)}">${escapeHtml(act.fullName)}</div>
+                                                  ${
+                                                    act.educamosName
+                                                      ? `<div style="font-size:10px;color:#0f766e;font-weight:600;">✓ Educamos: ${escapeHtml(act.educamosName)}</div>`
+                                                      : ''
+                                                  }
+                                                  ${
+                                                    act.status === 'UNMATCHED'
+                                                      ? '<div class="st-err">No encontrado en esta tabla de Educamos</div>'
+                                                      : act.status === 'AMBIGUOUS'
+                                                        ? '<div class="st-err">Nombre ambiguo o duplicado en Educamos</div>'
+                                                        : act.status === 'TOO_LONG'
+                                                          ? `<div class="st-err">Excede límite (${act.targetLength} / ${act.maxCommentLength} car.)</div>`
+                                                          : act.status === 'READ_ONLY'
+                                                            ? '<div class="st-err">Celda de comentarios en solo lectura</div>'
+                                                            : ''
+                                                  }
+                                                  ${
+                                                    act.status === 'WILL_OVERWRITE' && act.currentText
+                                                      ? `<div class="comment-prev"><strong>Actual en Educamos:</strong> ${escapeHtml(act.currentText.slice(0, 120))}${act.currentText.length > 120 ? '…' : ''}</div>`
+                                                      : ''
+                                                  }
+                                                  ${
+                                                    act.targetText
+                                                      ? `
+                                                        <div class="comment-snippet">${escapeHtml(act.targetText)}</div>
+                                                        <details class="comment-details">
+                                                          <summary>Ver texto completo (${act.targetLength} car.)</summary>
+                                                          <div class="comment-full">${escapeHtml(act.targetText)}</div>
+                                                        </details>
+                                                      `
+                                                      : '<div class="subline-muted">(Sin comentario en Cuaderno)</div>'
+                                                  }
+                                                </div>
+                                                <div style="text-align:right;flex-shrink:0;">
+                                                  ${statusTag}
+                                                </div>
+                                              </div>
+                                            `;
+                                          })
+                                          .join('')
+                                  }
+                                </div>
+                              </div>
+
+                              ${
+                                uiState.isFilling
+                                  ? `<div id="fill-progress-banner" class="banner banner-warn">⏳ ${escapeHtml(uiState.fillProgress || 'Escribiendo y verificando comentarios...')}</div>`
+                                  : ''
+                              }
+
+                              <div class="btn-row">
+                                <button
+                                  type="button"
+                                  class="btn btn-teal"
+                                  id="btn-fill-all"
+                                  ${uiState.isFilling || checkedCount === 0 || commentsSafetyBlocked ? 'disabled' : ''}
+                                >
+                                  Rellenar comentarios (${checkedCount})
+                                </button>
+                                <button
+                                  type="button"
+                                  class="btn btn-secondary"
+                                  id="btn-test-one"
+                                  ${uiState.isFilling || checkedCount === 0 || commentsSafetyBlocked ? 'disabled' : ''}
+                                  title="Rellena y verifica únicamente el 1º alumno marcado para comprobar que todo funciona perfecto antes de rellenar la clase entera"
+                                >
+                                  Probar 1º alumno
+                                </button>
+                              </div>
+
+                              ${
+                                reportMatchesCurrent
+                                  ? `
+                                    <div class="banner ${uiState.lastFillReport.failCount === 0 ? 'banner-ok' : 'banner-err'}">
+                                      ${
+                                        uiState.lastFillReport.failCount === 0
+                                          ? `✅ ${uiState.lastFillReport.okCount} ${uiState.lastFillReport.okCount === 1 ? 'comentario escrito y verificado carácter por carácter' : 'comentarios escritos y verificados carácter por carácter'}. Revisa en Educamos y pulsa <strong>Guardar</strong>.`
+                                          : `⚠ Detenido por seguridad (${uiState.lastFillReport.okCount} correctos, ${uiState.lastFillReport.failCount} con error): ${escapeHtml(uiState.lastFillReport.failedNames.join('; '))}`
+                                      }
+                                    </div>
+                                    ${
+                                      uiState.lastFillReport.okCount > 0 && !uiState.lastFillReport.isTestOnly && uiState.lastFillReport.failCount === 0
+                                        ? `
+                                          <button type="button" class="btn btn-emerald" id="btn-confirm-sync">
+                                            ✓ Ya guardé en Educamos → Quitar esta clase de la cola
+                                          </button>
+                                        `
+                                        : ''
+                                    }
+                                  `
+                                  : ''
+                              }
+
+                              ${
+                                !reportMatchesCurrent &&
+                                !commentsSafetyBlocked &&
+                                plan.counts.willSet === 0 &&
+                                plan.counts.willOverwrite === 0 &&
+                                plan.counts.willClear === 0 &&
+                                plan.counts.unmatched === 0 &&
+                                plan.counts.tooLong === 0
+                                  ? `
+                                    <button type="button" class="btn btn-emerald" id="btn-mark-already-synced">
+                                      ✓ Todos los comentarios ya coinciden → Quitar de la cola
+                                    </button>
+                                  `
+                                  : ''
+                              }
+                            `
+                            : ''
+                        }
+                      `
+                      : `
                   <div>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
                       <label class="field-label" for="educamos-col-select" style="margin-bottom:0;">
@@ -1739,6 +2216,8 @@
                         </div>
                       `
                   }
+                      `
+                  }
 
                   <div style="display:flex;justify-content:space-between;align-items:center;padding-top:2px;">
                     <button type="button" class="link-btn" id="btn-clear-highlights" style="color:#059669;">
@@ -1756,7 +2235,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.2.0 · Ribarroja &amp; Manises</span>
+          <span>v1.3.0 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -1910,13 +2389,36 @@
       });
     });
 
+    shadow.getElementById('btn-check-overwrites')?.addEventListener('click', () => {
+      if (!selectedItem || !plan) return;
+      const map = getCheckedStateForItem(selectedItem, plan);
+      for (const act of plan.actions) {
+        if (act.status === 'WILL_OVERWRITE' && act.educamosRow && act.selectable) {
+          map[act.studentId] = true;
+        }
+      }
+      render();
+    });
+
     shadow.getElementById('btn-test-one')?.addEventListener('click', async () => {
-      if (!selectedItem || !selectedCol || !plan) return;
+      if (!selectedItem || !plan) return;
+      if (isCommentsItem) {
+        if (commentsSafetyBlocked || !commentsCol) return;
+        await executeCommentsFill(selectedItem, commentsCol, plan, true);
+        return;
+      }
+      if (!selectedCol) return;
       await executeFill(selectedItem, selectedCol, plan, true);
     });
 
     shadow.getElementById('btn-fill-all')?.addEventListener('click', async () => {
-      if (!selectedItem || !selectedCol || !plan) return;
+      if (!selectedItem || !plan) return;
+      if (isCommentsItem) {
+        if (commentsSafetyBlocked || !commentsCol) return;
+        await executeCommentsFill(selectedItem, commentsCol, plan, false);
+        return;
+      }
+      if (!selectedCol) return;
       await executeFill(selectedItem, selectedCol, plan, false);
     });
 
@@ -1929,6 +2431,7 @@
       const matchedIds = plan.actions.filter((a) => a.educamosRow).map((a) => a.studentId);
       uiState.lastFillReport = {
         itemKey: selectedItem.itemKey,
+        itemKind: isCommentsItem ? 'COMMENTS' : 'GRADES',
         bookId: selectedItem.bookId,
         bookName: selectedItem.bookName,
         columnId: selectedItem.columnId,
