@@ -80,6 +80,31 @@
           // ignore
         }
       })();
+      return;
+    }
+
+    if (data.type === 'SYNC_CLOUD_AUTH' && data.payload && typeof data.payload === 'object') {
+      (async () => {
+        try {
+          await chrome.runtime.sendMessage({
+            type: 'SYNC_CLOUD_AUTH',
+            auth: data.payload,
+          });
+        } catch {
+          // ignore
+        }
+      })();
+      return;
+    }
+
+    if (data.type === 'CLEAR_CLOUD_AUTH') {
+      (async () => {
+        try {
+          await chrome.runtime.sendMessage({ type: 'CLEAR_CLOUD_AUTH' });
+        } catch {
+          // ignore
+        }
+      })();
     }
   });
 

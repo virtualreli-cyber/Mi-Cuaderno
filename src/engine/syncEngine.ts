@@ -560,6 +560,10 @@ function mergeBook(
   const validColIds = new Set<string>();
   const calculatedColIds = new Set<string>();
   for (const tab of tabMerge.items) {
+    for (const folder of tab.folders) {
+      validColIds.add(folder.id);
+      colTitleById.set(folder.id, folder.title);
+    }
     for (const col of tab.columns) {
       validColIds.add(col.id);
       colTitleById.set(col.id, col.title);

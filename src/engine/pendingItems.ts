@@ -1,5 +1,4 @@
 import { getColumnEducamosSummary, type EducamosDirtyStudent } from './educamos';
-import { computeFolderFormulaValue, computeRubricScore } from './gradeMath';
 import { resolveBookCurriculum } from './lomloe';
 import {
   cellKey,
@@ -422,10 +421,8 @@ export function collectPendingItems(
 
       const sortedCols = [...(tab.columns ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
 
-      // Folder auto-recalc & manual override notices
+      // Folder auto-recalc notices (manual overrides are intentionally NOT flagged as pending)
       for (const folder of tab.folders ?? []) {
-        const childCols = sortedCols.filter((c) => c.folderId === folder.id);
-        const folderDecimals = childCols[0]?.decimals ?? 2;
         for (const student of activeStudents) {
           const folderCell = book.cells[cellKey(student.id, folder.id)];
           if (folderCell?.autoRecalcNotice) {
@@ -443,53 +440,6 @@ export function collectPendingItems(
               currentGrade: hasNumericGrade(folderCell.grade) ? folderCell.grade : null,
             });
             incBook(book.id);
-          } else if (folderCell?.manualOverride && hasNumericGrade(folderCell.grade)) {
-            if (folderCell.ignorePendingManualOverride) {
-              mutedManualOverrideCells.push({
-                kind: 'MUTED_MANUAL_OVERRIDE_CELL',
-                id: `manual::${book.id}::${folder.id}::${student.id}`,
-                bookId: book.id,
-                bookName: book.name,
-                bookColor: book.color,
-                school,
-                tabId: tab.id,
-                tabTitle: tab.title,
-                folderId: folder.id,
-                folderTitle: folder.title,
-                targetKind: 'FOLDER',
-                folder,
-                student,
-                manualGrade: folderCell.grade,
-                decimals: folderDecimals,
-              });
-            } else {
-              const computedGrade = computeFolderFormulaValue(
-                folder,
-                childCols,
-                student.id,
-                book
-              );
-              alerts.push({
-                kind: 'MANUAL_OVERRIDE',
-                id: `manual::${book.id}::${folder.id}::${student.id}`,
-                bookId: book.id,
-                bookName: book.name,
-                bookColor: book.color,
-                school,
-                tabId: tab.id,
-                tabTitle: tab.title,
-                folderId: folder.id,
-                folderTitle: folder.title,
-                targetKind: 'FOLDER',
-                folder,
-                student,
-                manualGrade: folderCell.grade,
-                computedGrade,
-                decimals: folderDecimals,
-                comment: (folderCell.comment ?? '').trim(),
-              });
-              incBook(book.id);
-            }
           }
         }
       }
@@ -536,51 +486,10 @@ export function collectPendingItems(
           if (graded) {
             gradedCount += 1;
 
-            // Check manual override or partial rubric evaluation on RUBRIC columns
+            // Check partial rubric evaluation on RUBRIC columns (manual overrides do not generate pending alerts)
             if (col.type === 'RUBRIC' && !col.isLocked) {
               if (cell?.manualOverride) {
-                if (cell.ignorePendingManualOverride) {
-                  mutedManualOverrideCells.push({
-                    kind: 'MUTED_MANUAL_OVERRIDE_CELL',
-                    id: `manual::${book.id}::${col.id}::${student.id}`,
-                    bookId: book.id,
-                    bookName: book.name,
-                    bookColor: book.color,
-                    school,
-                    tabId: tab.id,
-                    tabTitle: tab.title,
-                    folderId: folder?.id ?? null,
-                    folderTitle: folder?.title ?? null,
-                    targetKind: 'RUBRIC',
-                    column: col,
-                    student,
-                    manualGrade: cell.grade,
-                    decimals: col.decimals,
-                  });
-                } else {
-                  const computedGrade =
-                    cell.rubricEval && rubric ? computeRubricScore(rubric, cell.rubricEval) : null;
-                  alerts.push({
-                    kind: 'MANUAL_OVERRIDE',
-                    id: `manual::${book.id}::${col.id}::${student.id}`,
-                    bookId: book.id,
-                    bookName: book.name,
-                    bookColor: book.color,
-                    school,
-                    tabId: tab.id,
-                    tabTitle: tab.title,
-                    folderId: folder?.id ?? null,
-                    folderTitle: folder?.title ?? null,
-                    targetKind: 'RUBRIC',
-                    column: col,
-                    student,
-                    manualGrade: cell.grade,
-                    computedGrade,
-                    decimals: col.decimals,
-                    comment: cleanComment,
-                  });
-                  incBook(book.id);
-                }
+                // Intentionally ignored: manual grade edits are not pending alerts
               } else if (rubric && totalCriteria > 1 && cell?.rubricEval) {
                 const evalCount = countEvaluatedRubricCriteria(rubric, cell.rubricEval.selections);
                 if (evalCount > 0 && evalCount < totalCriteria) {

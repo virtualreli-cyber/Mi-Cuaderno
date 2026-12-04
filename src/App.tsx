@@ -36,7 +36,12 @@ import {
 } from './engine/classPendingFilter';
 import { organizeStudentsForGrid } from './engine/gradeMath';
 import { collectPendingItems } from './engine/pendingItems';
-import { subscribeEducamosSyncConfirmations } from './services/educamosBridge';
+import {
+  subscribeEducamosCloudBridgeAuth,
+  subscribeEducamosSyncConfirmations,
+  subscribeFirebaseEducamosConfirmations,
+  type EducamosSyncConfirmation,
+} from './services/educamosBridge';
 import type {
   ClassBook,
   ColumnEntity,
@@ -54,6 +59,7 @@ const CuadernoShell: React.FC = () => {
     workspace,
     activeBook,
     activeTab,
+    user,
     syncConflicts,
     setColumnEducamosStatus,
     markCellEducamosUpdated,
@@ -65,10 +71,23 @@ const CuadernoShell: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showPendingView, setShowPendingView] = useState(false);
   const [educamosSyncToast, setEducamosSyncToast] = useState<string | null>(null);
+  const processedEducamosConfIdsRef = React.useRef<Set<string>>(new Set());
+
+  // Link local Chrome/Crest extension with Firebase RTDB so pending queues sync across Spaces
+  useEffect(() => {
+    return subscribeEducamosCloudBridgeAuth(user);
+  }, [user]);
 
   useEffect(() => {
     let toastTimer: number | null = null;
-    const unsubscribe = subscribeEducamosSyncConfirmations((confirmations) => {
+    const handleConfirmations = (incoming: EducamosSyncConfirmation[]) => {
+      const confirmations = incoming.filter((c) => {
+        if (processedEducamosConfIdsRef.current.has(c.confirmationId)) return false;
+        processedEducamosConfIdsRef.current.add(c.confirmationId);
+        return true;
+      });
+      if (confirmations.length === 0) return;
+
       let syncedCols = 0;
       let syncedCells = 0;
       for (const conf of confirmations) {
@@ -95,12 +114,16 @@ const CuadernoShell: React.FC = () => {
       setEducamosSyncToast(msg);
       if (toastTimer) window.clearTimeout(toastTimer);
       toastTimer = window.setTimeout(() => setEducamosSyncToast(null), 4000);
-    });
+    };
+
+    const unsubExt = subscribeEducamosSyncConfirmations(handleConfirmations);
+    const unsubCloud = subscribeFirebaseEducamosConfirmations(user?.uid, handleConfirmations);
     return () => {
-      unsubscribe();
+      unsubExt();
+      unsubCloud();
       if (toastTimer) window.clearTimeout(toastTimer);
     };
-  }, [setColumnEducamosStatus, markCellEducamosUpdated]);
+  }, [user?.uid, setColumnEducamosStatus, markCellEducamosUpdated]);
 
   const pendingSummary = useMemo(
     () =>

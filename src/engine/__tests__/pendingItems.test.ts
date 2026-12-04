@@ -343,23 +343,15 @@ describe('pendingItems engine', () => {
     };
     ws.classes[0] = recalculateBook(book, ws.rubrics);
 
-    const beforeHide = collectPendingItems(ws, { todayISO: '2026-12-01' });
-    const manualAlerts = beforeHide.alerts.filter((a) => a.kind === 'MANUAL_OVERRIDE');
-    expect(manualAlerts).toHaveLength(2);
-    const folderAlert = manualAlerts.find((a) => a.targetKind === 'FOLDER')!;
-    expect(folderAlert.manualGrade).toBe(7.5);
-    expect(folderAlert.computedGrade).toBe(6);
-    expect(beforeHide.mutedManualOverrideCells).toHaveLength(0);
-
-    // Hide both manual override alerts without erasing manualOverride or manual grades
-    ws.classes[0].cells[cellKey(st0.id, folder.id)].ignorePendingManualOverride = true;
-    ws.classes[0].cells[cellKey(st1.id, rubCol.id)].ignorePendingManualOverride = true;
-
-    const afterHide = collectPendingItems(ws, { todayISO: '2026-12-01' });
-    expect(afterHide.alerts.filter((a) => a.kind === 'MANUAL_OVERRIDE')).toHaveLength(0);
-    expect(afterHide.mutedManualOverrideCells).toHaveLength(2);
+    const snap = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    // Manual overrides never generate pending alerts or muted manual override entries
+    expect(snap.alerts.filter((a) => a.kind === 'MANUAL_OVERRIDE')).toHaveLength(0);
+    expect(snap.mutedManualOverrideCells).toHaveLength(0);
+    // Manual grades and manualOverride flag remain untouched in the workbook
     expect(ws.classes[0].cells[cellKey(st0.id, folder.id)].grade).toBe(7.5);
     expect(ws.classes[0].cells[cellKey(st0.id, folder.id)].manualOverride).toBe(true);
+    // Partially filled rubric with manualOverride also does not trigger incomplete rubric warnings
+    expect(snap.incompleteRubrics).toHaveLength(0);
   });
 
   it('supports per-student ignorePendingMissing and groups alerts by homogeneous action kind without mixing different actions on the same task', () => {
@@ -415,14 +407,14 @@ describe('pendingItems engine', () => {
     expect(missingEntry.missingStudents.some((m) => m.student.id === st1.id)).toBe(true);
     expect(snap.mutedMissingCells.map((m) => m.student.id)).toEqual([st2.id]);
 
-    // groupPendingAlerts keeps manual overrides, auto-recalcs, pending adjustments, and comments strictly separate
+    // groupPendingAlerts keeps auto-recalcs, pending adjustments, and comments strictly separate
+    // (manual overrides are excluded from pending alerts)
     const groups = groupPendingAlerts(snap.alerts);
-    const manualGroup = groups.find((g) => g.kind === 'MANUAL_OVERRIDE_GROUP')!;
+    expect(groups.some((g) => g.kind === 'MANUAL_OVERRIDE_GROUP')).toBe(false);
     const recalcGroup = groups.find((g) => g.kind === 'AUTO_RECALC_GROUP')!;
     const adjGroup = groups.find((g) => g.kind === 'PENDING_ADJUSTMENT_GROUP')!;
     const commentGroup = groups.find((g) => g.kind === 'COMMENT_WITHOUT_GRADE_GROUP')!;
 
-    expect(manualGroup.entries.map((e) => e.student.id)).toEqual([st0.id, st1.id]);
     expect(recalcGroup.entries.map((e) => e.student.id)).toEqual([st2.id]);
     expect(adjGroup.entries.map((e) => e.student.id)).toEqual([st0.id]);
     // Comment-only group on numCol2 has st0 & st1 (neither has a numeric grade yet)

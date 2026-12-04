@@ -642,13 +642,14 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
       mergeStrategy: 'UPSERT',
     });
     const res = await sendBatchToEducamosExtension(batch);
-    if (res.deliveredToExtension) {
+    if (res.deliveredToExtension || res.syncedToCloud) {
+      const cloudNote = res.syncedToCloud ? ' · disponible en todos los espacios' : '';
       showToast(
         mode === 'DIFF_ONLY'
           ? `«${col.title}»: ${res.studentEntryCount} ${
               res.studentEntryCount === 1 ? 'cambio enviado' : 'cambios enviados'
-            } a la extensión Educamos`
-          : `«${col.title}» enviada a la extensión Educamos (${res.studentEntryCount} alumnos)`
+            } a Educamos${cloudNote}`
+          : `«${col.title}» enviada a Educamos (${res.studentEntryCount} alumnos${cloudNote})`
       );
     } else if (res.copiedToClipboard) {
       showToast('Extensión no detectada: lote copiado al portapapeles como respaldo');
@@ -693,11 +694,12 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
       replaceSchool,
     });
     const res = await sendBatchToEducamosExtension(batch);
-    if (res.deliveredToExtension) {
+    if (res.deliveredToExtension || res.syncedToCloud) {
+      const cloudNote = res.syncedToCloud ? ' · disponible en Ribarroja y Manises' : '';
       showToast(
         `Lote enviado a Educamos: ${res.itemCount} ${
           res.itemCount === 1 ? 'columna' : 'columnas'
-        } (${uniqueBooks} ${uniqueBooks === 1 ? 'curso' : 'cursos'})`
+        } (${uniqueBooks} ${uniqueBooks === 1 ? 'curso' : 'cursos'}${cloudNote})`
       );
     } else if (res.copiedToClipboard) {
       showToast(
@@ -2879,6 +2881,24 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
       {/* Main Scrollable Content */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5">
         <div className="max-w-5xl mx-auto space-y-6 pb-12">
+          {/* Active Local Scope Filter Reminder */}
+          {hasActiveScopeFilters && snapshot.counts.immediateTotal > filteredCounts.immediate && (
+            <div className="rounded-2xl border border-blue-200 bg-blue-50/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-950">
+              <span>
+                Mostrando <strong>{filteredCounts.immediate}</strong> de{' '}
+                <strong>{snapshot.counts.immediateTotal}</strong> avisos totales por los filtros
+                activos en este espacio.
+              </span>
+              <button
+                type="button"
+                onClick={resetScopeFilters}
+                className="px-3 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors"
+              >
+                Ver todos los avisos
+              </button>
+            </div>
+          )}
+
           {/* Sync Conflicts Priority Banner */}
           {syncConflicts.length > 0 && (
             <div className="rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">

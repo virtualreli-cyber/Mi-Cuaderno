@@ -464,4 +464,34 @@ describe('syncEngine — 3-way offline multi-device merge', () => {
       'Editado en pestaña dormida'
     );
   });
+
+  it('preserves folder summary cells (manual grades and autoRecalcNotice) during 3-way merge', () => {
+    const base = createSeedWorkspace();
+    const book = base.classes[0];
+    const folder = book.tabs[0].folders[0];
+    const st0 = book.students[0];
+    const st1 = book.students[1];
+
+    const local = structuredClone(base);
+    local.classes[0].cells[cellKey(st0.id, folder.id)] = {
+      grade: 8.5,
+      comment: 'Nota manual en carpeta',
+      manualOverride: true,
+    };
+    local.updatedAt = '2026-12-04T09:00:00.000Z';
+
+    const remote = structuredClone(base);
+    remote.classes[0].cells[cellKey(st1.id, folder.id)] = {
+      grade: 7.25,
+      comment: '',
+      autoRecalcNotice: true,
+    };
+    remote.updatedAt = '2026-12-04T09:05:00.000Z';
+
+    const merged = mergeWorkspaces3Way(base, local, remote);
+    const mergedCells = merged.workspace.classes[0].cells;
+    expect(mergedCells[cellKey(st0.id, folder.id)]?.grade).toBe(8.5);
+    expect(mergedCells[cellKey(st0.id, folder.id)]?.manualOverride).toBe(true);
+    expect(mergedCells[cellKey(st1.id, folder.id)]?.autoRecalcNotice).toBe(true);
+  });
 });

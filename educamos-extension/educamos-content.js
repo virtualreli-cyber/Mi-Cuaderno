@@ -1756,7 +1756,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.1.4 · Ribarroja &amp; Manises</span>
+          <span>v1.2.0 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -2036,6 +2036,18 @@
     }
   });
 
+  let lastFocusSyncAt = 0;
+  function triggerFocusCloudRefresh() {
+    if (uiState.isFilling || uiState.isScanning) return;
+    const now = Date.now();
+    if (now - lastFocusSyncAt < 2500) return;
+    lastFocusSyncAt = now;
+    void (async () => {
+      await refreshExtensionState();
+      render();
+    })();
+  }
+
   (async () => {
     await refreshExtensionState();
     uiState.tableSnapshot = readEducamosTable();
@@ -2044,5 +2056,11 @@
       observer.observe(document.body, { childList: true, subtree: true });
     }
     window.addEventListener('hashchange', scheduleTableRescan);
+    window.addEventListener('focus', triggerFocusCloudRefresh);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        triggerFocusCloudRefresh();
+      }
+    });
   })();
 })();

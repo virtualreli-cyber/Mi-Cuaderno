@@ -55,4 +55,9 @@ if (isFirebaseConfigured) {
   googleProvider = new GoogleAuthProvider();
 }
 
+export const firebaseClientConfig = {
+  apiKey: firebaseConfig.apiKey,
+  databaseURL: firebaseConfig.databaseURL,
+};
+
 export { app as firebaseApp, auth as firebaseAuth, db as firebaseDb, googleProvider };

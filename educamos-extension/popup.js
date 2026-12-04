@@ -33,9 +33,31 @@ async function renderPopup() {
   const subtitle = document.getElementById('status-subtitle');
   const container = document.getElementById('queue-container');
   const clearBtn = document.getElementById('clear-all');
+  const cloudBar = document.getElementById('cloud-status');
 
   const resp = await chrome.runtime.sendMessage({ type: 'GET_STATE' });
-  const items = Object.values(resp?.state?.queueItems || {});
+  const state = resp?.state || {};
+  const items = Object.values(state.queueItems || {});
+
+  if (cloudBar) {
+    cloudBar.style.display = 'flex';
+    if (state.cloudConnected) {
+      cloudBar.className = 'cloud-bar connected';
+      const label = state.cloudEmail ? `Nube conectada · ${state.cloudEmail}` : 'Nube sincronizada entre espacios';
+      cloudBar.innerHTML = `<span class="cloud-text" title="${escapeHtml(label)}">☁️ ${escapeHtml(label)}</span><button type="button" class="btn-mini" id="btn-sync-cloud">Sincronizar</button>`;
+      document.getElementById('btn-sync-cloud')?.addEventListener('click', async () => {
+        subtitle.textContent = 'Sincronizando con la nube...';
+        await renderPopup();
+      });
+    } else {
+      cloudBar.className = 'cloud-bar disconnected';
+      cloudBar.innerHTML =
+        '<span class="cloud-text">Solo local · Abre Mi Cuaderno aquí para enlazar espacios</span><button type="button" class="btn-mini" id="btn-link-cloud">Conectar</button>';
+      document.getElementById('btn-link-cloud')?.addEventListener('click', async () => {
+        await openOrFocusUrl(URLS.cuaderno, 'https://virtualreli-cyber.github.io/Mi-Cuaderno');
+      });
+    }
+  }
 
   if (items.length === 0) {
     subtitle.textContent = 'Sin columnas pendientes en cola';

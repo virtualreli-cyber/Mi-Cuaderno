@@ -1,3 +1,11 @@
+import type { User } from 'firebase/auth';
+import { get, onValue, ref, remove, set } from 'firebase/database';
+import {
+  firebaseAuth,
+  firebaseClientConfig,
+  firebaseDb,
+  isFirebaseConfigured,
+} from '../config/firebase';
 import {
   getColumnEducamosSummary,
   normalizeEducamosGrade,
@@ -82,10 +90,82 @@ export interface EducamosSyncConfirmation {
 
 export interface EducamosSendResult {
   deliveredToExtension: boolean;
+  syncedToCloud: boolean;
   copiedToClipboard: boolean;
   itemCount: number;
   studentEntryCount: number;
   label: string;
+}
+
+export function encodeEducamosRtdbKey(key: string): string {
+  return encodeURIComponent(key).replace(/\./g, '%2E');
+}
+
+function stripUndefinedDeep<T>(val: T): T {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = stripUndefinedDeep(v);
+    }
+  }
+  return out as T;
+}
+
+function rtdbEducamosBridgePath(uid: string): string {
+  return `users/${uid}/educamosBridge`;
+}
+
+/**
+ * Mirrors an Educamos transfer batch into Firebase RTDB under `users/${uid}/educamosBridge`
+ * so the extension in ANY browser Space/Profile (e.g. Ribarroja <-> Manises) sees it automatically.
+ */
+export async function saveBatchToFirebaseEducamosQueue(
+  uid: string,
+  batch: EducamosTransferBatch
+): Promise<boolean> {
+  if (!firebaseDb || !isFirebaseConfigured || !uid) return false;
+  try {
+    const queueRef = ref(firebaseDb, `${rtdbEducamosBridgePath(uid)}/queueItems`);
+    const snap = await get(queueRef);
+    const existingRaw = snap.exists() && snap.val() && typeof snap.val() === 'object'
+      ? (snap.val() as Record<string, EducamosTransferItem>)
+      : {};
+
+    const nextQueue: Record<string, EducamosTransferItem> = { ...existingRaw };
+
+    if (batch.mergeStrategy === 'REPLACE_ALL') {
+      if (batch.replaceSchool) {
+        for (const [rk, item] of Object.entries(nextQueue)) {
+          if ((item?.school || '') === batch.replaceSchool) {
+            delete nextQueue[rk];
+          }
+        }
+      } else {
+        for (const rk of Object.keys(nextQueue)) {
+          delete nextQueue[rk];
+        }
+      }
+    }
+
+    for (const item of batch.items) {
+      if (!item || !item.itemKey) continue;
+      nextQueue[encodeEducamosRtdbKey(item.itemKey)] = stripUndefinedDeep(item);
+    }
+
+    await set(queueRef, nextQueue);
+    await set(
+      ref(firebaseDb, `${rtdbEducamosBridgePath(uid)}/lastUpdatedAt`),
+      new Date().toISOString()
+    );
+    return true;
+  } catch (err) {
+    console.warn('[EducamosBridge] Cloud queue sync failed:', err);
+    return false;
+  }
 }
 
 function sortStudentsAlphabetically(students: StudentEntity[]): StudentEntity[] {
@@ -233,6 +313,7 @@ export async function sendBatchToEducamosExtension(
   if (typeof window === 'undefined' || itemCount === 0) {
     return {
       deliveredToExtension: false,
+      syncedToCloud: false,
       copiedToClipboard: false,
       itemCount,
       studentEntryCount,
@@ -241,6 +322,12 @@ export async function sendBatchToEducamosExtension(
   }
 
   const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const currentUser = firebaseAuth?.currentUser ?? null;
+  const cloudSyncPromise =
+    currentUser && firebaseDb && isFirebaseConfigured
+      ? saveBatchToFirebaseEducamosQueue(currentUser.uid, batch)
+      : Promise.resolve(false);
 
   const deliveredToExtension = await new Promise<boolean>((resolve) => {
     let settled = false;
@@ -280,8 +367,9 @@ export async function sendBatchToEducamosExtension(
     );
   });
 
-  // Always also mirror the JSON payload to the system clipboard so it works seamlessly
-  // across isolated browser Spaces/profiles (e.g. separate Crest Spaces for Ribarroja/Manises)
+  const syncedToCloud = await cloudSyncPromise;
+
+  // Always also mirror the JSON payload to the system clipboard as a reliable offline fallback
   let copiedToClipboard = false;
   if (navigator.clipboard?.writeText) {
     try {
@@ -294,11 +382,150 @@ export async function sendBatchToEducamosExtension(
 
   return {
     deliveredToExtension,
+    syncedToCloud,
     copiedToClipboard,
     itemCount,
     studentEntryCount,
     label: batch.label,
   };
+}
+
+/**
+ * Keeps the local Chrome/Crest extension linked to the user's Firebase RTDB Educamos queue
+ * so pending batches and confirmations sync seamlessly across isolated browser Spaces/profiles.
+ */
+export function subscribeEducamosCloudBridgeAuth(user: User | null): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const pushAuth = async () => {
+    if (!user || !isFirebaseConfigured) {
+      window.postMessage(
+        {
+          source: EDUCAMOS_APP_MSG_SOURCE,
+          type: 'CLEAR_CLOUD_AUTH',
+        },
+        window.location.origin
+      );
+      return;
+    }
+    try {
+      const idToken = await user.getIdToken();
+      window.postMessage(
+        {
+          source: EDUCAMOS_APP_MSG_SOURCE,
+          type: 'SYNC_CLOUD_AUTH',
+          payload: {
+            uid: user.uid,
+            email: user.email || '',
+            apiKey: firebaseClientConfig.apiKey,
+            databaseURL: firebaseClientConfig.databaseURL,
+            idToken,
+            refreshToken: user.refreshToken || '',
+            expiresAt: Date.now() + 50 * 60 * 1000,
+          },
+        },
+        window.location.origin
+      );
+    } catch {
+      // Ignore transient token fetch errors when offline
+    }
+  };
+
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (
+      data &&
+      typeof data === 'object' &&
+      data.source === EDUCAMOS_EXT_MSG_SOURCE &&
+      data.type === 'BRIDGE_READY'
+    ) {
+      void pushAuth();
+    }
+  };
+
+  window.addEventListener('message', onMessage);
+  void pushAuth();
+
+  // Refresh the token periodically while the Cuaderno tab remains open
+  const refreshTimer = user ? window.setInterval(() => void pushAuth(), 40 * 60 * 1000) : null;
+
+  return () => {
+    window.removeEventListener('message', onMessage);
+    if (refreshTimer !== null) window.clearInterval(refreshTimer);
+  };
+}
+
+/**
+ * Subscribes to sync confirmations written by the Educamos extension in ANY browser Space/profile
+ * via Firebase RTDB (`users/${uid}/educamosBridge/confirmations`).
+ */
+export function subscribeFirebaseEducamosConfirmations(
+  uid: string | null | undefined,
+  onConfirmations: (confirmations: EducamosSyncConfirmation[]) => void
+): () => void {
+  if (!uid || !firebaseDb || !isFirebaseConfigured) return () => {};
+
+  const confRef = ref(firebaseDb, `${rtdbEducamosBridgePath(uid)}/confirmations`);
+  const seenIds = new Set<string>();
+
+  return onValue(
+    confRef,
+    (snap) => {
+      if (!snap.exists()) return;
+      const val = snap.val();
+      if (!val || typeof val !== 'object') return;
+
+      const entries = Object.entries(val as Record<string, unknown>);
+      const valid: Array<{ rtdbKey: string; conf: EducamosSyncConfirmation }> = [];
+
+      for (const [rtdbKey, raw] of entries) {
+        if (!raw || typeof raw !== 'object') continue;
+        const c = raw as Partial<EducamosSyncConfirmation>;
+        if (
+          typeof c.confirmationId === 'string' &&
+          typeof c.bookId === 'string' &&
+          typeof c.columnId === 'string' &&
+          !seenIds.has(c.confirmationId)
+        ) {
+          seenIds.add(c.confirmationId);
+          valid.push({
+            rtdbKey,
+            conf: {
+              confirmationId: c.confirmationId,
+              itemKey: typeof c.itemKey === 'string' ? c.itemKey : `${c.bookId}::${c.columnId}`,
+              bookId: c.bookId,
+              columnId: c.columnId,
+              columnTitle: typeof c.columnTitle === 'string' ? c.columnTitle : '',
+              bookName: typeof c.bookName === 'string' ? c.bookName : '',
+              mode: c.mode === 'DIFF_ONLY' ? 'DIFF_ONLY' : 'FULL',
+              syncedStudentIds: Array.isArray(c.syncedStudentIds)
+                ? c.syncedStudentIds.filter((s): s is string => typeof s === 'string')
+                : [],
+              allStudentsSynced: Boolean(c.allStudentsSynced),
+              confirmedAt:
+                typeof c.confirmedAt === 'string' ? c.confirmedAt : new Date().toISOString(),
+            },
+          });
+        }
+      }
+
+      if (valid.length === 0) return;
+
+      onConfirmations(valid.map((v) => v.conf));
+
+      for (const { rtdbKey } of valid) {
+        void remove(
+          ref(firebaseDb!, `${rtdbEducamosBridgePath(uid)}/confirmations/${rtdbKey}`)
+        ).catch(() => {
+          // Ignore transient delete errors
+        });
+      }
+    },
+    () => {
+      // Ignore permission/offline errors silently
+    }
+  );
 }
 
 /**
