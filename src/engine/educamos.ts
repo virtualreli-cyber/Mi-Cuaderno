@@ -113,6 +113,14 @@ export function createEducamosDoneTracking(
   };
 }
 
+export function createEducamosPendingTracking(): EducamosColumnTracking {
+  return {
+    status: 'PENDING',
+    snapshot: {},
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function markEducamosCellSynced(
   col: ColumnEntity,
   studentId: string,

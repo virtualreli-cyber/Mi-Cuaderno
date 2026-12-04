@@ -166,7 +166,7 @@ export interface AverageConfig {
 }
 
 export interface EducamosColumnTracking {
-  status: 'DONE';
+  status: 'DONE' | 'PENDING';
   /** Snapshot of non-null student grades (`studentId -> grade`) when passed/updated in Educamos */
   snapshot: Record<string, number>;
   updatedAt?: string;

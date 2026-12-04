@@ -38,6 +38,7 @@ import {
 } from '../engine/cloneHelpers';
 import {
   createEducamosDoneTracking,
+  createEducamosPendingTracking,
   markEducamosCellSynced,
 } from '../engine/educamos';
 import {
@@ -4857,12 +4858,15 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
           columns: t.columns.map((c) => {
             if (c.id !== columnId) return c;
             if (status === 'PENDING') {
-              const next = { ...c };
-              delete next.educamos;
-              return next;
+              return {
+                ...c,
+                excludeFromEducamos: undefined,
+                educamos: createEducamosPendingTracking(),
+              };
             }
             return {
               ...c,
+              excludeFromEducamos: undefined,
               educamos: createEducamosDoneTracking(c, book.students, book.cells),
             };
           }),

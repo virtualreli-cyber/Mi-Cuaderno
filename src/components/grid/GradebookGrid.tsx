@@ -92,11 +92,6 @@ import {
   isCellOutdatedForEducamos,
 } from '../../engine/educamos';
 import {
-  buildEducamosTransferItem,
-  createEducamosTransferBatch,
-  sendBatchToEducamosExtension,
-} from '../../services/educamosBridge';
-import {
   isLomloeRowVisible,
   resolveBookCurriculum,
   resolveColumnLomloeSummary,
@@ -2206,39 +2201,6 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     [activeBook, showCopyToast]
   );
 
-  const sendColumnToEducamos = useCallback(
-    async (col: ColumnEntity, mode: 'FULL' | 'DIFF_ONLY') => {
-      if (!activeBook) return;
-      const item = buildEducamosTransferItem(activeBook, col, mode);
-      if (item.grades.length === 0) {
-        showCopyToast(`No hay notas para enviar en «${col.title}»`);
-        return;
-      }
-      const batch = createEducamosTransferBatch({
-        label: `${activeBook.name} · ${col.title}`,
-        items: [item],
-        mergeStrategy: 'UPSERT',
-      });
-      const res = await sendBatchToEducamosExtension(batch);
-      if (res.deliveredToExtension) {
-        showCopyToast(
-          mode === 'DIFF_ONLY'
-            ? `«${col.title}»: ${res.studentEntryCount} ${
-                res.studentEntryCount === 1 ? 'cambio enviado' : 'cambios enviados'
-              } a la extensión de Educamos`
-            : `«${col.title}» enviada a la extensión de Educamos (${res.studentEntryCount} alumnos)`
-        );
-      } else if (res.copiedToClipboard) {
-        showCopyToast(
-          `Extensión no detectada: «${col.title}» copiada al portapapeles para pegar en Educamos`
-        );
-      } else {
-        showCopyToast('No se detectó la extensión de Educamos en este navegador');
-      }
-    },
-    [activeBook, showCopyToast]
-  );
-
   const triggerFillEmptyWithNP = useCallback(
     (columnIds: string[], targetLabel: string) => {
       const res = fillEmptyGradesWithNP(columnIds);
@@ -3768,59 +3730,257 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             transform: `scale(${gridZoom})`,
             transformOrigin: 'top left',
           }}
-          className="px-1 py-1 relative overflow-hidden"
+          className="pl-1.5 pr-2 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
         >
-          {/* Discreet 1-click Educamos status & No-Educamos toggle cluster */}
-          <div className="absolute top-1 left-1 z-20 flex items-center gap-0.5">
-            {educamosSummary.state === 'EXCLUDED' ? (
-              <button
-                type="button"
-                data-educamos-exclude-btn={col.id}
-                aria-pressed={true}
-                onMouseDown={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateColumn(col.id, { excludeFromEducamos: undefined });
-                  setEducamosMenu(null);
-                  showCopyToast('Columna reactivada para Educamos');
-                }}
-                title="No Educamos: esta columna no cuenta para Educamos · 1 clic para volver a activarla"
-                aria-label={`No Educamos en ${col.title} (pulsar para volver a incluir en Educamos)`}
-                className="h-5 px-1.5 rounded-md border border-slate-300/90 bg-slate-200/90 hover:bg-emerald-600 hover:border-emerald-700 hover:text-white text-slate-500 flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all opacity-90 hover:opacity-100"
-              >
-                <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                <span className="line-through">E</span>
-              </button>
-            ) : (
-              <>
+          {/* Top action row in flex flow so buttons NEVER overlap each other or sit over the title */}
+          <div className="relative z-20 shrink-0 w-full flex flex-wrap items-center justify-between gap-0.5">
+            <div className="flex items-center gap-0.5 min-w-0">
+              {educamosSummary.state === 'EXCLUDED' ? (
                 <button
                   type="button"
-                  data-educamos-col-btn={col.id}
-                  aria-expanded={isEducamosMenuOpen}
+                  data-educamos-exclude-btn={col.id}
+                  aria-pressed={true}
                   onMouseDown={(e) => e.stopPropagation()}
                   onPointerDown={(e) => e.stopPropagation()}
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (educamosSummary.state === 'PENDING') {
-                      setColumnEducamosStatus(col.id, 'DONE');
-                      setEducamosMenu(null);
-                      showCopyToast('Columna marcada como subida a Educamos');
-                      return;
+                    updateColumn(col.id, { excludeFromEducamos: undefined });
+                    setEducamosMenu(null);
+                    showCopyToast('Columna reactivada para Educamos');
+                  }}
+                  title="No Educamos: esta columna no cuenta para Educamos · 1 clic para volver a activarla"
+                  aria-label={`No Educamos en ${col.title} (pulsar para volver a incluir en Educamos)`}
+                  className="h-[18px] px-1 rounded border border-slate-300/90 bg-slate-200/90 hover:bg-emerald-600 hover:border-emerald-700 hover:text-white text-slate-500 flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all opacity-90 hover:opacity-100 shrink-0"
+                >
+                  <Ban className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  <span className="line-through">E</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-educamos-col-btn={col.id}
+                    aria-expanded={isEducamosMenuOpen}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (educamosSummary.state === 'PENDING') {
+                        setColumnEducamosStatus(col.id, 'DONE');
+                        setEducamosMenu(null);
+                        showCopyToast('Columna marcada como subida a Educamos');
+                        return;
+                      }
+                      if (educamosSummary.state === 'SYNCED') {
+                        setColumnEducamosStatus(col.id, 'PENDING');
+                        setEducamosMenu(null);
+                        showCopyToast('Columna marcada como no subida a Educamos');
+                        return;
+                      }
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setEducamosMenu((prev) =>
+                        prev?.colId === col.id
+                          ? null
+                          : {
+                              colId: col.id,
+                              rect: {
+                                top: r.top,
+                                bottom: r.bottom,
+                                left: r.left,
+                                right: r.right,
+                              },
+                            }
+                      );
+                    }}
+                    title={
+                      educamosSummary.state === 'SYNCED'
+                        ? 'Educamos: columna subida y al día · 1 clic para marcar como no subida'
+                        : educamosSummary.state === 'OUTDATED'
+                          ? `Educamos: ${educamosSummary.dirtyCount} celda(s) modificada(s) · Pulsa para actualizar toda la columna o celdas sueltas`
+                          : hasPendingGradesForEducamos
+                            ? 'Educamos: hay notas pendientes de pasar · 1 clic para marcar como subida'
+                            : 'Educamos: sin notas todavía · 1 clic para marcar como subida'
                     }
-                    if (educamosSummary.state === 'SYNCED') {
-                      setColumnEducamosStatus(col.id, 'PENDING');
-                      setEducamosMenu(null);
-                      showCopyToast('Columna desmarcada de Educamos');
-                      return;
+                    aria-label={
+                      educamosSummary.state === 'SYNCED'
+                        ? `Educamos: ${col.title} subida (pulsar para marcar como no subida)`
+                        : educamosSummary.state === 'OUTDATED'
+                          ? `Educamos: ${col.title} con ${educamosSummary.dirtyCount} cambios pendientes`
+                          : hasPendingGradesForEducamos
+                            ? `Educamos: ${col.title} con notas pendientes de pasar (pulsar para marcar como subida)`
+                            : `Educamos: marcar ${col.title} como subida`
                     }
+                    className={`h-[18px] px-1 rounded border flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all shrink-0 ${
+                      educamosSummary.state === 'SYNCED'
+                        ? 'bg-emerald-600 border-emerald-700/30 text-white opacity-100 hover:bg-emerald-700'
+                        : educamosSummary.state === 'OUTDATED'
+                          ? 'bg-orange-500 border-orange-600/40 text-white ring-1 ring-orange-200 opacity-100 hover:bg-orange-600'
+                          : hasPendingGradesForEducamos
+                            ? 'bg-amber-400 border-amber-500/70 text-amber-950 ring-1 ring-amber-200 opacity-100 hover:bg-amber-500 hover:text-white'
+                            : `bg-white/90 border-slate-300/80 text-slate-600 hover:bg-slate-800 hover:text-white ${
+                                isColSelected || isEducamosMenuOpen || device.isTouch
+                                  ? 'opacity-95'
+                                  : 'opacity-45 group-hover:opacity-100 focus:opacity-100'
+                              }`
+                    }`}
+                  >
+                    <span>E</span>
+                    {educamosSummary.state === 'SYNCED' && (
+                      <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                    )}
+                    {educamosSummary.state === 'OUTDATED' && (
+                      <span className="tabular-nums">·{educamosSummary.dirtyCount}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-educamos-exclude-btn={col.id}
+                    aria-pressed={false}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateColumn(col.id, { excludeFromEducamos: true });
+                      setEducamosMenu(null);
+                      showCopyToast('Columna marcada como «No Educamos»');
+                    }}
+                    title="No Educamos: excluir esta columna de Educamos (1 clic)"
+                    aria-label={`Marcar ${col.title} como No Educamos`}
+                    className={`h-[18px] w-[18px] rounded border border-slate-300/80 bg-white/90 hover:bg-slate-700 hover:border-slate-700 hover:text-white text-slate-400 flex items-center justify-center shadow-2xs transition-opacity shrink-0 ${
+                      isColSelected || isEducamosMenuOpen || device.isTouch
+                        ? 'opacity-85'
+                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                    }`}
+                  >
+                    <Ban className="w-2.5 h-2.5" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Discreet 1-click Copy Column button (ALWAYS alphabetical by Apellidos!) */}
+            <button
+              type="button"
+              data-col-copy-btn={col.id}
+              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                copyColumnAlphabetical({ kind: 'COL', col });
+              }}
+              title="Copiar columna entera en orden alfabético por apellidos (Apellidos A–Z)"
+              aria-label={`Copiar columna ${col.title} por apellidos`}
+              className={`h-[18px] w-[18px] rounded bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-300/80 flex items-center justify-center shadow-2xs transition-opacity shrink-0 ${
+                isColSelected || device.isTouch
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+              }`}
+            >
+              <Copy style={baseSmallIconStyle} />
+            </button>
+          </div>
+
+          {/* Middle title area strictly bounded between top and bottom button bars */}
+          <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
+            {inExpandedRubricFolder ? (
+              <span className="text-[0.76em] font-semibold text-purple-950/75 uppercase tracking-wide leading-none">
+                Total
+              </span>
+            ) : (
+              <span
+                style={isVertical ? { maxHeight: Math.max(20, unzoomedCellH - 46) } : undefined}
+                className={`text-[0.88em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
+                  isVertical
+                    ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
+                    : 'text-center w-full'
+                }`}
+              >
+                {col.title}
+              </span>
+            )}
+          </div>
+
+          {/* Bottom metadata + filter button row (never overlaps title or copy button) */}
+          <div className="relative z-20 shrink-0 w-full flex items-center justify-between gap-0.5 min-h-[18px]">
+            <div className="min-w-0 flex-1 flex items-center justify-center gap-0.5 text-[0.76em] text-slate-600 overflow-hidden">
+              {col.date && !isVertical && <span className="truncate">{col.date}</span>}
+              {col.isLocked && <Lock style={baseSmallIconStyle} className="text-slate-600 shrink-0" />}
+              {!inExpandedRubricFolder && col.type === 'AVERAGE' && (
+                <Calculator style={baseSmallIconStyle} className="text-amber-700 shrink-0" />
+              )}
+              {!inExpandedRubricFolder && col.type === 'RUBRIC' && !canExpandRubric && (
+                <LayoutGrid style={baseSmallIconStyle} className="text-purple-700 shrink-0" />
+              )}
+              {!inExpandedRubricFolder && col.type === 'RUBRIC' && canExpandRubric && colRubric && (
+                <button
+                  type="button"
+                  data-rubric-expand-btn={col.id}
+                  aria-expanded={isRubricExpanded}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleRubricColumnExpanded(col.id);
+                  }}
+                  title={
+                    isRubricExpanded
+                      ? `Plegar subcolumnas de criterios (${colRubric.criteria.length})`
+                      : `Abrir rúbrica en ${colRubric.criteria.length} subcolumnas de criterios`
+                  }
+                  aria-label={
+                    isRubricExpanded
+                      ? `Plegar criterios de ${col.title}`
+                      : `Abrir criterios de ${col.title}`
+                  }
+                  className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded border text-[9px] font-bold leading-none shadow-2xs transition-colors shrink-0 ${
+                    isRubricExpanded
+                      ? 'bg-purple-600 border-purple-700 text-white hover:bg-purple-700'
+                      : 'bg-white/90 border-purple-300 text-purple-800 hover:bg-purple-600 hover:text-white'
+                  }`}
+                >
+                  <LayoutGrid className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  <span>{colRubric.criteria.length}</span>
+                  {isRubricExpanded ? (
+                    <ChevronsLeft className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronsRight className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+            </div>
+
+            {(() => {
+              const activeColCriteriaCount = getActiveCriteriaForTarget(
+                effectiveStudentFilter,
+                'COL',
+                col.id
+              ).size;
+              const isColFilterOpen =
+                columnFilterPopover?.kind === 'COL' && columnFilterPopover.colId === col.id;
+              const hasColFilter = activeColCriteriaCount > 0;
+              return (
+                <button
+                  type="button"
+                  data-col-filter-btn={col.id}
+                  aria-expanded={isColFilterOpen}
+                  aria-pressed={hasColFilter}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
                     const r = e.currentTarget.getBoundingClientRect();
-                    setEducamosMenu((prev) =>
-                      prev?.colId === col.id
+                    setColumnFilterPopover((prev) =>
+                      prev?.kind === 'COL' && prev.colId === col.id
                         ? null
                         : {
+                            kind: 'COL',
                             colId: col.id,
                             rect: {
                               top: r.top,
@@ -3832,267 +3992,30 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     );
                   }}
                   title={
-                    educamosSummary.state === 'SYNCED'
-                      ? 'Educamos: columna subida y al día · 1 clic para desmarcar'
-                      : educamosSummary.state === 'OUTDATED'
-                        ? `Educamos: ${educamosSummary.dirtyCount} celda(s) modificada(s) · Pulsa para actualizar toda la columna o celdas sueltas`
-                        : hasPendingGradesForEducamos
-                          ? 'Educamos: hay notas pendientes de pasar · 1 clic para marcar como subida'
-                          : 'Educamos: sin notas todavía · 1 clic para marcar como subida'
+                    hasColFilter
+                      ? `Filtro activo en «${col.title}» (${activeColCriteriaCount}) · Pulsa para cambiar o quitar`
+                      : `Filtrar alumnos por «${col.title}» (sin nota, suspendidos, con comentario…)`
                   }
-                  aria-label={
-                    educamosSummary.state === 'SYNCED'
-                      ? `Educamos: ${col.title} subida (pulsar para desmarcar)`
-                      : educamosSummary.state === 'OUTDATED'
-                        ? `Educamos: ${col.title} con ${educamosSummary.dirtyCount} cambios pendientes`
-                        : hasPendingGradesForEducamos
-                          ? `Educamos: ${col.title} con notas pendientes de pasar (pulsar para marcar como subida)`
-                          : `Educamos: marcar ${col.title} como subida`
-                  }
-                  className={`h-5 px-1.5 rounded-md border flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all ${
-                    educamosSummary.state === 'SYNCED'
-                      ? 'bg-emerald-600 border-emerald-700/30 text-white opacity-100 hover:bg-emerald-700'
-                      : educamosSummary.state === 'OUTDATED'
-                        ? 'bg-orange-500 border-orange-600/40 text-white ring-2 ring-orange-200 opacity-100 hover:bg-orange-600'
-                        : hasPendingGradesForEducamos
-                          ? 'bg-amber-400 border-amber-500/70 text-amber-950 ring-2 ring-amber-200 opacity-100 hover:bg-amber-500 hover:text-white'
-                          : `bg-white/90 border-slate-300/80 text-slate-600 hover:bg-slate-800 hover:text-white ${
-                              isColSelected || isEducamosMenuOpen || device.isTouch
-                                ? 'opacity-95'
-                                : 'opacity-40 group-hover:opacity-100 focus:opacity-100'
-                            }`
+                  aria-label={`Filtrar alumnos por columna ${col.title}`}
+                  className={`h-[18px] shrink-0 ${
+                    hasColFilter ? 'px-1' : 'w-[18px]'
+                  } rounded border flex items-center justify-center gap-0.5 text-[9.5px] font-extrabold leading-none shadow-2xs transition-all ${
+                    hasColFilter
+                      ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
+                      : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
+                          isColSelected || isColFilterOpen || device.isTouch
+                            ? 'opacity-90'
+                            : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                        }`
                   }`}
                 >
-                  <span>E</span>
-                  {educamosSummary.state === 'SYNCED' && (
-                    <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
-                  )}
-                  {educamosSummary.state === 'OUTDATED' && (
-                    <span className="tabular-nums">·{educamosSummary.dirtyCount}</span>
+                  <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  {activeColCriteriaCount > 1 && (
+                    <span className="tabular-nums">{activeColCriteriaCount}</span>
                   )}
                 </button>
-
-                <button
-                  type="button"
-                  data-educamos-send-btn={col.id}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const mode = educamosSummary.state === 'OUTDATED' ? 'DIFF_ONLY' : 'FULL';
-                    void sendColumnToEducamos(col, mode);
-                  }}
-                  title={
-                    educamosSummary.state === 'OUTDATED'
-                      ? `Enviar los ${educamosSummary.dirtyCount} cambios de «${col.title}» a la extensión de Educamos`
-                      : `Enviar «${col.title}» a la extensión de Educamos`
-                  }
-                  aria-label={`Enviar ${col.title} a Educamos`}
-                  className={`h-5 w-5 rounded-md border border-indigo-300 bg-indigo-50 hover:bg-indigo-600 hover:border-indigo-700 hover:text-white text-indigo-700 flex items-center justify-center shadow-2xs transition-opacity ${
-                    isColSelected ||
-                    isEducamosMenuOpen ||
-                    educamosSummary.state === 'OUTDATED' ||
-                    hasPendingGradesForEducamos ||
-                    device.isTouch
-                      ? 'opacity-95'
-                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                  }`}
-                >
-                  <Send className="w-2.5 h-2.5" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  data-educamos-exclude-btn={col.id}
-                  aria-pressed={false}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateColumn(col.id, { excludeFromEducamos: true });
-                    setEducamosMenu(null);
-                    showCopyToast('Columna marcada como «No Educamos»');
-                  }}
-                  title="No Educamos: excluir esta columna de Educamos (1 clic)"
-                  aria-label={`Marcar ${col.title} como No Educamos`}
-                  className={`h-5 w-5 rounded-md border border-slate-300/80 bg-white/90 hover:bg-slate-700 hover:border-slate-700 hover:text-white text-slate-400 flex items-center justify-center shadow-2xs transition-opacity ${
-                    isColSelected || isEducamosMenuOpen || device.isTouch
-                      ? 'opacity-85'
-                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                  }`}
-                >
-                  <Ban className="w-2.5 h-2.5" aria-hidden="true" />
-                </button>
-              </>
-            )}
-          </div>
-
-          {/* Discreet 1-click Copy Column button (ALWAYS alphabetical by Apellidos!) */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              copyColumnAlphabetical({ kind: 'COL', col });
-            }}
-            title="Copiar columna entera en orden alfabético por apellidos (Apellidos A–Z)"
-            aria-label={`Copiar columna ${col.title} por apellidos`}
-            className={`absolute top-1 right-1 z-20 w-5 h-5 rounded-md bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-300/80 flex items-center justify-center shadow-2xs transition-opacity ${
-              isColSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-            }`}
-          >
-            <Copy style={baseSmallIconStyle} />
-          </button>
-
-          {/* Discreet 1-click Column Filter button (stays visible in blue when column has active filter) */}
-          {(() => {
-            const activeColCriteriaCount = getActiveCriteriaForTarget(
-              effectiveStudentFilter,
-              'COL',
-              col.id
-            ).size;
-            const isColFilterOpen =
-              columnFilterPopover?.kind === 'COL' && columnFilterPopover.colId === col.id;
-            const hasColFilter = activeColCriteriaCount > 0;
-            return (
-              <button
-                type="button"
-                data-col-filter-btn={col.id}
-                aria-expanded={isColFilterOpen}
-                aria-pressed={hasColFilter}
-                onMouseDown={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setColumnFilterPopover((prev) =>
-                    prev?.kind === 'COL' && prev.colId === col.id
-                      ? null
-                      : {
-                          kind: 'COL',
-                          colId: col.id,
-                          rect: {
-                            top: r.top,
-                            bottom: r.bottom,
-                            left: r.left,
-                            right: r.right,
-                          },
-                        }
-                  );
-                }}
-                title={
-                  hasColFilter
-                    ? `Filtro activo en «${col.title}» (${activeColCriteriaCount}) · Pulsa para cambiar o quitar`
-                    : `Filtrar alumnos por «${col.title}» (sin nota, suspendidos, con comentario…)`
-                }
-                aria-label={`Filtrar alumnos por columna ${col.title}`}
-                className={`absolute bottom-1.5 right-1 z-20 h-5 ${
-                  hasColFilter ? 'px-1' : 'w-5'
-                } rounded-md border flex items-center justify-center gap-0.5 text-[9.5px] font-extrabold leading-none shadow-2xs transition-all ${
-                  hasColFilter
-                    ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
-                    : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
-                        isColSelected || isColFilterOpen || device.isTouch
-                          ? 'opacity-90'
-                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                      }`
-                }`}
-              >
-                <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                {activeColCriteriaCount > 1 && (
-                  <span className="tabular-nums">{activeColCriteriaCount}</span>
-                )}
-              </button>
-            );
-          })()}
-
-          <div
-            style={{
-              height: Math.max(24, unzoomedCellH - 8),
-              maxHeight: Math.max(24, unzoomedCellH - 8),
-            }}
-            className="flex flex-col items-center justify-between gap-0.5 overflow-hidden"
-          >
-            {inExpandedRubricFolder ? (
-              <>
-                <div className="flex-1 flex flex-col items-center justify-center w-full min-h-0 px-0.5 pt-4 gap-0.5">
-                  <span className="text-[0.76em] font-semibold text-purple-950/75 uppercase tracking-wide leading-none">
-                    Total
-                  </span>
-                </div>
-                <div className="w-full flex items-center justify-center gap-0.5 text-[0.76em] text-slate-600 shrink-0 min-h-[14px]">
-                  {col.date && <span className="truncate">{col.date}</span>}
-                  {col.isLocked && (
-                    <Lock style={baseSmallIconStyle} className="text-slate-600 shrink-0" />
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
-                  <span
-                    style={isVertical ? { maxHeight: Math.max(20, unzoomedCellH - 28) } : undefined}
-                    className={`text-[0.88em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
-                      isVertical
-                        ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
-                        : 'text-center w-full'
-                    }`}
-                  >
-                    {col.title}
-                  </span>
-                </div>
-
-                <div className="w-full flex items-center justify-center gap-0.5 text-[0.76em] text-slate-600 shrink-0 min-h-[14px]">
-                  {col.date && !isVertical && <span className="truncate">{col.date}</span>}
-                  {col.isLocked && <Lock style={baseSmallIconStyle} className="text-slate-600 shrink-0" />}
-                  {col.type === 'AVERAGE' && (
-                    <Calculator style={baseSmallIconStyle} className="text-amber-700 shrink-0" />
-                  )}
-                  {col.type === 'RUBRIC' && !canExpandRubric && (
-                    <LayoutGrid style={baseSmallIconStyle} className="text-purple-700 shrink-0" />
-                  )}
-                  {col.type === 'RUBRIC' && canExpandRubric && colRubric && (
-                    <button
-                      type="button"
-                      data-rubric-expand-btn={col.id}
-                      aria-expanded={isRubricExpanded}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleRubricColumnExpanded(col.id);
-                      }}
-                      title={
-                        isRubricExpanded
-                          ? `Plegar subcolumnas de criterios (${colRubric.criteria.length})`
-                          : `Abrir rúbrica en ${colRubric.criteria.length} subcolumnas de criterios`
-                      }
-                      aria-label={
-                        isRubricExpanded
-                          ? `Plegar criterios de ${col.title}`
-                          : `Abrir criterios de ${col.title}`
-                      }
-                      className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded border text-[9px] font-bold leading-none shadow-2xs transition-colors shrink-0 ${
-                        isRubricExpanded
-                          ? 'bg-purple-600 border-purple-700 text-white hover:bg-purple-700'
-                          : 'bg-white/90 border-purple-300 text-purple-800 hover:bg-purple-600 hover:text-white'
-                      }`}
-                    >
-                      <LayoutGrid className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                      <span>{colRubric.criteria.length}</span>
-                      {isRubricExpanded ? (
-                        <ChevronsLeft className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <ChevronsRight className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
+              );
+            })()}
           </div>
         </div>
 
@@ -5485,103 +5408,43 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         transform: `scale(${gridZoom})`,
                         transformOrigin: 'top left',
                       }}
-                      className="px-1 py-1 relative overflow-hidden"
+                      className="pl-1.5 pr-2 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
                     >
-                      {/* 1-click Copy Folder Summary Column button */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          copyColumnAlphabetical({ kind: 'FOLDER', folder, childCols });
-                        }}
-                        title="Copiar columna resumen de la carpeta en orden alfabético por apellidos"
-                        aria-label={`Copiar carpeta ${folder.title} por apellidos`}
-                        className={`absolute top-1 right-1 z-20 p-1 rounded-md bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-300/80 flex items-center justify-center shadow-2xs transition-opacity ${
-                          isFldSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                        }`}
-                      >
-                        <Copy style={baseSmallIconStyle} />
-                      </button>
+                      <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
+                        {/* 1-click Copy Folder Summary Column button */}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            copyColumnAlphabetical({ kind: 'FOLDER', folder, childCols });
+                          }}
+                          title="Copiar columna resumen de la carpeta en orden alfabético por apellidos"
+                          aria-label={`Copiar carpeta ${folder.title} por apellidos`}
+                          className={`h-[18px] w-[18px] rounded bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-300/80 flex items-center justify-center shadow-2xs transition-opacity shrink-0 ${
+                            isFldSelected || device.isTouch
+                              ? 'opacity-100'
+                              : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                          }`}
+                        >
+                          <Copy style={baseSmallIconStyle} />
+                        </button>
+                      </div>
 
-                      {/* 1-click Filter Folder Summary button */}
-                      {(() => {
-                        const activeFldCriteriaCount = getActiveCriteriaForTarget(
-                          effectiveStudentFilter,
-                          'FOLDER',
-                          folder.id
-                        ).size;
-                        const isFldFilterOpen =
-                          columnFilterPopover?.kind === 'FOLDER' &&
-                          columnFilterPopover.folderId === folder.id;
-                        const hasFldFilter = activeFldCriteriaCount > 0;
-                        return (
-                          <button
-                            type="button"
-                            data-folder-filter-btn={folder.id}
-                            aria-expanded={isFldFilterOpen}
-                            aria-pressed={hasFldFilter}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const r = e.currentTarget.getBoundingClientRect();
-                              setColumnFilterPopover((prev) =>
-                                prev?.kind === 'FOLDER' && prev.folderId === folder.id
-                                  ? null
-                                  : {
-                                      kind: 'FOLDER',
-                                      folderId: folder.id,
-                                      rect: {
-                                        top: r.top,
-                                        bottom: r.bottom,
-                                        left: r.left,
-                                        right: r.right,
-                                      },
-                                    }
-                              );
-                            }}
-                            title={
-                              hasFldFilter
-                                ? `Filtro activo en carpeta «${folder.title}» · Pulsa para cambiar o quitar`
-                                : `Filtrar alumnos por la nota resumen de «${folder.title}»`
-                            }
-                            aria-label={`Filtrar alumnos por carpeta ${folder.title}`}
-                            className={`absolute bottom-1.5 right-1 z-20 h-5 w-5 rounded-md border flex items-center justify-center shadow-2xs transition-all ${
-                              hasFldFilter
-                                ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
-                                : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
-                                    isFldSelected || isFldFilterOpen || device.isTouch
-                                      ? 'opacity-90'
-                                      : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                                  }`
+                      <div className="flex-1 flex flex-col items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
+                        {!isOpen ? (
+                          <span
+                            style={isVertical ? { maxHeight: Math.max(20, baseHeaderH - 44) } : undefined}
+                            className={`text-[0.86em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
+                              isVertical
+                                ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
+                                : 'text-center w-full'
                             }`}
                           >
-                            <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                          </button>
-                        );
-                      })()}
-
-                      <div
-                        style={{
-                          height: Math.max(24, unzoomedFldSummaryH - 8),
-                          maxHeight: Math.max(24, unzoomedFldSummaryH - 8),
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 overflow-hidden"
-                      >
-                        {!isOpen ? (
-                          <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
-                            <span
-                              style={isVertical ? { maxHeight: Math.max(20, baseHeaderH - 14) } : undefined}
-                              className={`text-[0.86em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
-                                isVertical
-                                  ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
-                                  : 'text-center w-full'
-                              }`}
-                            >
-                              {folder.title}
-                            </span>
-                          </div>
+                            {folder.title}
+                          </span>
                         ) : childCols.length === 0 && !activeTab.isLocked ? (
                           <button
                             type="button"
@@ -5606,6 +5469,67 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                                   : 'Media'}
                           </span>
                         )}
+                      </div>
+
+                      <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
+                        {/* 1-click Filter Folder Summary button */}
+                        {(() => {
+                          const activeFldCriteriaCount = getActiveCriteriaForTarget(
+                            effectiveStudentFilter,
+                            'FOLDER',
+                            folder.id
+                          ).size;
+                          const isFldFilterOpen =
+                            columnFilterPopover?.kind === 'FOLDER' &&
+                            columnFilterPopover.folderId === folder.id;
+                          const hasFldFilter = activeFldCriteriaCount > 0;
+                          return (
+                            <button
+                              type="button"
+                              data-folder-filter-btn={folder.id}
+                              aria-expanded={isFldFilterOpen}
+                              aria-pressed={hasFldFilter}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const r = e.currentTarget.getBoundingClientRect();
+                                setColumnFilterPopover((prev) =>
+                                  prev?.kind === 'FOLDER' && prev.folderId === folder.id
+                                    ? null
+                                    : {
+                                        kind: 'FOLDER',
+                                        folderId: folder.id,
+                                        rect: {
+                                          top: r.top,
+                                          bottom: r.bottom,
+                                          left: r.left,
+                                          right: r.right,
+                                        },
+                                      }
+                                );
+                              }}
+                              title={
+                                hasFldFilter
+                                  ? `Filtro activo en carpeta «${folder.title}» · Pulsa para cambiar o quitar`
+                                  : `Filtrar alumnos por la nota resumen de «${folder.title}»`
+                              }
+                              aria-label={`Filtrar alumnos por carpeta ${folder.title}`}
+                              className={`h-[18px] w-[18px] rounded border flex items-center justify-center shadow-2xs transition-all shrink-0 ${
+                                hasFldFilter
+                                  ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
+                                  : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
+                                      isFldSelected || isFldFilterOpen || device.isTouch
+                                        ? 'opacity-90'
+                                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                    }`
+                              }`}
+                            >
+                              <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -10706,25 +10630,6 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Copiar</span>
               </button>
-              {!col.excludeFromEducamos && (() => {
-                const edSummary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
-                const isDiff = edSummary.state === 'OUTDATED';
-                return (
-                  <button
-                    type="button"
-                    onClick={() => void sendColumnToEducamos(col, isDiff ? 'DIFF_ONLY' : 'FULL')}
-                    title={
-                      isDiff
-                        ? `Enviar los ${edSummary.dirtyCount} cambios a la extensión de Educamos`
-                        : 'Enviar esta columna completa a la extensión de Educamos'
-                    }
-                    className="px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center gap-1 shrink-0 transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{isDiff ? `Educamos (${edSummary.dirtyCount})` : 'Enviar a Educamos'}</span>
-                  </button>
-                );
-              })()}
               {(() => {
                 const activeCount = getActiveCriteriaForTarget(
                   effectiveStudentFilter,
@@ -11268,17 +11173,6 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               showCopyToast('Columna duplicada');
             }}
             onCopyColumnGrades={(col) => copyColumnAlphabetical({ kind: 'COL', col })}
-            onSendColumnToEducamos={(col) => {
-              const edSummary = getColumnEducamosSummary(
-                col,
-                activeBook.students,
-                activeBook.cells
-              );
-              void sendColumnToEducamos(
-                col,
-                edSummary.state === 'OUTDATED' ? 'DIFF_ONLY' : 'FULL'
-              );
-            }}
             onBatchAdjustColumn={(col) =>
               setBatchAdjustState({
                 title: 'Ajustar notas y comentar',
@@ -11488,87 +11382,36 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
             <div className="p-3 space-y-2.5 overflow-y-auto">
               {summary.state === 'PENDING' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void sendColumnToEducamos(targetCol, 'FULL');
-                      setEducamosMenu(null);
-                    }}
-                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Enviar a extensión Educamos</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setColumnEducamosStatus(targetCol.id, 'DONE');
-                      setEducamosMenu(null);
-                      showCopyToast('Columna marcada como pasada a Educamos');
-                    }}
-                    className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Check className="w-4 h-4" aria-hidden="true" />
-                    <span>Marcar columna como pasada</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setColumnEducamosStatus(targetCol.id, 'DONE');
+                    setEducamosMenu(null);
+                    showCopyToast('Columna marcada como pasada a Educamos');
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                  <span>Marcar columna como pasada</span>
+                </button>
               )}
 
               {summary.state === 'SYNCED' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void sendColumnToEducamos(targetCol, 'FULL');
-                      setEducamosMenu(null);
-                    }}
-                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Reenviar columna a Educamos</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setColumnEducamosStatus(targetCol.id, 'PENDING');
-                      setEducamosMenu(null);
-                      showCopyToast('Columna marcada como no pasada a Educamos');
-                    }}
-                    className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold transition-colors"
-                  >
-                    Quitar marca de pasada (Pendiente)
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setColumnEducamosStatus(targetCol.id, 'PENDING');
+                    setEducamosMenu(null);
+                    showCopyToast('Columna marcada como no subida a Educamos');
+                  }}
+                  className="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold transition-colors"
+                >
+                  Quitar marca de pasada (Pendiente)
+                </button>
               )}
 
               {summary.state === 'OUTDATED' && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void sendColumnToEducamos(targetCol, 'DIFF_ONLY');
-                      setEducamosMenu(null);
-                    }}
-                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      Enviar {sortedDirty.length}{' '}
-                      {sortedDirty.length === 1 ? 'cambio' : 'cambios'} a Educamos
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void sendColumnToEducamos(targetCol, 'FULL');
-                      setEducamosMenu(null);
-                    }}
-                    className="w-full py-1.5 px-3 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800 font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Enviar columna completa</span>
-                  </button>
                   <button
                     type="button"
                     onClick={() => {

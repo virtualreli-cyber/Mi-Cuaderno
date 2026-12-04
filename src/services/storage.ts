@@ -293,7 +293,14 @@ function hydrateBook(
                 updatedAt:
                   typeof c.educamos.updatedAt === 'string' ? c.educamos.updatedAt : undefined,
               }
-            : undefined,
+            : c.educamos?.status === 'PENDING'
+              ? {
+                  status: 'PENDING',
+                  snapshot: {},
+                  updatedAt:
+                    typeof c.educamos.updatedAt === 'string' ? c.educamos.updatedAt : undefined,
+                }
+              : undefined,
         excludeFromEducamos: c.excludeFromEducamos ? true : undefined,
         ignorePendingMissing: c.ignorePendingMissing ? true : undefined,
         ignorePendingIncompleteRubric: c.ignorePendingIncompleteRubric ? true : undefined,

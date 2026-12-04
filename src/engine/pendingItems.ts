@@ -255,6 +255,7 @@ export function isCounterColumn(col: ColumnEntity): boolean {
  */
 export function isAutoEducamosCandidate(col: ColumnEntity): boolean {
   if (col.excludeFromEducamos) return false;
+  if (col.educamos?.status === 'PENDING') return true;
   if (col.type === 'AVERAGE') return false;
   if (isCounterColumn(col)) return false;
   if (col.maxValue <= 0) return false;

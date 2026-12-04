@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSeedWorkspace, DEFAULT_RUBRICS } from '../../data/seedData';
-import { createEducamosDoneTracking } from '../educamos';
+import { createEducamosDoneTracking, createEducamosPendingTracking } from '../educamos';
+import { getActiveTabPendingCountForBook } from '../classPendingFilter';
 import { recalculateBook } from '../gradeMath';
 import {
   buildColumnAlphabeticalCopyText,
@@ -431,5 +432,37 @@ describe('pendingItems engine', () => {
     // excluding manual overrides, auto-recalcs, pending adjustments, comments without grade, and manual tasks
     expect(snap.educamosAndMissingCountByBookId[book.id]).toBe(2);
     expect(snap.immediateCountByBookId[book.id]).toBeGreaterThan(2);
+  });
+
+  it('includes an AVERAGE (or explicitly unmarked) column in Educamos pending once marked PENDING explicitly', () => {
+    const ws = makeMinimalWorkspace();
+    const book = ws.classes[0];
+    const tab = book.tabs[0];
+    const numCol = tab.columns.find((c) => c.type === 'NUMERIC')!;
+    const avgCol = tab.columns.find((c) => c.type === 'AVERAGE')!;
+
+    for (const st of book.students) {
+      book.cells[cellKey(st.id, numCol.id)] = { grade: 8, comment: '' };
+    }
+    numCol.educamos = createEducamosDoneTracking(numCol, book.students, book.cells);
+    ws.classes[0] = recalculateBook(book, ws.rubrics);
+
+    // By default, AVERAGE columns are excluded from auto-PENDING
+    const liveAvg = ws.classes[0].tabs[0].columns.find((c) => c.id === avgCol.id)!;
+    expect(isAutoEducamosCandidate(liveAvg)).toBe(false);
+    expect(collectPendingItems(ws, { todayISO: '2026-12-01' }).educamosPending).toHaveLength(0);
+
+    // Once the user marks the whole column as "No subida a Educamos" (status: 'PENDING'), it appears in pending
+    liveAvg.educamos = createEducamosPendingTracking();
+    expect(isAutoEducamosCandidate(liveAvg)).toBe(true);
+    const snapAfterPending = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(snapAfterPending.educamosPending.map((x) => x.column.id)).toEqual([avgCol.id]);
+    expect(
+      getActiveTabPendingCountForBook(
+        ws.classes[0],
+        { [book.id]: tab.id },
+        ws.rubrics
+      )
+    ).toBe(book.students.length);
   });
 });
