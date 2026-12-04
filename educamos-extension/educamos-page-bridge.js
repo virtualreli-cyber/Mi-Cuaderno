@@ -1109,15 +1109,16 @@
     const container = findModalContainerForTextarea(textarea);
     const { cancelBtn } = findModalButtons(container);
     if (cancelBtn) {
-      dispatchNativeClick(cancelBtn);
+      cancelBtn.click();
     } else if (textarea) {
       textarea.dispatchEvent(createNativeKeyEvent('keydown', 'Escape', 'Escape', 27));
       document.dispatchEvent(createNativeKeyEvent('keydown', 'Escape', 'Escape', 27));
     }
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       if (!isElementVisible(document.getElementById('editorBancoObservaciones'))) break;
-      await sleep(25);
+      await sleep(30);
     }
+    await sleep(80);
   }
 
   /**
@@ -1294,21 +1295,21 @@
     let modalTa = getVisibleModalTextarea();
     let inlineEl = findInlineEditor();
 
-    const triggerOpenClick = (el) => {
+    // IMPORTANT: Fire EXACTLY ONE click! Firing both dispatchNativeClick() AND el.click()
+    // triggers two concurrent AJAX requests in Educamos, causing a second empty modal for the
+    // previous student to pop up after the first modal closes.
+    const triggerSingleClick = (el) => {
       if (!el) return;
-      dispatchNativeClick(el);
       if (typeof el.click === 'function') {
-        try {
-          el.click();
-        } catch {
-          // ignore
-        }
+        el.click();
+      } else {
+        dispatchNativeClick(el);
       }
     };
 
     if (!modalTa && !inlineEl && prismSpan) {
-      triggerOpenClick(prismSpan);
-      for (let i = 0; i < 40; i += 1) {
+      triggerSingleClick(prismSpan);
+      for (let i = 0; i < 60; i += 1) {
         modalTa = getVisibleModalTextarea();
         inlineEl = findInlineEditor();
         if (modalTa || inlineEl) break;
@@ -1317,8 +1318,8 @@
     }
 
     if (!modalTa && !inlineEl && editSpan) {
-      triggerOpenClick(editSpan);
-      for (let i = 0; i < 30; i += 1) {
+      triggerSingleClick(editSpan);
+      for (let i = 0; i < 40; i += 1) {
         modalTa = getVisibleModalTextarea();
         inlineEl = findInlineEditor();
         if (modalTa || inlineEl) break;
@@ -1427,11 +1428,11 @@
         };
       }
 
-      // Click the modal's Accept/Apply button (NEVER the main page's enviarModificaciones button!)
+      // Click the modal's Accept/Apply button ONCE (NEVER the main page's enviarModificaciones button!)
       const modalContainer = findModalContainerForTextarea(modalTa);
       const { acceptBtn, allLabels } = findModalButtons(modalContainer);
       if (acceptBtn) {
-        dispatchNativeClick(acceptBtn);
+        triggerSingleClick(acceptBtn);
       } else {
         await closeModalWithoutSaving(modalTa);
         paintTd(initial.td, 'cuaderno-ext-error-cell');
@@ -1619,6 +1620,9 @@
         abortedReason = res.reason || 'Error de verificación';
         break;
       }
+
+      // Brief settle between students so Educamos finishes destroying the jQuery UI dialog cleanly
+      await sleep(120);
     }
 
     // Re-apply green/amber/red highlights across all processed comment cells

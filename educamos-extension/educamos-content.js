@@ -2253,7 +2253,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.3.2 · Ribarroja &amp; Manises</span>
+          <span>v1.3.3 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
