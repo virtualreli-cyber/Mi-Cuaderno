@@ -57,9 +57,26 @@ describe('pendingItems engine', () => {
     const snap = collectPendingItems(ws, { todayISO: '2026-12-01' });
     // Only numCol appears in educamosPending (not counterCol, not avgCol)
     expect(snap.educamosPending.map((x) => x.column.id)).toEqual([numCol.id]);
-    // Only numCol appears in missingGrades (counterCol is excluded automatically!)
-    expect(snap.missingGrades.map((x) => x.column.id)).toEqual([numCol.id]);
-    expect(snap.missingGrades[0].missingStudents.length).toBe(book.students.length - 1);
+    // Before marking Educamos DONE, empty cells in numCol do NOT trigger missingGrades alerts
+    expect(snap.missingGrades).toHaveLength(0);
+
+    // Mark numCol as DONE in Educamos with empty cells remaining -> now those empty cells appear as pending
+    const liveNumCol = ws.classes[0].tabs[0].columns.find((c) => c.id === numCol.id)!;
+    liveNumCol.educamos = createEducamosDoneTracking(
+      liveNumCol,
+      ws.classes[0].students,
+      ws.classes[0].cells
+    );
+    const snapWithEducamosMissing = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(snapWithEducamosMissing.missingGrades.map((x) => x.column.id)).toEqual([numCol.id]);
+    expect(snapWithEducamosMissing.missingGrades[0].missingStudents.length).toBe(
+      book.students.length - 1
+    );
+
+    // Ignoring empty cells on the column hides them from missingGrades
+    liveNumCol.ignorePendingMissing = true;
+    expect(collectPendingItems(ws, { todayISO: '2026-12-01' }).missingGrades).toHaveLength(0);
+    liveNumCol.ignorePendingMissing = undefined;
 
     // Now mark avgCol as DONE in Educamos, then change st0's grade so avgCol changes
     const liveAvg = ws.classes[0].tabs[0].columns.find((c) => c.id === avgCol.id)!;
@@ -136,14 +153,10 @@ describe('pendingItems engine', () => {
       true
     );
 
-    // Comment without grade in otherNumCol is in alerts, while st1's comment in numCol is NOT duplicated in alerts
+    // Comment without grade in otherNumCol is in alerts; st1's comment in numCol is also in alerts while numCol is not DONE in Educamos
     const commentAlerts = snap.alerts.filter((a) => a.kind === 'COMMENT_WITHOUT_GRADE');
-    expect(commentAlerts).toHaveLength(1);
-    expect(commentAlerts[0].column.id).toBe(otherNumCol.id);
-    const numMissing = snap.missingGrades.find((m) => m.column.id === numCol.id)!;
-    expect(numMissing.missingStudents.find((s) => s.student.id === st1.id)?.comment).toBe(
-      'Faltó al examen'
-    );
+    expect(commentAlerts.some((a) => a.column.id === otherNumCol.id)).toBe(true);
+    expect(snap.missingGrades).toHaveLength(0);
   });
 
   it('detects planning items (overdue empty columns & missing LOMLOE) without inflating immediateTotal badge count', () => {
@@ -363,13 +376,14 @@ describe('pendingItems engine', () => {
     const numCol2 = tab.columns.filter((c) => c.type === 'NUMERIC')[1]!;
     const folder = tab.folders[0];
 
-    // numCol has st0 graded, st1 ungraded, st2 ungraded + ignored individually
+    // numCol has st0 graded, st1 ungraded, st2 ungraded + ignored individually, and is marked DONE in Educamos
     book.cells[cellKey(st0.id, numCol.id)] = { grade: 8, comment: '' };
     book.cells[cellKey(st2.id, numCol.id)] = {
       grade: null,
       comment: '',
       ignorePendingMissing: true,
     };
+    numCol.educamos = createEducamosDoneTracking(numCol, book.students, book.cells);
 
     // numCol2 has 0 graded, st0 has pendingAdjustment, st1 has comment without grade
     book.cells[cellKey(st0.id, numCol2.id)] = {
@@ -420,9 +434,9 @@ describe('pendingItems engine', () => {
     // Comment-only group on numCol2 has st0 & st1 (neither has a numeric grade yet)
     expect(commentGroup.entries.map((e) => e.student.id)).toEqual([st0.id, st1.id]);
 
-    // educamosAndMissingCountByBookId includes ONLY Educamos (1: numCol pending) + missingGrades (1: numCol) = 2,
+    // educamosAndMissingCountByBookId includes ONLY missingGrades (1: numCol after DONE) = 1,
     // excluding manual overrides, auto-recalcs, pending adjustments, comments without grade, and manual tasks
-    expect(snap.educamosAndMissingCountByBookId[book.id]).toBe(2);
+    expect(snap.educamosAndMissingCountByBookId[book.id]).toBe(1);
     expect(snap.immediateCountByBookId[book.id]).toBeGreaterThan(2);
   });
 

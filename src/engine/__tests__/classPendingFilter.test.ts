@@ -73,16 +73,33 @@ describe('classPendingFilter engine', () => {
     expect(uploadRes.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(true);
     expect(uploadRes.matchedCellKeys.has(cellKey(st2.id, pendingUploadCol.id))).toBe(true);
 
-    // 3. MISSING_OR_INCOMPLETE -> st0 missing in pendingUploadCol & rubCol; st1 partial rubric in rubCol
-    const missingRes = collectClassTabPendingSummary(
+    // 3. MISSING_OR_INCOMPLETE -> before Educamos DONE, empty cells are NOT pending; only partial rubric in rubCol matches
+    const missingResBeforeDone = collectClassTabPendingSummary(
       recalcBook,
       liveTab,
       ws.rubrics,
       'MISSING_OR_INCOMPLETE'
     );
-    expect(missingRes.matchedCellKeys.has(cellKey(st0.id, pendingUploadCol.id))).toBe(true);
-    expect(missingRes.matchedCellKeys.has(cellKey(st1.id, rubCol.id))).toBe(true);
-    expect(missingRes.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(false);
+    expect(missingResBeforeDone.matchedCellKeys.has(cellKey(st0.id, pendingUploadCol.id))).toBe(false);
+    expect(missingResBeforeDone.matchedCellKeys.has(cellKey(st1.id, rubCol.id))).toBe(true);
+    expect(missingResBeforeDone.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(false);
+
+    // Once pendingUploadCol is marked DONE in Educamos, its empty cells (e.g. st0) become MISSING_OR_INCOMPLETE
+    const livePendingCol = liveTab.columns.find((c) => c.id === pendingUploadCol.id)!;
+    livePendingCol.educamos = createEducamosDoneTracking(
+      livePendingCol,
+      recalcBook.students,
+      recalcBook.cells
+    );
+    const missingResAfterDone = collectClassTabPendingSummary(
+      recalcBook,
+      liveTab,
+      ws.rubrics,
+      'MISSING_OR_INCOMPLETE'
+    );
+    expect(missingResAfterDone.matchedCellKeys.has(cellKey(st0.id, pendingUploadCol.id))).toBe(true);
+    expect(missingResAfterDone.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(false);
+    livePendingCol.educamos = undefined;
 
     // 4. ALL -> includes all of the above
     const allRes = collectClassTabPendingSummary(recalcBook, liveTab, ws.rubrics, 'ALL');
@@ -103,6 +120,7 @@ describe('classPendingFilter engine', () => {
     const [st0, st1] = book.students;
 
     book.cells[cellKey(st0.id, childCol.id)] = { grade: 8, comment: '' };
+    childCol.educamos = createEducamosDoneTracking(childCol, book.students, book.cells);
     const res = collectClassTabPendingSummary(book, tab, ws.rubrics, 'MISSING_OR_INCOMPLETE');
     expect(res.matchedCollapsedFolderKeys.has(`${st1.id}::folder:${folder.id}`)).toBe(true);
     expect(res.matchedCollapsedFolderKeys.has(`${st0.id}::folder:${folder.id}`)).toBe(false);
@@ -147,7 +165,7 @@ describe('classPendingFilter engine', () => {
     tab1.folders = [];
     book.tabs.push(tab1);
 
-    // Put a pending item in tab0 (1 graded, other missing => st1 is missing)
+    // Put a pending item in tab0 (1 graded -> EDUCAMOS_PENDING for st0)
     book.cells[cellKey(st0.id, numColTab0.id)] = { grade: 7, comment: '' };
     // Put only a comment & adjustment (no grades in column) in tab1
     book.cells[cellKey(st1.id, 'col-tab1-num')] = {

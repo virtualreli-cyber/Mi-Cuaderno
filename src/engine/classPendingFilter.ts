@@ -124,7 +124,12 @@ export function collectClassTabPendingSummary(
       let isMissingOrIncomplete = false;
       if (!col.isLocked && isGradableTaskColumn(col)) {
         if (!graded) {
-          if (!col.ignorePendingMissing && !cell?.ignorePendingMissing && gradedCount > 0) {
+          if (
+            col.educamos?.status === 'DONE' &&
+            !col.excludeFromEducamos &&
+            !col.ignorePendingMissing &&
+            !cell?.ignorePendingMissing
+          ) {
             isMissingOrIncomplete = true;
           }
         } else if (

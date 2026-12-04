@@ -24,6 +24,7 @@ import {
   ChevronsDown,
   ChevronsLeft,
   ChevronsRight,
+  CircleDashed,
   ClipboardCheck,
   Copy,
   Eraser,
@@ -97,6 +98,7 @@ import {
   resolveColumnLomloeSummary,
 } from '../../engine/lomloe';
 import { getTabDisplayOrder, type DragItemPayload } from '../../engine/tabLayout';
+import { isGradableTaskColumn } from '../../engine/pendingItems';
 import type {
   ClassPendingFilterMode,
   ClassPendingTabSummary,
@@ -3587,6 +3589,20 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         return g !== null && g !== undefined && !Number.isNaN(g);
       });
     const isEducamosMenuOpen = educamosMenu?.colId === col.id;
+    const showEmptyCellsIndicator =
+      !col.isLocked &&
+      isGradableTaskColumn(col) &&
+      (educamosSummary.state === 'SYNCED' || educamosSummary.state === 'OUTDATED');
+    const educamosEmptyCount = showEmptyCellsIndicator
+      ? activeBook.students.reduce((acc, s) => {
+          if (s.isHidden) return acc;
+          const c = activeBook.cells[cellKey(s.id, col.id)];
+          const hasGrade =
+            c?.grade !== null && c?.grade !== undefined && !Number.isNaN(c.grade);
+          if (!hasGrade && !c?.ignorePendingMissing) return acc + 1;
+          return acc;
+        }, 0)
+      : 0;
     const colRubric = resolveColumnRubric(col);
     const canExpandRubric = Boolean(colRubric && colRubric.criteria.length > 0);
     const isRubricExpanded = canExpandRubric && expandedRubricIds.has(col.id);
@@ -3858,6 +3874,51 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   >
                     <Ban className="w-2.5 h-2.5" aria-hidden="true" />
                   </button>
+
+                  {educamosEmptyCount > 0 && (
+                    <button
+                      type="button"
+                      data-col-empty-indicator-btn={col.id}
+                      aria-pressed={Boolean(col.ignorePendingMissing)}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const nextIgnore = !col.ignorePendingMissing;
+                        updateColumn(col.id, {
+                          ignorePendingMissing: nextIgnore ? true : undefined,
+                        });
+                        showCopyToast(
+                          nextIgnore
+                            ? `Celdas vacías de «${col.title}» ignoradas en pendientes`
+                            : `Celdas vacías de «${col.title}» reactivadas en pendientes`
+                        );
+                      }}
+                      title={
+                        col.ignorePendingMissing
+                          ? `${educamosEmptyCount} celda(s) vacía(s) ignoradas · 1 clic para volver a avisar`
+                          : `${educamosEmptyCount} celda(s) vacía(s) tras pasar a Educamos · 1 clic para ignorarlas`
+                      }
+                      aria-label={
+                        col.ignorePendingMissing
+                          ? `Reactivar aviso de ${educamosEmptyCount} celdas vacías en ${col.title}`
+                          : `Ignorar ${educamosEmptyCount} celdas vacías en ${col.title}`
+                      }
+                      className={`h-[18px] px-1 rounded border flex items-center justify-center gap-0.5 text-[9.5px] font-extrabold leading-none shadow-2xs transition-all shrink-0 ${
+                        col.ignorePendingMissing
+                          ? `bg-slate-200/85 border-slate-300 text-slate-500 line-through ${
+                              isColSelected || device.isTouch
+                                ? 'opacity-80'
+                                : 'opacity-45 group-hover:opacity-100 focus:opacity-100'
+                            }`
+                          : 'bg-amber-100 border-amber-400 text-amber-900 hover:bg-amber-200 opacity-100'
+                      }`}
+                    >
+                      <CircleDashed className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                      <span className="tabular-nums">{educamosEmptyCount}</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>

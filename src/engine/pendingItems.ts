@@ -586,11 +586,12 @@ export function collectPendingItems(
           incBookCore(book.id);
         }
 
-        // 2. Missing grades in partially evaluated columns
+        // 2. Empty cells ONLY in columns already marked as passed to Educamos (DONE & not excluded)
         const isPartialMissingColumn =
           !col.isLocked &&
           isGradableTaskColumn(col) &&
-          gradedCount > 0 &&
+          col.educamos?.status === 'DONE' &&
+          !col.excludeFromEducamos &&
           (missingStudents.length > 0 || ignoredMissingStudents.length > 0);
 
         if (isPartialMissingColumn) {
