@@ -79,7 +79,7 @@ export function collectClassTabPendingSummary(
     },
   };
 
-  if (!book || !tab || book.isTemplate) return emptyResult;
+  if (!book || !tab || book.isTemplate || tab.isLocked) return emptyResult;
 
   const activeStudents = (book.students ?? []).filter((s) => !s.isHidden);
   if (activeStudents.length === 0) return emptyResult;
@@ -124,16 +124,7 @@ export function collectClassTabPendingSummary(
       let isMissingOrIncomplete = false;
       if (!col.isLocked && isGradableTaskColumn(col)) {
         if (!graded) {
-          const hasPendingAdj =
-            typeof cell?.pendingAdjustment === 'number' &&
-            Number.isFinite(cell.pendingAdjustment) &&
-            cell.pendingAdjustment !== 0;
-          const hasComment = Boolean(cell?.comment && cell.comment.trim().length > 0);
-          if (
-            (!col.ignorePendingMissing && !cell?.ignorePendingMissing && gradedCount > 0) ||
-            hasPendingAdj ||
-            hasComment
-          ) {
+          if (!col.ignorePendingMissing && !cell?.ignorePendingMissing && gradedCount > 0) {
             isMissingOrIncomplete = true;
           }
         } else if (
@@ -205,4 +196,20 @@ export function collectClassTabPendingSummary(
       missingStudents: missingStudentSet.size,
     },
   };
+}
+
+/**
+ * Resolves the active tab of a class book and returns the exact pending cell count
+ * (`Educamos` + `notas por poner/completar`) shown on the class's "Notas pendientes" button.
+ */
+export function getActiveTabPendingCountForBook(
+  book: ClassBook,
+  activeTabByBook: Record<string, string>,
+  rubrics: RubricEntity[]
+): number {
+  if (book.isTemplate || !book.tabs || book.tabs.length === 0) return 0;
+  const sortedTabs = [...book.tabs].sort((a, b) => a.orderIndex - b.orderIndex);
+  const preferredId = activeTabByBook[book.id];
+  const targetTab = sortedTabs.find((t) => t.id === preferredId) ?? sortedTabs[0];
+  return collectClassTabPendingSummary(book, targetTab, rubrics, 'NONE').counts.allCells;
 }

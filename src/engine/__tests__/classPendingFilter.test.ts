@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { createSeedWorkspace, DEFAULT_RUBRICS } from '../../data/seedData';
 import { createEducamosDoneTracking } from '../educamos';
 import { recalculateBook } from '../gradeMath';
-import { collectClassTabPendingSummary } from '../classPendingFilter';
+import {
+  collectClassTabPendingSummary,
+  getActiveTabPendingCountForBook,
+} from '../classPendingFilter';
 import { cellKey } from '../../types/gradebook';
 
 describe('classPendingFilter engine', () => {
@@ -119,5 +122,57 @@ describe('classPendingFilter engine', () => {
     expect(resAfterIgnore.matchedCollapsedFolderKeys.has(`${st1.id}::folder:${folder.id}`)).toBe(
       false
     );
+  });
+
+  it('matches active tab allCells count in getActiveTabPendingCountForBook and ignores locked tabs or ungraded-column comments/adjustments', () => {
+    const ws = createSeedWorkspace();
+    const book = structuredClone(ws.classes[0]);
+    book.cells = {};
+    const tab0 = book.tabs[0];
+    const [st0, st1] = book.students;
+    const numColTab0 = tab0.columns.find((c) => c.type === 'NUMERIC')!;
+
+    // Create a second unlocked tab with 0 graded cells (only a comment + pending adjustment)
+    const tab1 = structuredClone(tab0);
+    tab1.id = 'tab-second';
+    tab1.title = '2ª Eval';
+    tab1.isLocked = false;
+    tab1.columns = [
+      {
+        ...numColTab0,
+        id: 'col-tab1-num',
+        folderId: null,
+      },
+    ];
+    tab1.folders = [];
+    book.tabs.push(tab1);
+
+    // Put a pending item in tab0 (1 graded, other missing => st1 is missing)
+    book.cells[cellKey(st0.id, numColTab0.id)] = { grade: 7, comment: '' };
+    // Put only a comment & adjustment (no grades in column) in tab1
+    book.cells[cellKey(st1.id, 'col-tab1-num')] = {
+      grade: null,
+      comment: 'Nota aclaratoria',
+      pendingAdjustment: 0.5,
+    };
+
+    const tab0Summary = collectClassTabPendingSummary(book, tab0, ws.rubrics, 'NONE');
+    const tab1Summary = collectClassTabPendingSummary(book, tab1, ws.rubrics, 'NONE');
+
+    expect(tab1Summary.counts.allCells).toBe(0);
+    expect(getActiveTabPendingCountForBook(book, { [book.id]: tab1.id }, ws.rubrics)).toBe(
+      tab1Summary.counts.allCells
+    );
+    expect(getActiveTabPendingCountForBook(book, { [book.id]: tab0.id }, ws.rubrics)).toBe(
+      tab0Summary.counts.allCells
+    );
+    expect(getActiveTabPendingCountForBook(book, { [book.id]: tab0.id }, ws.rubrics)).toBeGreaterThan(
+      0
+    );
+
+    // Locking tab0 makes its count 0 in both functions
+    tab0.isLocked = true;
+    expect(collectClassTabPendingSummary(book, tab0, ws.rubrics, 'NONE').counts.allCells).toBe(0);
+    expect(getActiveTabPendingCountForBook(book, { [book.id]: tab0.id }, ws.rubrics)).toBe(0);
   });
 });

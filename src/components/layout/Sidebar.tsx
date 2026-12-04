@@ -202,8 +202,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="text-xs font-bold text-slate-900 truncate">{cls.name}</div>
                 {clsPendingCount > 0 && (
                   <span
-                    title={`${clsPendingCount} pendiente(s) de Educamos o notas por poner en ${cls.name}`}
-                    className="px-1.5 py-0.2 rounded-full bg-orange-500 text-white text-[9.5px] font-extrabold tabular-nums shrink-0 leading-tight"
+                    title={`${clsPendingCount} nota(s) pendiente(s) en la pestaña activa de ${cls.name}`}
+                    className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[9.5px] font-extrabold tabular-nums shrink-0 leading-tight"
                   >
                     {clsPendingCount}
                   </span>

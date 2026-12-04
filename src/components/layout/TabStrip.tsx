@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ClipboardCheck, Lock, Pencil, Plus, Send } from 'lucide-react';
 import { PASTEL_SWATCHES } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
-import type { ClassPendingFilterMode } from '../../engine/classPendingFilter';
+import { collectClassTabPendingSummary, type ClassPendingFilterMode } from '../../engine/classPendingFilter';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { useTouchLongPress } from '../../hooks/useLongPress';
 import type { ClassBook, TabEntity } from '../../types/gradebook';
@@ -25,6 +25,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
   const device = useDeviceProfile();
   const longPress = useTouchLongPress();
   const {
+    workspace,
     activeBook,
     activeTab,
     isTemplateMode,
@@ -61,6 +62,11 @@ export const TabStrip: React.FC<TabStripProps> = ({
       {sortedTabs.map((tab) => {
         const isActive = activeTab?.id === tab.id;
         const isOver = dragOverTabId === tab.id && dragTabId !== tab.id;
+        const tabPendingCount =
+          !isTemplateMode && !isActive && !tab.isLocked
+            ? collectClassTabPendingSummary(activeBook, tab, workspace.rubrics, 'NONE').counts
+                .allCells
+            : 0;
         return (
           <div
             key={tab.id}
@@ -142,6 +148,14 @@ export const TabStrip: React.FC<TabStripProps> = ({
             >
               {tab.isLocked && <Lock className="w-3 h-3 text-slate-600" aria-hidden="true" />}
               <span>{tab.title}</span>
+              {tabPendingCount > 0 && (
+                <span
+                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold leading-none"
+                  title={`${tabPendingCount} nota(s) pendiente(s) en ${tab.title}`}
+                >
+                  {tabPendingCount}
+                </span>
+              )}
             </button>
 
             <button

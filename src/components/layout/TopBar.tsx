@@ -592,8 +592,8 @@ export const TopBar: React.FC<TopBarProps> = ({
                                   <span className="flex items-center gap-1.5 shrink-0">
                                     {(pendingCountByBookId[cls.id] ?? 0) > 0 && (
                                       <span
-                                        title={`${pendingCountByBookId[cls.id]} pendiente(s) de Educamos o notas por poner`}
-                                        className="px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[10px] font-extrabold tabular-nums"
+                                        title={`${pendingCountByBookId[cls.id]} nota(s) pendiente(s) en la pestaña activa de este curso`}
+                                        className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold tabular-nums"
                                       >
                                         {pendingCountByBookId[cls.id]}
                                       </span>

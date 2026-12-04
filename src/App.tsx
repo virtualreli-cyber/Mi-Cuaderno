@@ -31,6 +31,7 @@ import { PendingCenterView } from './components/pending/PendingCenterView';
 import { GradebookProvider, useGradebook } from './context/GradebookContext';
 import {
   collectClassTabPendingSummary,
+  getActiveTabPendingCountForBook,
   type ClassPendingFilterMode,
 } from './engine/classPendingFilter';
 import { organizeStudentsForGrid } from './engine/gradeMath';
@@ -119,6 +120,19 @@ const CuadernoShell: React.FC = () => {
       ),
     [activeBook, activeTab, workspace.rubrics, classPendingFilter]
   );
+
+  const activeTabPendingCountByBookId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const cls of workspace.classes) {
+      if (cls.isTemplate) continue;
+      map[cls.id] = getActiveTabPendingCountForBook(
+        cls,
+        workspace.activeTabByBook,
+        workspace.rubrics
+      );
+    }
+    return map;
+  }, [workspace.classes, workspace.activeTabByBook, workspace.rubrics]);
 
   useEffect(() => {
     if (!device.isOverlaySidebar && drawerOpen) {
@@ -234,7 +248,7 @@ const CuadernoShell: React.FC = () => {
           showPendingView={showPendingView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
           pendingEducamosCount={pendingSummary.counts.educamos}
-          pendingCountByBookId={pendingSummary.educamosAndMissingCountByBookId}
+          pendingCountByBookId={activeTabPendingCountByBookId}
           onTogglePendingView={() => setShowPendingView((v) => !v)}
           onClosePendingView={() => setShowPendingView(false)}
           onOpenAuth={() => setShowAuthModal(true)}
@@ -254,7 +268,7 @@ const CuadernoShell: React.FC = () => {
           showPendingView={showPendingView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
           pendingEducamosCount={pendingSummary.counts.educamos}
-          pendingCountByBookId={pendingSummary.educamosAndMissingCountByBookId}
+          pendingCountByBookId={activeTabPendingCountByBookId}
           onOpenPendingView={() => setShowPendingView(true)}
           onClosePendingView={() => setShowPendingView(false)}
           onOpenNewBook={(kind) => setBookModal({ open: true, kind, editing: null })}
