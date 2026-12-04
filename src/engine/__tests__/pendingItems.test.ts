@@ -426,5 +426,10 @@ describe('pendingItems engine', () => {
     expect(adjGroup.entries.map((e) => e.student.id)).toEqual([st0.id]);
     // Comment-only group on numCol2 has st0 & st1 (neither has a numeric grade yet)
     expect(commentGroup.entries.map((e) => e.student.id)).toEqual([st0.id, st1.id]);
+
+    // educamosAndMissingCountByBookId includes ONLY Educamos (1: numCol pending) + missingGrades (1: numCol) = 2,
+    // excluding manual overrides, auto-recalcs, pending adjustments, comments without grade, and manual tasks
+    expect(snap.educamosAndMissingCountByBookId[book.id]).toBe(2);
+    expect(snap.immediateCountByBookId[book.id]).toBeGreaterThan(2);
   });
 });

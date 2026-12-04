@@ -225,6 +225,8 @@ export interface PendingSnapshot {
     immediateTotal: number;
   };
   immediateCountByBookId: Record<string, number>;
+  /** Count per book including ONLY Educamos (outdated/pending) and missing/incomplete grades */
+  educamosAndMissingCountByBookId: Record<string, number>;
 }
 
 export interface CollectPendingOptions {
@@ -390,6 +392,11 @@ export function collectPendingItems(
   const immediateCountByBookId: Record<string, number> = {};
   const incBook = (bookId: string, delta = 1) => {
     immediateCountByBookId[bookId] = (immediateCountByBookId[bookId] ?? 0) + delta;
+  };
+  const educamosAndMissingCountByBookId: Record<string, number> = {};
+  const incBookCore = (bookId: string, delta = 1) => {
+    educamosAndMissingCountByBookId[bookId] =
+      (educamosAndMissingCountByBookId[bookId] ?? 0) + delta;
   };
 
   for (const book of workspace.classes ?? []) {
@@ -652,6 +659,7 @@ export function collectPendingItems(
             dirtyStudents: sortedDirty,
           });
           incBook(book.id);
+          incBookCore(book.id);
         } else if (
           educamosSummary.state === 'PENDING' &&
           gradedCount > 0 &&
@@ -665,6 +673,7 @@ export function collectPendingItems(
             isComplete: gradedCount >= totalStudents,
           });
           incBook(book.id);
+          incBookCore(book.id);
         }
 
         // 2. Missing grades in partially evaluated columns
@@ -695,6 +704,7 @@ export function collectPendingItems(
                 missingStudents,
               });
               incBook(book.id);
+              incBookCore(book.id);
             }
           }
         } else if (!col.isLocked && isGradableTaskColumn(col) && commentOnlyStudents.length > 0) {
@@ -736,6 +746,7 @@ export function collectPendingItems(
               incompleteStudents: incompleteRubricStudents,
             });
             incBook(book.id);
+            incBookCore(book.id);
           }
         }
 
@@ -877,6 +888,7 @@ export function collectPendingItems(
       immediateTotal,
     },
     immediateCountByBookId,
+    educamosAndMissingCountByBookId,
   };
 }
 

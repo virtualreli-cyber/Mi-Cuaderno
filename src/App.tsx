@@ -234,7 +234,7 @@ const CuadernoShell: React.FC = () => {
           showPendingView={showPendingView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
           pendingEducamosCount={pendingSummary.counts.educamos}
-          pendingCountByBookId={pendingSummary.immediateCountByBookId}
+          pendingCountByBookId={pendingSummary.educamosAndMissingCountByBookId}
           onTogglePendingView={() => setShowPendingView((v) => !v)}
           onClosePendingView={() => setShowPendingView(false)}
           onOpenAuth={() => setShowAuthModal(true)}
@@ -254,7 +254,7 @@ const CuadernoShell: React.FC = () => {
           showPendingView={showPendingView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
           pendingEducamosCount={pendingSummary.counts.educamos}
-          pendingCountByBookId={pendingSummary.immediateCountByBookId}
+          pendingCountByBookId={pendingSummary.educamosAndMissingCountByBookId}
           onOpenPendingView={() => setShowPendingView(true)}
           onClosePendingView={() => setShowPendingView(false)}
           onOpenNewBook={(kind) => setBookModal({ open: true, kind, editing: null })}
