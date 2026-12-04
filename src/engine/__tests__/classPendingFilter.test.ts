@@ -103,5 +103,21 @@ describe('classPendingFilter engine', () => {
     const res = collectClassTabPendingSummary(book, tab, ws.rubrics, 'MISSING_OR_INCOMPLETE');
     expect(res.matchedCollapsedFolderKeys.has(`${st1.id}::folder:${folder.id}`)).toBe(true);
     expect(res.matchedCollapsedFolderKeys.has(`${st0.id}::folder:${folder.id}`)).toBe(false);
+
+    // Ignoring st1's missing cell excludes it from MISSING_OR_INCOMPLETE
+    book.cells[cellKey(st1.id, childCol.id)] = {
+      grade: null,
+      comment: '',
+      ignorePendingMissing: true,
+    };
+    const resAfterIgnore = collectClassTabPendingSummary(
+      book,
+      tab,
+      ws.rubrics,
+      'MISSING_OR_INCOMPLETE'
+    );
+    expect(resAfterIgnore.matchedCollapsedFolderKeys.has(`${st1.id}::folder:${folder.id}`)).toBe(
+      false
+    );
   });
 });

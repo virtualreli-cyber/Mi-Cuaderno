@@ -151,6 +151,8 @@ export interface CellEntity {
   appliedAdjustment?: number;
   /** Original grade before any +/- batch adjustment so the original score can be restored cleanly */
   preAdjustmentGrade?: number;
+  /** Opcional: omitir este alumno concreto del aviso de nota pendiente en «Por evaluar» */
+  ignorePendingMissing?: boolean;
   /** Opcional: ocultar este alumno del aviso de rúbrica incompleta en Pendientes */
   ignorePendingIncompleteRubric?: boolean;
   /** Opcional: ocultar el aviso de nota modificada manualmente en Pendientes (manteniendo la nota manual) */

@@ -69,7 +69,13 @@ function normalizeCell(cell: CellEntity | undefined): CellEntity | null {
     hasAppliedAdj &&
     typeof cell.preAdjustmentGrade === 'number' &&
     Number.isFinite(cell.preAdjustmentGrade);
-  if (!hasGrade && !cleanComment && !hasRubric && !hasNotice && !hasPending) return null;
+  const hasIgnoreFlags = Boolean(
+    cell.ignorePendingMissing ||
+      cell.ignorePendingIncompleteRubric ||
+      cell.ignorePendingManualOverride
+  );
+  if (!hasGrade && !cleanComment && !hasRubric && !hasNotice && !hasPending && !hasIgnoreFlags)
+    return null;
   return {
     grade: hasGrade ? cell.grade : null,
     comment: cleanComment,
@@ -82,6 +88,7 @@ function normalizeCell(cell: CellEntity | undefined): CellEntity | null {
     ...(hasPending ? { pendingAdjustment: cell.pendingAdjustment } : {}),
     ...(hasAppliedAdj ? { appliedAdjustment: cell.appliedAdjustment } : {}),
     ...(hasPreAdjGrade ? { preAdjustmentGrade: cell.preAdjustmentGrade } : {}),
+    ...(cell.ignorePendingMissing ? { ignorePendingMissing: true } : {}),
     ...(cell.ignorePendingIncompleteRubric ? { ignorePendingIncompleteRubric: true } : {}),
     ...(cell.ignorePendingManualOverride ? { ignorePendingManualOverride: true } : {}),
   };

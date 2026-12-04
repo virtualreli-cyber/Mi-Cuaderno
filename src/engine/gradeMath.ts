@@ -1665,7 +1665,8 @@ export function hasCellNumericGrade(cell: CellEntity | undefined): boolean {
  */
 export function getEmptyGradeTargetsForColumns(
   book: ClassBook,
-  columnIds: string[]
+  columnIds: string[],
+  options?: { excludeIgnoredMissing?: boolean }
 ): Array<{ studentId: string; columnId: string }> {
   const uniqueIds = Array.from(new Set(columnIds.filter(Boolean)));
   if (uniqueIds.length === 0) return [];
@@ -1687,6 +1688,7 @@ export function getEmptyGradeTargetsForColumns(
     if (!editableCols.has(colId)) continue;
     for (const st of activeStudents) {
       const cell = book.cells[cellKey(st.id, colId)];
+      if (options?.excludeIgnoredMissing && cell?.ignorePendingMissing) continue;
       if (!hasCellNumericGrade(cell)) {
         targets.push({ studentId: st.id, columnId: colId });
       }
@@ -1709,14 +1711,15 @@ export function countEmptyGradesInColumns(book: ClassBook, columnIds: string[]):
 export function fillColumnsEmptyWithNP(
   book: ClassBook,
   columnIds: string[],
-  rubrics: RubricEntity[]
+  rubrics: RubricEntity[],
+  options?: { excludeIgnoredMissing?: boolean }
 ): {
   book: ClassBook;
   filledCount: number;
   affectedColumnCount: number;
   firstTarget: { studentId: string; columnId: string } | null;
 } {
-  const targets = getEmptyGradeTargetsForColumns(book, columnIds);
+  const targets = getEmptyGradeTargetsForColumns(book, columnIds, options);
   if (targets.length === 0) {
     return { book, filledCount: 0, affectedColumnCount: 0, firstTarget: null };
   }
@@ -1752,6 +1755,7 @@ export function fillColumnsEmptyWithNP(
         grade: zeroGrade,
         comment: 'NP',
         pendingAdjustment: undefined,
+        ignorePendingMissing: undefined,
       };
     }
 

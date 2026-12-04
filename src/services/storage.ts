@@ -139,6 +139,7 @@ function hydrateCells(rawCells: Record<string, CellEntity> | undefined): Record<
         typeof cell.preAdjustmentGrade === 'number' && Number.isFinite(cell.preAdjustmentGrade)
           ? cell.preAdjustmentGrade
           : undefined,
+      ignorePendingMissing: cell.ignorePendingMissing ? true : undefined,
       ignorePendingIncompleteRubric: cell.ignorePendingIncompleteRubric ? true : undefined,
       ignorePendingManualOverride: cell.ignorePendingManualOverride ? true : undefined,
     };

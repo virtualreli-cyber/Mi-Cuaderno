@@ -148,6 +148,12 @@ export interface PendingMutedColumn extends PendingColumnContext {
   kind: 'MUTED_MISSING';
 }
 
+export interface PendingMutedMissingCell extends PendingColumnContext {
+  kind: 'MUTED_MISSING_CELL';
+  student: StudentEntity;
+  comment: string;
+}
+
 export interface PendingMutedEducamosColumn extends PendingColumnContext {
   kind: 'MUTED_EDUCAMOS';
 }
@@ -195,6 +201,7 @@ export interface PendingSnapshot {
   overdueEmpty: PendingOverdueEmptyColumn[];
   missingLomloe: PendingMissingLomloeColumn[];
   mutedColumns: PendingMutedColumn[];
+  mutedMissingCells: PendingMutedMissingCell[];
   mutedEducamosColumns: PendingMutedEducamosColumn[];
   mutedIncompleteRubricColumns: PendingMutedIncompleteRubricColumn[];
   mutedIncompleteRubricCells: PendingMutedIncompleteRubricCell[];
@@ -374,6 +381,7 @@ export function collectPendingItems(
   const overdueEmpty: PendingOverdueEmptyColumn[] = [];
   const missingLomloe: PendingMissingLomloeColumn[] = [];
   const mutedColumns: PendingMutedColumn[] = [];
+  const mutedMissingCells: PendingMutedMissingCell[] = [];
   const mutedEducamosColumns: PendingMutedEducamosColumn[] = [];
   const mutedIncompleteRubricColumns: PendingMutedIncompleteRubricColumn[] = [];
   const mutedIncompleteRubricCells: PendingMutedIncompleteRubricCell[] = [];
@@ -495,6 +503,7 @@ export function collectPendingItems(
         // Track grades, missing students, comments without grade, pending adjustments, incomplete rubrics
         let gradedCount = 0;
         const missingStudents: PendingMissingStudentEntry[] = [];
+        const ignoredMissingStudents: Array<{ student: StudentEntity; comment: string }> = [];
         const commentOnlyStudents: Array<{ student: StudentEntity; comment: string }> = [];
         const incompleteRubricStudents: PendingIncompleteRubricStudent[] = [];
         let rawIncompleteRubricCount = 0;
@@ -593,11 +602,15 @@ export function collectPendingItems(
               }
             }
           } else {
-            missingStudents.push({
-              student,
-              comment: cleanComment,
-              ...(pendingAdj !== undefined ? { pendingAdjustment: pendingAdj } : {}),
-            });
+            if (cell?.ignorePendingMissing) {
+              ignoredMissingStudents.push({ student, comment: cleanComment });
+            } else {
+              missingStudents.push({
+                student,
+                comment: cleanComment,
+                ...(pendingAdj !== undefined ? { pendingAdjustment: pendingAdj } : {}),
+              });
+            }
             if (cleanComment) {
               commentOnlyStudents.push({ student, comment: cleanComment });
             }
@@ -659,20 +672,30 @@ export function collectPendingItems(
           !col.isLocked &&
           isGradableTaskColumn(col) &&
           gradedCount > 0 &&
-          missingStudents.length > 0;
+          (missingStudents.length > 0 || ignoredMissingStudents.length > 0);
 
         if (isPartialMissingColumn) {
           if (col.ignorePendingMissing) {
             mutedColumns.push({ ...baseCtx, kind: 'MUTED_MISSING' });
           } else {
-            missingGrades.push({
-              ...baseCtx,
-              kind: 'MISSING_GRADES',
-              gradedCount,
-              totalStudents,
-              missingStudents,
-            });
-            incBook(book.id);
+            for (const ignoredEntry of ignoredMissingStudents) {
+              mutedMissingCells.push({
+                ...baseCtx,
+                kind: 'MUTED_MISSING_CELL',
+                student: ignoredEntry.student,
+                comment: ignoredEntry.comment,
+              });
+            }
+            if (missingStudents.length > 0) {
+              missingGrades.push({
+                ...baseCtx,
+                kind: 'MISSING_GRADES',
+                gradedCount,
+                totalStudents,
+                missingStudents,
+              });
+              incBook(book.id);
+            }
           }
         } else if (!col.isLocked && isGradableTaskColumn(col) && commentOnlyStudents.length > 0) {
           // Comments without grade in columns NOT already shown in missingGrades (avoids duplicates)
@@ -831,6 +854,7 @@ export function collectPendingItems(
     overdueEmpty,
     missingLomloe,
     mutedColumns,
+    mutedMissingCells,
     mutedEducamosColumns,
     mutedIncompleteRubricColumns,
     mutedIncompleteRubricCells,
@@ -854,6 +878,217 @@ export function collectPendingItems(
     },
     immediateCountByBookId,
   };
+}
+
+/**
+ * Groups flat alert items into strictly homogeneous task-level cards:
+ * each group shares one action kind and one target column or folder,
+ * never mixing different pending action types.
+ */
+export type PendingAlertGroup =
+  | {
+      kind: 'MANUAL_OVERRIDE_GROUP';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folderId: string | null;
+      folderTitle: string | null;
+      targetKind: 'FOLDER' | 'RUBRIC';
+      folder?: FolderEntity;
+      column?: ColumnEntity;
+      decimals: number;
+      entries: Array<{
+        alertId: string;
+        student: StudentEntity;
+        manualGrade: number | null;
+        computedGrade: number | null;
+        comment: string;
+      }>;
+    }
+  | {
+      kind: 'AUTO_RECALC_GROUP';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folder: FolderEntity;
+      entries: Array<{
+        alertId: string;
+        student: StudentEntity;
+        currentGrade: number | null;
+      }>;
+    }
+  | {
+      kind: 'PENDING_ADJUSTMENT_GROUP';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folderId: string | null;
+      folderTitle: string | null;
+      column: ColumnEntity;
+      entries: Array<{
+        alertId: string;
+        student: StudentEntity;
+        pendingAdjustment: number;
+        comment: string;
+      }>;
+    }
+  | {
+      kind: 'COMMENT_WITHOUT_GRADE_GROUP';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folderId: string | null;
+      folderTitle: string | null;
+      column: ColumnEntity;
+      entries: Array<{
+        alertId: string;
+        student: StudentEntity;
+        comment: string;
+      }>;
+    };
+
+export function groupPendingAlerts(alerts: PendingAlertItem[]): PendingAlertGroup[] {
+  const orderedKeys: string[] = [];
+  const map = new Map<string, PendingAlertGroup>();
+
+  for (const alert of alerts) {
+    if (alert.kind === 'MANUAL_OVERRIDE') {
+      const targetId = alert.targetKind === 'FOLDER' ? alert.folder!.id : alert.column!.id;
+      const key = `MANUAL_OVERRIDE::${alert.bookId}::${alert.targetKind}::${targetId}`;
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          kind: 'MANUAL_OVERRIDE_GROUP',
+          id: key,
+          bookId: alert.bookId,
+          bookName: alert.bookName,
+          bookColor: alert.bookColor,
+          school: alert.school,
+          tabId: alert.tabId,
+          tabTitle: alert.tabTitle,
+          folderId: alert.folderId,
+          folderTitle: alert.folderTitle,
+          targetKind: alert.targetKind,
+          folder: alert.folder,
+          column: alert.column,
+          decimals: alert.decimals,
+          entries: [],
+        };
+        map.set(key, grp);
+        orderedKeys.push(key);
+      }
+      if (grp.kind === 'MANUAL_OVERRIDE_GROUP') {
+        grp.entries.push({
+          alertId: alert.id,
+          student: alert.student,
+          manualGrade: alert.manualGrade,
+          computedGrade: alert.computedGrade,
+          comment: alert.comment,
+        });
+      }
+    } else if (alert.kind === 'AUTO_RECALC') {
+      const key = `AUTO_RECALC::${alert.bookId}::${alert.folder.id}`;
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          kind: 'AUTO_RECALC_GROUP',
+          id: key,
+          bookId: alert.bookId,
+          bookName: alert.bookName,
+          bookColor: alert.bookColor,
+          school: alert.school,
+          tabId: alert.tabId,
+          tabTitle: alert.tabTitle,
+          folder: alert.folder,
+          entries: [],
+        };
+        map.set(key, grp);
+        orderedKeys.push(key);
+      }
+      if (grp.kind === 'AUTO_RECALC_GROUP') {
+        grp.entries.push({
+          alertId: alert.id,
+          student: alert.student,
+          currentGrade: alert.currentGrade,
+        });
+      }
+    } else if (alert.kind === 'PENDING_ADJUSTMENT') {
+      const key = `PENDING_ADJUSTMENT::${alert.bookId}::${alert.column.id}`;
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          kind: 'PENDING_ADJUSTMENT_GROUP',
+          id: key,
+          bookId: alert.bookId,
+          bookName: alert.bookName,
+          bookColor: alert.bookColor,
+          school: alert.school,
+          tabId: alert.tabId,
+          tabTitle: alert.tabTitle,
+          folderId: alert.folderId,
+          folderTitle: alert.folderTitle,
+          column: alert.column,
+          entries: [],
+        };
+        map.set(key, grp);
+        orderedKeys.push(key);
+      }
+      if (grp.kind === 'PENDING_ADJUSTMENT_GROUP') {
+        grp.entries.push({
+          alertId: alert.id,
+          student: alert.student,
+          pendingAdjustment: alert.pendingAdjustment,
+          comment: alert.comment,
+        });
+      }
+    } else if (alert.kind === 'COMMENT_WITHOUT_GRADE') {
+      const key = `COMMENT_WITHOUT_GRADE::${alert.bookId}::${alert.column.id}`;
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          kind: 'COMMENT_WITHOUT_GRADE_GROUP',
+          id: key,
+          bookId: alert.bookId,
+          bookName: alert.bookName,
+          bookColor: alert.bookColor,
+          school: alert.school,
+          tabId: alert.tabId,
+          tabTitle: alert.tabTitle,
+          folderId: alert.folderId,
+          folderTitle: alert.folderTitle,
+          column: alert.column,
+          entries: [],
+        };
+        map.set(key, grp);
+        orderedKeys.push(key);
+      }
+      if (grp.kind === 'COMMENT_WITHOUT_GRADE_GROUP') {
+        grp.entries.push({
+          alertId: alert.id,
+          student: alert.student,
+          comment: alert.comment,
+        });
+      }
+    }
+  }
+
+  return orderedKeys.map((k) => map.get(k)!);
 }
 
 /**

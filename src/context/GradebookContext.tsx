@@ -412,7 +412,8 @@ interface GradebookContextValue {
   clearMultipleCells: (targets: Array<{ studentId: string; columnId: string }>) => void;
   fillEmptyGradesWithNP: (
     columnIds: string[],
-    bookId?: string
+    bookId?: string,
+    options?: { excludeIgnoredMissing?: boolean }
   ) => {
     filledCount: number;
     affectedColumnCount: number;
@@ -432,10 +433,38 @@ interface GradebookContextValue {
     studentId: string,
     targetId: string,
     patch: {
+      ignorePendingMissing?: boolean;
       ignorePendingIncompleteRubric?: boolean;
       ignorePendingManualOverride?: boolean;
     },
     bookId?: string
+  ) => void;
+  setMultipleCellsPendingIgnore: (
+    bookId: string,
+    targets: Array<{ studentId: string; targetId: string }>,
+    patch: {
+      ignorePendingMissing?: boolean;
+      ignorePendingIncompleteRubric?: boolean;
+      ignorePendingManualOverride?: boolean;
+    }
+  ) => void;
+  restoreMultipleManualOverrides: (
+    bookId: string,
+    targets: Array<{ studentId: string; targetKind: 'FOLDER' | 'RUBRIC'; targetId: string }>
+  ) => void;
+  acceptMultipleAutoRecalcs: (
+    bookId: string,
+    targets: Array<{ studentId: string; folderId: string }>
+  ) => void;
+  clearMultiplePendingAdjustments: (
+    bookId: string,
+    targets: Array<{ studentId: string; columnId: string }>
+  ) => void;
+  markColumnsEducamosDone: (bookId: string, columnIds: string[]) => void;
+  updateColumnsBatch: (
+    bookId: string,
+    columnIds: string[],
+    patch: Partial<ColumnEntity>
   ) => void;
   recalculateActiveBook: () => void;
 
@@ -3735,7 +3764,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
               ? clampedBaseNumeric
               : undefined
           : undefined;
-      if (finalGrade === null && !cleanComment && !nextPending) {
+      if (finalGrade === null && !cleanComment && !nextPending && !prev?.ignorePendingMissing) {
         delete nextCells[k];
       } else {
         nextCells[k] = {
@@ -3745,6 +3774,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
           pendingAdjustment: nextPending,
           appliedAdjustment: nextAppliedNumeric,
           preAdjustmentGrade: nextPreNumeric,
+          ...(finalGrade !== null ? { ignorePendingMissing: undefined } : {}),
         };
       }
       return;
@@ -4210,7 +4240,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   );
 
   const fillEmptyGradesWithNP = useCallback<GradebookContextValue['fillEmptyGradesWithNP']>(
-    (columnIds, bookId) => {
+    (columnIds, bookId, options) => {
       const ws = workspaceRef.current;
       const currentBook = bookId
         ? (ws.classes.find((c) => c.id === bookId) ?? ws.templates.find((t) => t.id === bookId))
@@ -4219,14 +4249,14 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
           : ws.classes.find((c) => c.id === (ws.activeClassId ?? ws.classes[0]?.id));
       if (!currentBook) return { filledCount: 0, affectedColumnCount: 0 };
 
-      const preview = fillColumnsEmptyWithNP(currentBook, columnIds, ws.rubrics);
+      const preview = fillColumnsEmptyWithNP(currentBook, columnIds, ws.rubrics, options);
       if (preview.filledCount === 0) {
         return { filledCount: 0, affectedColumnCount: 0 };
       }
 
       mutateBookById(
         bookId,
-        (book, curWs) => fillColumnsEmptyWithNP(book, columnIds, curWs.rubrics).book,
+        (book, curWs) => fillColumnsEmptyWithNP(book, columnIds, curWs.rubrics, options).book,
         true,
         preview.firstTarget
       );
@@ -4415,9 +4445,15 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         (book) => {
           const k = cellKey(studentId, targetId);
           const prev = book.cells[k];
-          if (!prev) return book;
+          if (!prev && !patch.ignorePendingMissing) return book;
+          const base: CellEntity = prev ?? { grade: null, comment: '' };
           const nextCell: CellEntity = {
-            ...prev,
+            ...base,
+            ...(patch.ignorePendingMissing !== undefined
+              ? {
+                  ignorePendingMissing: patch.ignorePendingMissing ? true : undefined,
+                }
+              : {}),
             ...(patch.ignorePendingIncompleteRubric !== undefined
               ? {
                   ignorePendingIncompleteRubric: patch.ignorePendingIncompleteRubric
@@ -4433,16 +4469,253 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
                 }
               : {}),
           };
+          const nextCells = { ...book.cells };
+          const isEmpty =
+            (nextCell.grade === null || nextCell.grade === undefined) &&
+            !(nextCell.comment ?? '').trim() &&
+            !nextCell.rubricEval &&
+            !nextCell.manualOverride &&
+            !nextCell.autoRecalcNotice &&
+            !nextCell.pendingAdjustment &&
+            !nextCell.ignorePendingMissing &&
+            !nextCell.ignorePendingIncompleteRubric &&
+            !nextCell.ignorePendingManualOverride;
+          if (isEmpty) {
+            delete nextCells[k];
+          } else {
+            nextCells[k] = nextCell;
+          }
           return {
             ...book,
-            cells: {
-              ...book.cells,
-              [k]: nextCell,
-            },
+            cells: nextCells,
           };
         },
         true
       );
+    },
+    [mutateBookById]
+  );
+
+  const setMultipleCellsPendingIgnore = useCallback<
+    GradebookContextValue['setMultipleCellsPendingIgnore']
+  >(
+    (bookId, targets, patch) => {
+      if (targets.length === 0) return;
+      mutateBookById(
+        bookId,
+        (book) => {
+          const nextCells = { ...book.cells };
+          for (const item of targets) {
+            const targetId = normalizeCellTargetId(item.targetId);
+            const k = cellKey(item.studentId, targetId);
+            const prev = nextCells[k];
+            if (!prev && !patch.ignorePendingMissing) continue;
+            const base: CellEntity = prev ?? { grade: null, comment: '' };
+            const nextCell: CellEntity = {
+              ...base,
+              ...(patch.ignorePendingMissing !== undefined
+                ? { ignorePendingMissing: patch.ignorePendingMissing ? true : undefined }
+                : {}),
+              ...(patch.ignorePendingIncompleteRubric !== undefined
+                ? {
+                    ignorePendingIncompleteRubric: patch.ignorePendingIncompleteRubric
+                      ? true
+                      : undefined,
+                  }
+                : {}),
+              ...(patch.ignorePendingManualOverride !== undefined
+                ? {
+                    ignorePendingManualOverride: patch.ignorePendingManualOverride
+                      ? true
+                      : undefined,
+                  }
+                : {}),
+            };
+            const isEmpty =
+              (nextCell.grade === null || nextCell.grade === undefined) &&
+              !(nextCell.comment ?? '').trim() &&
+              !nextCell.rubricEval &&
+              !nextCell.manualOverride &&
+              !nextCell.autoRecalcNotice &&
+              !nextCell.pendingAdjustment &&
+              !nextCell.ignorePendingMissing &&
+              !nextCell.ignorePendingIncompleteRubric &&
+              !nextCell.ignorePendingManualOverride;
+            if (isEmpty) delete nextCells[k];
+            else nextCells[k] = nextCell;
+          }
+          return { ...book, cells: nextCells };
+        },
+        true
+      );
+    },
+    [mutateBookById]
+  );
+
+  const restoreMultipleManualOverrides = useCallback<
+    GradebookContextValue['restoreMultipleManualOverrides']
+  >(
+    (bookId, targets) => {
+      if (targets.length === 0) return;
+      mutateBookById(
+        bookId,
+        (book, curWs) => {
+          let nextBook = book;
+          const folderTargets = new Map<string, string[]>();
+          const rubricTargets: Array<{ studentId: string; columnId: string }> = [];
+
+          for (const t of targets) {
+            const tid = normalizeCellTargetId(t.targetId);
+            if (t.targetKind === 'FOLDER') {
+              const arr = folderTargets.get(tid) ?? [];
+              arr.push(t.studentId);
+              folderTargets.set(tid, arr);
+            } else {
+              rubricTargets.push({ studentId: t.studentId, columnId: tid });
+            }
+          }
+
+          for (const [folderId, studentIds] of folderTargets.entries()) {
+            nextBook = restoreFolderCellsCalculation(
+              nextBook,
+              folderId,
+              curWs.rubrics,
+              studentIds
+            ).book;
+          }
+
+          if (rubricTargets.length > 0) {
+            const nextCells = { ...nextBook.cells };
+            for (const rt of rubricTargets) {
+              const k = cellKey(rt.studentId, rt.columnId);
+              const prev = nextCells[k];
+              if (!prev?.manualOverride) continue;
+              const hasSelections = Boolean(
+                prev.rubricEval && Object.keys(prev.rubricEval.selections ?? {}).length > 0
+              );
+              const cleanComment = (prev.comment ?? '').trim();
+              const keepPending =
+                typeof prev.pendingAdjustment === 'number' && prev.pendingAdjustment !== 0
+                  ? prev.pendingAdjustment
+                  : undefined;
+
+              if (!hasSelections && !cleanComment && !keepPending) {
+                delete nextCells[k];
+              } else {
+                nextCells[k] = {
+                  grade: null,
+                  comment: cleanComment,
+                  ...(prev.rubricEval ? { rubricEval: prev.rubricEval } : {}),
+                  ...(keepPending ? { pendingAdjustment: keepPending } : {}),
+                  ...(prev.ignorePendingIncompleteRubric
+                    ? { ignorePendingIncompleteRubric: true }
+                    : {}),
+                };
+              }
+            }
+            nextBook = recalculateBook({ ...nextBook, cells: nextCells }, curWs.rubrics);
+          }
+
+          return nextBook;
+        },
+        true
+      );
+    },
+    [mutateBookById]
+  );
+
+  const acceptMultipleAutoRecalcs = useCallback<
+    GradebookContextValue['acceptMultipleAutoRecalcs']
+  >(
+    (bookId, targets) => {
+      if (targets.length === 0) return;
+      mutateBookById(
+        bookId,
+        (book, curWs) => {
+          let nextBook = book;
+          const byFolder = new Map<string, string[]>();
+          for (const t of targets) {
+            const fid = normalizeCellTargetId(t.folderId);
+            const arr = byFolder.get(fid) ?? [];
+            arr.push(t.studentId);
+            byFolder.set(fid, arr);
+          }
+          for (const [fid, sids] of byFolder.entries()) {
+            nextBook = restoreFolderCellsCalculation(nextBook, fid, curWs.rubrics, sids).book;
+          }
+          return nextBook;
+        },
+        true
+      );
+    },
+    [mutateBookById]
+  );
+
+  const clearMultiplePendingAdjustments = useCallback<
+    GradebookContextValue['clearMultiplePendingAdjustments']
+  >(
+    (bookId, targets) => {
+      if (targets.length === 0) return;
+      mutateBookById(
+        bookId,
+        (book) => {
+          const nextCells = { ...book.cells };
+          for (const t of targets) {
+            const k = cellKey(t.studentId, t.columnId);
+            const prev = nextCells[k];
+            if (!prev) continue;
+            const cleanComment = (prev.comment ?? '').trim();
+            const hasGrade = prev.grade !== null && prev.grade !== undefined;
+            if (!hasGrade && !cleanComment && !prev.rubricEval && !prev.ignorePendingMissing) {
+              delete nextCells[k];
+            } else {
+              nextCells[k] = {
+                ...prev,
+                pendingAdjustment: undefined,
+              };
+            }
+          }
+          return { ...book, cells: nextCells };
+        },
+        true
+      );
+    },
+    [mutateBookById]
+  );
+
+  const markColumnsEducamosDone = useCallback<GradebookContextValue['markColumnsEducamosDone']>(
+    (bookId, columnIds) => {
+      const idSet = new Set(columnIds);
+      if (idSet.size === 0) return;
+      mutateBookById(bookId, (book) => ({
+        ...book,
+        tabs: book.tabs.map((t) => ({
+          ...t,
+          columns: t.columns.map((c) =>
+            idSet.has(c.id)
+              ? { ...c, educamos: createEducamosDoneTracking(c, book.students, book.cells) }
+              : c
+          ),
+        })),
+      }));
+    },
+    [mutateBookById]
+  );
+
+  const updateColumnsBatch = useCallback<GradebookContextValue['updateColumnsBatch']>(
+    (bookId, columnIds, patch) => {
+      const idSet = new Set(columnIds);
+      if (idSet.size === 0) return;
+      mutateBookById(bookId, (book, ws) => {
+        const nextBook: ClassBook = {
+          ...book,
+          tabs: book.tabs.map((t) => ({
+            ...t,
+            columns: t.columns.map((c) => (idSet.has(c.id) ? { ...c, ...patch } : c)),
+          })),
+        };
+        return recalculateBook(pruneOrphanAverageSources(nextBook).book, ws.rubrics);
+      });
     },
     [mutateBookById]
   );
@@ -5060,6 +5333,12 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     restoreFolderCalculation,
     restoreRubricCellCalculation,
     setCellPendingIgnore,
+    setMultipleCellsPendingIgnore,
+    restoreMultipleManualOverrides,
+    acceptMultipleAutoRecalcs,
+    clearMultiplePendingAdjustments,
+    markColumnsEducamosDone,
+    updateColumnsBatch,
     recalculateActiveBook,
     saveRubric,
     deleteRubric,

@@ -47,7 +47,8 @@ import {
   buildColumnAlphabeticalCopyText,
   collectPendingItems,
   compareCoursesAscending,
-  type PendingAlertItem,
+  groupPendingAlerts,
+  type PendingAlertGroup,
   type PendingEducamosOutdatedColumn,
   type PendingEducamosUnsyncedColumn,
   type PendingIncompleteRubricColumn,
@@ -234,6 +235,12 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     restoreFolderCellCalculation,
     restoreRubricCellCalculation,
     setCellPendingIgnore,
+    setMultipleCellsPendingIgnore,
+    restoreMultipleManualOverrides,
+    acceptMultipleAutoRecalcs,
+    clearMultiplePendingAdjustments,
+    markColumnsEducamosDone,
+    updateColumnsBatch,
     setColumnLomloeCriteria,
     setColumnEducamosStatus,
     markCellEducamosUpdated,
@@ -571,6 +578,8 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     normSearch,
     bookMap,
   ]);
+
+  const alertGroups = useMemo(() => groupPendingAlerts(filtered.alerts), [filtered.alerts]);
 
   const filteredCounts = {
     educamos: filtered.educamosOutdated.length + filtered.educamosPending.length,
@@ -1096,7 +1105,9 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                const res = fillEmptyGradesWithNP([item.column.id], item.bookId);
+                const res = fillEmptyGradesWithNP([item.column.id], item.bookId, {
+                  excludeIgnoredMissing: true,
+                });
                 if (res.filledCount > 0) {
                   showToast(
                     `${res.filledCount} celdas rellenadas con 0 (NP) · Ctrl/Cmd+Z para deshacer`
@@ -1115,10 +1126,12 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                 updateColumn(item.column.id, { ignorePendingMissing: true }, item.bookId);
                 showToast(`«${item.column.title}» omitida de «Por evaluar»`);
               }}
-              title="Omitir esta columna de «Por evaluar» (útil para tareas voluntarias o recuperaciones)"
-              className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-700 transition-colors"
+              title="Omitir toda esta columna de «Por evaluar» (útil para tareas voluntarias o recuperaciones)"
+              data-ignore-missing-col={item.column.id}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-colors"
             >
               <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Omitir</span>
             </button>
             <button
               type="button"
@@ -1282,6 +1295,26 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() => {
+                        setCellPendingIgnore(
+                          entry.student.id,
+                          item.column.id,
+                          { ignorePendingMissing: true },
+                          item.bookId
+                        );
+                        showToast(
+                          `${entry.student.lastName} omitido de «${item.column.title}»`
+                        );
+                      }}
+                      title="Omitir solo a este alumno de «Por evaluar»"
+                      data-ignore-missing-cell={`${item.column.id}::${entry.student.id}`}
+                      className="px-2 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-colors"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Ignorar</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() =>
                         handleJumpToGrid({
                           bookId: item.bookId,
@@ -1417,128 +1450,559 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     </div>
   );
 
-  const renderAlertCard = (alert: PendingAlertItem) => {
-    if (alert.kind === 'PENDING_ADJUSTMENT') {
-      const draftKey = `alert-adj::${alert.id}`;
+  const renderAlertGroupCard = (grp: PendingAlertGroup) => {
+    const defaultExpanded = grp.entries.length <= 6;
+    const isExpanded = expandedCards[grp.id] ?? defaultExpanded;
+
+    if (grp.kind === 'MANUAL_OVERRIDE_GROUP') {
+      const targetId = grp.targetKind === 'FOLDER' ? grp.folder!.id : grp.column!.id;
+      const targetTitle =
+        grp.targetKind === 'FOLDER'
+          ? `Carpeta «${grp.folder!.title}»`
+          : `Rúbrica «${grp.column!.title}»`;
       return (
         <div
-          key={alert.id}
-          className="rounded-2xl border border-amber-200 bg-white px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5"
+          key={grp.id}
+          data-manual-override-group={grp.id}
+          className="rounded-2xl border border-amber-200 bg-white shadow-2xs overflow-hidden"
         >
-          <div className="min-w-0 space-y-1">
-            {renderBookBadge(alert.bookName, alert.bookColor, alert.tabTitle, alert.folderTitle)}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-slate-900">
-                {formatStudentName(alert.student)}
-              </span>
-              <span className="text-xs text-slate-500">en {alert.column.title}</span>
-              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold tabular-nums">
-                Ajuste {alert.pendingAdjustment > 0 ? '+' : ''}
-                {String(alert.pendingAdjustment).replace('.', ',')} pt en cola
-              </span>
+          <div className="px-3.5 py-2.5 bg-amber-50/60 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              {renderBookBadge(grp.bookName, grp.bookColor, grp.tabTitle, grp.folderTitle)}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedCards((prev) => ({ ...prev, [grp.id]: !isExpanded }))
+                  }
+                  className="inline-flex items-center gap-1 text-sm font-bold text-slate-900 hover:text-amber-800 transition-colors text-left"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                  <span>{targetTitle}</span>
+                </button>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10.5px] font-bold tabular-nums">
+                  {grp.entries.length}{' '}
+                  {grp.entries.length === 1 ? 'nota manual' : 'notas manuales'}
+                </span>
+              </div>
             </div>
-            {alert.comment && (
-              <div className="text-[11px] text-slate-500 italic">«{alert.comment}»</div>
-            )}
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {alert.column.type === 'RUBRIC' ? (
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setMultipleCellsPendingIgnore(
+                    grp.bookId,
+                    grp.entries.map((e) => ({ studentId: e.student.id, targetId })),
+                    { ignorePendingManualOverride: true }
+                  );
+                  showToast(
+                    `${grp.entries.length} ${
+                      grp.entries.length === 1 ? 'aviso ocultado' : 'avisos ocultados'
+                    } (notas manuales conservadas)`
+                  );
+                }}
+                title="Ocultar todos los avisos de esta tarea/carpeta manteniendo las notas manuales"
+                data-ignore-manual-group={grp.id}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors"
+              >
+                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Ocultar todos ({grp.entries.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  restoreMultipleManualOverrides(
+                    grp.bookId,
+                    grp.entries.map((e) => ({
+                      studentId: e.student.id,
+                      targetKind: grp.targetKind,
+                      targetId,
+                    }))
+                  );
+                  showToast(`Cálculo automático restituido en ${targetTitle}`);
+                }}
+                title="Descartar notas manuales y restaurar el cálculo automático en toda esta tarea/carpeta"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Restituir todos</span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
-                  handleOpenRubricForBook(alert.bookId, alert.column, alert.student)
+                  handleJumpToGrid({
+                    bookId: grp.bookId,
+                    tabId: grp.tabId,
+                    ...(grp.column ? { columnId: grp.column.id } : {}),
+                    ...(grp.folder ? { folderId: grp.folder.id } : grp.folderId ? { folderId: grp.folderId } : {}),
+                  })
                 }
-                className="px-2.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold"
+                title="Ir al cuaderno"
+                className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition-colors"
               >
-                Evaluar rúbrica
+                <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
               </button>
-            ) : (
-              <div className="flex items-center gap-1">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={gradeDrafts[draftKey] ?? ''}
-                  onChange={(e) =>
-                    setGradeDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
-                  }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSaveInlineGrade(alert.bookId, alert.column, alert.student, draftKey);
-                    }
-                  }}
-                  placeholder="Poner nota..."
-                  className="h-8 w-24 px-2 rounded-xl border border-slate-300 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-400/40"
-                />
-                {(gradeDrafts[draftKey] ?? '').trim().length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleSaveInlineGrade(alert.bookId, alert.column, alert.student, draftKey)
-                    }
-                    className="h-8 px-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setCellData(alert.student.id, alert.column.id, null, alert.comment, {
-                  bookId: alert.bookId,
-                  clearPendingAdjustment: true,
-                });
-                showToast('Ajuste en cola eliminado');
-              }}
-              className="px-2.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
-            >
-              Quitar ajuste
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                handleJumpToGrid({
-                  bookId: alert.bookId,
-                  tabId: alert.tabId,
-                  columnId: alert.column.id,
-                  folderId: alert.folderId,
-                  studentId: alert.student.id,
-                })
-              }
-              title="Ir a la celda"
-              className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
-            >
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+            </div>
           </div>
+
+          {isExpanded && (
+            <div className="divide-y divide-slate-100">
+              {grp.entries.map((entry) => (
+                <div
+                  key={entry.alertId}
+                  data-manual-override-alert={entry.alertId}
+                  className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-amber-50/25 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-800">
+                        {formatStudentName(entry.student)}
+                      </span>
+                      {entry.manualGrade !== null && (
+                        <span className="text-xs font-bold text-slate-800 tabular-nums">
+                          Manual: {formatGrade(entry.manualGrade, grp.decimals)}
+                          {entry.computedGrade !== null && (
+                            <span className="font-normal text-slate-500">
+                              {' '}
+                              (calculada: {formatGrade(entry.computedGrade, grp.decimals)})
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                    {entry.comment && (
+                      <div className="text-[11px] text-slate-500 italic">«{entry.comment}»</div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCellPendingIgnore(
+                          entry.student.id,
+                          targetId,
+                          { ignorePendingManualOverride: true },
+                          grp.bookId
+                        );
+                        showToast('Aviso ocultado (la nota manual se conserva)');
+                      }}
+                      title="Ocultar solo este aviso manteniendo la nota manual"
+                      data-ignore-manual-override={entry.alertId}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Ocultar aviso</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (grp.targetKind === 'FOLDER' && grp.folder) {
+                          restoreFolderCellCalculation(entry.student.id, grp.folder.id, grp.bookId);
+                        } else if (grp.targetKind === 'RUBRIC' && grp.column) {
+                          restoreRubricCellCalculation(entry.student.id, grp.column.id, grp.bookId);
+                        }
+                        showToast('Cálculo automático restituido');
+                      }}
+                      title="Descartar la nota manual y restaurar el cálculo automático"
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Restituir</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (grp.targetKind === 'FOLDER' && grp.folder) {
+                          handleOpenFolderEditModal(grp.bookId, grp.folder, entry.student);
+                        } else if (grp.targetKind === 'RUBRIC' && grp.column) {
+                          handleOpenRubricForBook(grp.bookId, grp.column, entry.student);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                    >
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpToGrid({
+                          bookId: grp.bookId,
+                          tabId: grp.tabId,
+                          ...(grp.column ? { columnId: grp.column.id } : {}),
+                          ...(grp.folder
+                            ? { folderId: grp.folder.id }
+                            : grp.folderId
+                              ? { folderId: grp.folderId }
+                              : {}),
+                          studentId: entry.student.id,
+                        })
+                      }
+                      title="Ver celda en el cuaderno"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       );
     }
 
-    if (alert.kind === 'AUTO_RECALC') {
+    if (grp.kind === 'AUTO_RECALC_GROUP') {
       return (
         <div
-          key={alert.id}
-          className="rounded-2xl border border-amber-200 bg-white px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5"
+          key={grp.id}
+          data-auto-recalc-group={grp.id}
+          className="rounded-2xl border border-amber-200 bg-white shadow-2xs overflow-hidden"
         >
-          <div className="min-w-0 space-y-1">
-            {renderBookBadge(alert.bookName, alert.bookColor, alert.tabTitle)}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-slate-900">
-                {formatStudentName(alert.student)}
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
-                <RotateCcw className="w-3 h-3" />
-                Carpeta «{alert.folder.title}» recalculada
-              </span>
-              {alert.currentGrade !== null && (
-                <span className="text-xs font-bold text-slate-700 tabular-nums">
-                  Nuevo valor: {formatGrade(alert.currentGrade, 2)}
+          <div className="px-3.5 py-2.5 bg-amber-50/60 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              {renderBookBadge(grp.bookName, grp.bookColor, grp.tabTitle)}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedCards((prev) => ({ ...prev, [grp.id]: !isExpanded }))
+                  }
+                  className="inline-flex items-center gap-1 text-sm font-bold text-slate-900 hover:text-amber-800 transition-colors text-left"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                  <span>Carpeta «{grp.folder.title}»</span>
+                </button>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10.5px] font-bold tabular-nums">
+                  <RotateCcw className="w-3 h-3" />
+                  {grp.entries.length}{' '}
+                  {grp.entries.length === 1 ? 'nota recalculada' : 'notas recalculadas'}
                 </span>
-              )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  acceptMultipleAutoRecalcs(
+                    grp.bookId,
+                    grp.entries.map((e) => ({
+                      studentId: e.student.id,
+                      folderId: grp.folder.id,
+                    }))
+                  );
+                  showToast(
+                    `${grp.entries.length} ${
+                      grp.entries.length === 1 ? 'recálculo aceptado' : 'recálculos aceptados'
+                    }`
+                  );
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors"
+              >
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Aceptar todos ({grp.entries.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleJumpToGrid({
+                    bookId: grp.bookId,
+                    tabId: grp.tabId,
+                    folderId: grp.folder.id,
+                  })
+                }
+                title="Ir a esta carpeta en el cuaderno"
+                className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition-colors"
+              >
+                <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {isExpanded && (
+            <div className="divide-y divide-slate-100">
+              {grp.entries.map((entry) => (
+                <div
+                  key={entry.alertId}
+                  className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-amber-50/25 transition-colors"
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold text-slate-800">
+                      {formatStudentName(entry.student)}
+                    </span>
+                    {entry.currentGrade !== null && (
+                      <span className="text-xs font-bold text-slate-700 tabular-nums">
+                        Nuevo valor: {formatGrade(entry.currentGrade, 2)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        restoreFolderCellCalculation(entry.student.id, grp.folder.id, grp.bookId);
+                        showToast('Aviso de recálculo confirmado');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Aceptar y quitar aviso</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenFolderEditModal(grp.bookId, grp.folder, entry.student)
+                      }
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                    >
+                      Editar nota
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpToGrid({
+                          bookId: grp.bookId,
+                          tabId: grp.tabId,
+                          folderId: grp.folder.id,
+                          studentId: entry.student.id,
+                        })
+                      }
+                      title="Ver en el cuaderno"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (grp.kind === 'PENDING_ADJUSTMENT_GROUP') {
+      return (
+        <div
+          key={grp.id}
+          data-pending-adj-group={grp.id}
+          className="rounded-2xl border border-amber-200 bg-white shadow-2xs overflow-hidden"
+        >
+          <div className="px-3.5 py-2.5 bg-amber-50/50 border-b border-amber-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              {renderBookBadge(grp.bookName, grp.bookColor, grp.tabTitle, grp.folderTitle)}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedCards((prev) => ({ ...prev, [grp.id]: !isExpanded }))
+                  }
+                  className="inline-flex items-center gap-1 text-sm font-bold text-slate-900 hover:text-amber-800 transition-colors text-left"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                  <span>{grp.column.title}</span>
+                </button>
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10.5px] font-bold tabular-nums">
+                  {grp.entries.length}{' '}
+                  {grp.entries.length === 1 ? 'ajuste en cola' : 'ajustes en cola'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  clearMultiplePendingAdjustments(
+                    grp.bookId,
+                    grp.entries.map((e) => ({
+                      studentId: e.student.id,
+                      columnId: grp.column.id,
+                    }))
+                  );
+                  showToast(`Ajustes en cola eliminados de «${grp.column.title}»`);
+                }}
+                className="px-2.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition-colors"
+              >
+                Quitar ajustes ({grp.entries.length})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleJumpToGrid({
+                    bookId: grp.bookId,
+                    tabId: grp.tabId,
+                    columnId: grp.column.id,
+                    folderId: grp.folderId,
+                  })
+                }
+                title="Ir a esta columna"
+                className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
+              >
+                <ArrowUpRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {isExpanded && (
+            <div className="divide-y divide-slate-100">
+              {grp.entries.map((entry) => {
+                const draftKey = `alert-adj::${entry.alertId}`;
+                return (
+                  <div
+                    key={entry.alertId}
+                    className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-amber-50/25 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-800">
+                          {formatStudentName(entry.student)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold tabular-nums">
+                          Ajuste {entry.pendingAdjustment > 0 ? '+' : ''}
+                          {String(entry.pendingAdjustment).replace('.', ',')} pt
+                        </span>
+                      </div>
+                      {entry.comment && (
+                        <div className="text-[11px] text-slate-500 italic">«{entry.comment}»</div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {grp.column.type === 'RUBRIC' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleOpenRubricForBook(grp.bookId, grp.column, entry.student)
+                          }
+                          className="px-2.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold"
+                        >
+                          Evaluar rúbrica
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={gradeDrafts[draftKey] ?? ''}
+                            onChange={(e) =>
+                              setGradeDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleSaveInlineGrade(
+                                  grp.bookId,
+                                  grp.column,
+                                  entry.student,
+                                  draftKey
+                                );
+                              }
+                            }}
+                            placeholder="Poner nota..."
+                            className="h-8 w-24 px-2 rounded-xl border border-slate-300 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-400/40"
+                          />
+                          {(gradeDrafts[draftKey] ?? '').trim().length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSaveInlineGrade(
+                                  grp.bookId,
+                                  grp.column,
+                                  entry.student,
+                                  draftKey
+                                )
+                              }
+                              className="h-8 px-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCellData(entry.student.id, grp.column.id, null, entry.comment, {
+                            bookId: grp.bookId,
+                            clearPendingAdjustment: true,
+                          });
+                          showToast('Ajuste en cola eliminado');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold"
+                      >
+                        Quitar ajuste
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleJumpToGrid({
+                            bookId: grp.bookId,
+                            tabId: grp.tabId,
+                            columnId: grp.column.id,
+                            folderId: grp.folderId,
+                            studentId: entry.student.id,
+                          })
+                        }
+                        title="Ir a la celda"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // COMMENT_WITHOUT_GRADE_GROUP
+    return (
+      <div
+        key={grp.id}
+        data-comment-without-grade-group={grp.id}
+        className="rounded-2xl border border-slate-200 bg-white shadow-2xs overflow-hidden"
+      >
+        <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            {renderBookBadge(grp.bookName, grp.bookColor, grp.tabTitle, grp.folderTitle)}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedCards((prev) => ({ ...prev, [grp.id]: !isExpanded }))
+                }
+                className="inline-flex items-center gap-1 text-sm font-bold text-slate-900 hover:text-blue-700 transition-colors text-left"
+              >
+                {isExpanded ? (
+                  <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                )}
+                <span>{grp.column.title}</span>
+              </button>
+              <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10.5px] font-bold tabular-nums">
+                {grp.entries.length}{' '}
+                {grp.entries.length === 1 ? 'comentario sin nota' : 'comentarios sin nota'}
+              </span>
             </div>
           </div>
 
@@ -1546,236 +2010,136 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                restoreFolderCellCalculation(alert.student.id, alert.folder.id, alert.bookId);
-                showToast('Aviso de recálculo confirmado');
+                const res = fillEmptyGradesWithNP([grp.column.id], grp.bookId, {
+                  excludeIgnoredMissing: true,
+                });
+                if (res.filledCount > 0) {
+                  showToast(`${res.filledCount} celdas rellenadas con 0 (NP)`);
+                }
               }}
-              className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1"
+              title="Poner 0 (NP) a las celdas sin nota de esta columna"
+              className="px-2.5 py-1.5 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 text-xs font-semibold flex items-center gap-1 transition-colors"
             >
-              <Check className="w-3.5 h-3.5" />
-              <span>Aceptar y quitar aviso</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                handleOpenFolderEditModal(alert.bookId, alert.folder, alert.student)
-              }
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-            >
-              Editar nota
+              <FileX2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>0 NP a todos ({grp.entries.length})</span>
             </button>
             <button
               type="button"
               onClick={() =>
                 handleJumpToGrid({
-                  bookId: alert.bookId,
-                  tabId: alert.tabId,
-                  folderId: alert.folder.id,
-                  studentId: alert.student.id,
+                  bookId: grp.bookId,
+                  tabId: grp.tabId,
+                  columnId: grp.column.id,
+                  folderId: grp.folderId,
                 })
               }
-              title="Ver en el cuaderno"
+              title="Ir a esta columna"
               className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
             >
-              <ArrowUpRight className="w-3.5 h-3.5" />
+              <ArrowUpRight className="w-4 h-4" />
             </button>
           </div>
         </div>
-      );
-    }
 
-    if (alert.kind === 'MANUAL_OVERRIDE') {
-      const targetId = alert.targetKind === 'FOLDER' ? alert.folder!.id : alert.column!.id;
-      const targetTitle =
-        alert.targetKind === 'FOLDER'
-          ? `Carpeta «${alert.folder!.title}»`
-          : `Rúbrica «${alert.column!.title}»`;
-      return (
-        <div
-          key={alert.id}
-          data-manual-override-alert={alert.id}
-          className="rounded-2xl border border-amber-200 bg-white px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5"
-        >
-          <div className="min-w-0 space-y-1">
-            {renderBookBadge(alert.bookName, alert.bookColor, alert.tabTitle, alert.folderTitle)}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-slate-900">
-                {formatStudentName(alert.student)}
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
-                Nota manual · {targetTitle}
-              </span>
-              {alert.manualGrade !== null && (
-                <span className="text-xs font-bold text-slate-800 tabular-nums">
-                  Manual: {formatGrade(alert.manualGrade, alert.decimals)}
-                  {alert.computedGrade !== null && (
-                    <span className="font-normal text-slate-500">
-                      {' '}
-                      (calculada: {formatGrade(alert.computedGrade, alert.decimals)})
-                    </span>
-                  )}
-                </span>
-              )}
-            </div>
-            {alert.comment && (
-              <div className="text-[11px] text-slate-500 italic">«{alert.comment}»</div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setCellPendingIgnore(
-                  alert.student.id,
-                  targetId,
-                  { ignorePendingManualOverride: true },
-                  alert.bookId
-                );
-                showToast('Aviso ocultado de Pendientes (la nota manual se conserva)');
-              }}
-              title="Ocultar este aviso de Pendientes manteniendo la nota modificada manualmente"
-              data-ignore-manual-override={alert.id}
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors"
-            >
-              <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Ocultar aviso</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (alert.targetKind === 'FOLDER' && alert.folder) {
-                  restoreFolderCellCalculation(alert.student.id, alert.folder.id, alert.bookId);
-                } else if (alert.targetKind === 'RUBRIC' && alert.column) {
-                  restoreRubricCellCalculation(alert.student.id, alert.column.id, alert.bookId);
-                }
-                showToast('Cálculo automático restituido');
-              }}
-              title="Descartar la nota manual y restaurar el cálculo automático"
-              className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Restituir cálculo</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (alert.targetKind === 'FOLDER' && alert.folder) {
-                  handleOpenFolderEditModal(alert.bookId, alert.folder, alert.student);
-                } else if (alert.targetKind === 'RUBRIC' && alert.column) {
-                  handleOpenRubricForBook(alert.bookId, alert.column, alert.student);
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
-            >
-              Editar
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                handleJumpToGrid({
-                  bookId: alert.bookId,
-                  tabId: alert.tabId,
-                  ...(alert.column ? { columnId: alert.column.id } : {}),
-                  ...(alert.folderId ? { folderId: alert.folderId } : {}),
-                  studentId: alert.student.id,
-                })
-              }
-              title="Ver en el cuaderno"
-              className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
-            >
-              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    // COMMENT_WITHOUT_GRADE
-    const draftKey = `alert-com::${alert.id}`;
-    return (
-      <div
-        key={alert.id}
-        className="rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5"
-      >
-        <div className="min-w-0 space-y-1">
-          {renderBookBadge(alert.bookName, alert.bookColor, alert.tabTitle, alert.folderTitle)}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold text-slate-900">
-              {formatStudentName(alert.student)}
-            </span>
-            <span className="text-xs text-slate-500">en {alert.column.title}</span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-medium italic">
-              <MessageSquare className="w-3 h-3 text-slate-400" />«{alert.comment}»
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {alert.column.type === 'RUBRIC' ? (
-            <button
-              type="button"
-              onClick={() =>
-                handleOpenRubricForBook(alert.bookId, alert.column, alert.student)
-              }
-              className="px-2.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold"
-            >
-              Evaluar rúbrica
-            </button>
-          ) : (
-            <div className="flex items-center gap-1">
-              <input
-                type="text"
-                inputMode="decimal"
-                value={gradeDrafts[draftKey] ?? ''}
-                onChange={(e) =>
-                  setGradeDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleSaveInlineGrade(alert.bookId, alert.column, alert.student, draftKey);
-                  }
-                }}
-                placeholder="Poner nota..."
-                className="h-8 w-24 px-2 rounded-xl border border-slate-300 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              />
-              {(gradeDrafts[draftKey] ?? '').trim().length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSaveInlineGrade(alert.bookId, alert.column, alert.student, draftKey)
-                  }
-                  className="h-8 px-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+        {isExpanded && (
+          <div className="divide-y divide-slate-100">
+            {grp.entries.map((entry) => {
+              const draftKey = `alert-com::${entry.alertId}`;
+              return (
+                <div
+                  key={entry.alertId}
+                  className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50/80 transition-colors"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => handleQuickNP(alert.bookId, alert.column, alert.student)}
-            className="h-8 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-200 text-slate-700 text-xs font-bold"
-          >
-            NP
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              handleJumpToGrid({
-                bookId: alert.bookId,
-                tabId: alert.tabId,
-                columnId: alert.column.id,
-                folderId: alert.folderId,
-                studentId: alert.student.id,
-              })
-            }
-            title="Ir a la celda"
-            className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
-          >
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-xs font-semibold text-slate-800">
+                      {formatStudentName(entry.student)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-medium italic">
+                      <MessageSquare className="w-3 h-3 text-slate-400" />«{entry.comment}»
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {grp.column.type === 'RUBRIC' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenRubricForBook(grp.bookId, grp.column, entry.student)
+                        }
+                        className="px-2.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold"
+                      >
+                        Evaluar rúbrica
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={gradeDrafts[draftKey] ?? ''}
+                          onChange={(e) =>
+                            setGradeDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSaveInlineGrade(
+                                grp.bookId,
+                                grp.column,
+                                entry.student,
+                                draftKey
+                              );
+                            }
+                          }}
+                          placeholder="Poner nota..."
+                          className="h-8 w-24 px-2 rounded-xl border border-slate-300 bg-white text-xs tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                        />
+                        {(gradeDrafts[draftKey] ?? '').trim().length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSaveInlineGrade(
+                                grp.bookId,
+                                grp.column,
+                                entry.student,
+                                draftKey
+                              )
+                            }
+                            className="h-8 px-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleQuickNP(grp.bookId, grp.column, entry.student)}
+                      className="h-8 px-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                    >
+                      NP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpToGrid({
+                          bookId: grp.bookId,
+                          tabId: grp.tabId,
+                          columnId: grp.column.id,
+                          folderId: grp.folderId,
+                          studentId: entry.student.id,
+                        })
+                      }
+                      title="Ir a la celda"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -2137,6 +2501,11 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
           ? filtered.incompleteRubrics.filter((x) => x.bookId === cls.id)
           : [];
         const al = showAlerts ? filtered.alerts.filter((x) => x.bookId === cls.id) : [];
+        const alGroups = groupPendingAlerts(al);
+        const manualGroups = alGroups.filter((g) => g.kind === 'MANUAL_OVERRIDE_GROUP');
+        const recalcGroups = alGroups.filter((g) => g.kind === 'AUTO_RECALC_GROUP');
+        const adjGroups = alGroups.filter((g) => g.kind === 'PENDING_ADJUSTMENT_GROUP');
+        const commentGroups = alGroups.filter((g) => g.kind === 'COMMENT_WITHOUT_GRADE_GROUP');
         const tasks = showTasks
           ? filtered.activeManualTasks.filter((t) => t.bookId === cls.id)
           : [];
@@ -2155,7 +2524,22 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
           tasks.length +
           over.length +
           lom.length;
-        return { cls, edOut, edPend, miss, rubInc, al, tasks, over, lom, total };
+        return {
+          cls,
+          edOut,
+          edPend,
+          miss,
+          rubInc,
+          al,
+          manualGroups,
+          recalcGroups,
+          adjGroups,
+          commentGroups,
+          tasks,
+          over,
+          lom,
+          total,
+        };
       })
       .filter((entry) => entry.total > 0);
   }, [groupBy, activeFilter, workspace.classes, filtered]);
@@ -2635,13 +3019,13 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
 
               {/* 3. AVISOS DEL CUADERNO */}
               {(activeFilter === 'IMMEDIATE' || activeFilter === 'ALERTS') &&
-                filtered.alerts.length > 0 && (
+                alertGroups.length > 0 && (
                   <section className="space-y-2.5">
                     <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                       <AlertTriangle className="w-4 h-4 text-amber-600" />
                       <span>Avisos y revisiones ({filtered.alerts.length})</span>
                     </h2>
-                    <div className="space-y-2">{filtered.alerts.map(renderAlertCard)}</div>
+                    <div className="space-y-2.5">{alertGroups.map(renderAlertGroupCard)}</div>
                   </section>
                 )}
 
@@ -2721,9 +3105,47 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
               {(activeFilter === 'IMMEDIATE' || activeFilter === 'TASKS') &&
                 renderManualTasksSection(true)}
 
-              {itemsGroupedByClass.map((group) => (
+              {itemsGroupedByClass.map((group) => {
+                const educamosColIds = [
+                  ...group.edOut.map((x) => x.column.id),
+                  ...group.edPend.map((x) => x.column.id),
+                ];
+                const missingColIds = group.miss.map((x) => x.column.id);
+                const missingTotalStudents = group.miss.reduce(
+                  (acc, x) => acc + x.missingStudents.length,
+                  0
+                );
+                const rubIncColIds = group.rubInc.map((x) => x.column.id);
+                const manualTargets = group.manualGroups.flatMap((g) => {
+                  if (g.kind !== 'MANUAL_OVERRIDE_GROUP') return [];
+                  const targetId = g.targetKind === 'FOLDER' ? g.folder!.id : g.column!.id;
+                  return g.entries.map((e) => ({
+                    studentId: e.student.id,
+                    targetId,
+                    targetKind: g.targetKind,
+                  }));
+                });
+                const recalcTargets = group.recalcGroups.flatMap((g) =>
+                  g.kind === 'AUTO_RECALC_GROUP'
+                    ? g.entries.map((e) => ({
+                        studentId: e.student.id,
+                        folderId: g.folder.id,
+                      }))
+                    : []
+                );
+                const adjTargets = group.adjGroups.flatMap((g) =>
+                  g.kind === 'PENDING_ADJUSTMENT_GROUP'
+                    ? g.entries.map((e) => ({
+                        studentId: e.student.id,
+                        columnId: g.column.id,
+                      }))
+                    : []
+                );
+
+                return (
                 <section
                   key={group.cls.id}
+                  data-pending-class-card={group.cls.id}
                   className="rounded-3xl border border-slate-200 bg-white/80 overflow-hidden shadow-2xs"
                 >
                   <div
@@ -2731,7 +3153,7 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                       backgroundColor: blendWithWhite(group.cls.color, 0.72),
                       borderBottomColor: blendWithWhite(group.cls.color, 0.3),
                     }}
-                    className="px-4 py-2.5 border-b flex items-center justify-between gap-2"
+                    className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
@@ -2747,21 +3169,152 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {group.edOut.length + group.edPend.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {educamosColIds.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleSendBatchToEducamos(
+                                group.edOut,
+                                group.edPend,
+                                `${group.cls.name} (${educamosColIds.length} col.)`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
+                          >
+                            <Send className="w-3 h-3" aria-hidden="true" />
+                            <span>Enviar curso ({educamosColIds.length})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              markColumnsEducamosDone(group.cls.id, educamosColIds);
+                              showToast(
+                                `${educamosColIds.length} ${
+                                  educamosColIds.length === 1 ? 'columna marcada' : 'columnas marcadas'
+                                } como actualizadas en Educamos`
+                              );
+                            }}
+                            title="Marcar todas las columnas de Educamos de esta clase como pasadas/actualizadas"
+                            data-class-mark-educamos-done={group.cls.id}
+                            className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
+                          >
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            <span>Educamos al día</span>
+                          </button>
+                        </>
+                      )}
+                      {missingColIds.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = fillEmptyGradesWithNP(missingColIds, group.cls.id, {
+                                excludeIgnoredMissing: true,
+                              });
+                              if (res.filledCount > 0) {
+                                showToast(
+                                  `${res.filledCount} celdas rellenadas con 0 (NP) en ${group.cls.name}`
+                                );
+                              }
+                            }}
+                            title="Rellenar con 0 (NP) todas las notas faltantes de esta clase"
+                            data-class-fill-np={group.cls.id}
+                            className="px-2.5 py-1 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                          >
+                            <FileX2 className="w-3 h-3" aria-hidden="true" />
+                            <span>0 NP ({missingTotalStudents})</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateColumnsBatch(group.cls.id, missingColIds, {
+                                ignorePendingMissing: true,
+                              });
+                              showToast(
+                                `${missingColIds.length} columnas omitidas de «Por evaluar» en ${group.cls.name}`
+                              );
+                            }}
+                            title="Ignorar todas las columnas con notas faltantes de esta clase"
+                            data-class-ignore-missing={group.cls.id}
+                            className="px-2.5 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                          >
+                            <EyeOff className="w-3 h-3" aria-hidden="true" />
+                            <span>Omitir faltantes</span>
+                          </button>
+                        </>
+                      )}
+                      {rubIncColIds.length > 0 && (
                         <button
                           type="button"
-                          onClick={() =>
-                            void handleSendBatchToEducamos(
-                              group.edOut,
-                              group.edPend,
-                              `${group.cls.name} (${group.edOut.length + group.edPend.length} col.)`
-                            )
-                          }
-                          className="px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-2xs transition-colors"
+                          onClick={() => {
+                            updateColumnsBatch(group.cls.id, rubIncColIds, {
+                              ignorePendingIncompleteRubric: true,
+                            });
+                            showToast(
+                              `Rúbricas incompletas omitidas en ${group.cls.name}`
+                            );
+                          }}
+                          title="Ignorar todas las rúbricas incompletas de esta clase"
+                          data-class-ignore-rubrics={group.cls.id}
+                          className="px-2.5 py-1 rounded-xl border border-purple-200 bg-white hover:bg-purple-50 text-purple-800 text-[11px] font-semibold flex items-center gap-1 transition-colors"
                         >
-                          <Send className="w-3 h-3" aria-hidden="true" />
-                          <span>Enviar curso</span>
+                          <EyeOff className="w-3 h-3" aria-hidden="true" />
+                          <span>Omitir rúbricas ({rubIncColIds.length})</span>
+                        </button>
+                      )}
+                      {manualTargets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMultipleCellsPendingIgnore(
+                              group.cls.id,
+                              manualTargets.map((t) => ({
+                                studentId: t.studentId,
+                                targetId: t.targetId,
+                              })),
+                              { ignorePendingManualOverride: true }
+                            );
+                            showToast(
+                              `${manualTargets.length} avisos de notas manuales ocultados en ${group.cls.name}`
+                            );
+                          }}
+                          title="Ocultar todos los avisos de notas manuales de esta clase (conservando las notas)"
+                          data-class-ignore-manual={group.cls.id}
+                          className="px-2.5 py-1 rounded-xl border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                        >
+                          <EyeOff className="w-3 h-3" aria-hidden="true" />
+                          <span>Ocultar manuales ({manualTargets.length})</span>
+                        </button>
+                      )}
+                      {recalcTargets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            acceptMultipleAutoRecalcs(group.cls.id, recalcTargets);
+                            showToast(
+                              `${recalcTargets.length} recálculos aceptados en ${group.cls.name}`
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
+                        >
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                          <span>Aceptar recálculos ({recalcTargets.length})</span>
+                        </button>
+                      )}
+                      {adjTargets.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearMultiplePendingAdjustments(group.cls.id, adjTargets);
+                            showToast(
+                              `Ajustes en cola eliminados en ${group.cls.name}`
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-xl border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 text-[11px] font-semibold transition-colors"
+                        >
+                          Quitar ajustes ({adjTargets.length})
                         </button>
                       )}
                       <span className="px-2 py-0.5 rounded-full bg-white text-slate-800 text-xs font-bold tabular-nums">
@@ -2770,45 +3323,127 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="p-3.5 space-y-2.5">
-                    {group.edOut.map(renderEducamosOutdatedCard)}
-                    {group.edPend.map(renderEducamosPendingCard)}
-                    {group.miss.map(renderMissingGradesCard)}
-                    {group.rubInc.map(renderIncompleteRubricCard)}
-                    {group.al.map(renderAlertCard)}
-                    {group.over.map(renderOverdueEmptyCard)}
-                    {group.lom.map(renderMissingLomloeCard)}
-                    {group.tasks.map((task) => (
-                      <div
-                        key={task.id}
-                        className="rounded-2xl border border-teal-200 bg-teal-50/40 px-3.5 py-2 flex items-center justify-between gap-2"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              togglePendingTask(task.id);
-                              showToast('Tarea completada');
-                            }}
-                            className="w-4 h-4 rounded-md border-2 border-teal-600 bg-white shrink-0"
-                            aria-label={`Completar ${task.title}`}
-                          />
-                          <span className="text-xs font-semibold text-slate-800 truncate">
-                            {task.title}
-                          </span>
+                  {/* Strictly separated homogeneous sections inside each class */}
+                  <div className="p-3.5 space-y-4">
+                    {group.edOut.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-orange-800">
+                          Educamos · Por actualizar ({group.edOut.length})
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => deletePendingTask(task.id)}
-                          className="p-1 text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {group.edOut.map(renderEducamosOutdatedCard)}
                       </div>
-                    ))}
+                    )}
+                    {group.edPend.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-800">
+                          Educamos · Por subir ({group.edPend.length})
+                        </div>
+                        {group.edPend.map(renderEducamosPendingCard)}
+                      </div>
+                    )}
+                    {group.miss.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-blue-800">
+                          Por evaluar · Faltan notas ({group.miss.length})
+                        </div>
+                        {group.miss.map(renderMissingGradesCard)}
+                      </div>
+                    )}
+                    {group.rubInc.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-purple-800">
+                          Rúbricas incompletas ({group.rubInc.length})
+                        </div>
+                        {group.rubInc.map(renderIncompleteRubricCard)}
+                      </div>
+                    )}
+                    {group.manualGroups.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                          Notas modificadas manualmente ({group.manualGroups.length})
+                        </div>
+                        {group.manualGroups.map(renderAlertGroupCard)}
+                      </div>
+                    )}
+                    {group.recalcGroups.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                          Carpetas recalculadas ({group.recalcGroups.length})
+                        </div>
+                        {group.recalcGroups.map(renderAlertGroupCard)}
+                      </div>
+                    )}
+                    {group.adjGroups.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                          Ajustes en cola ({group.adjGroups.length})
+                        </div>
+                        {group.adjGroups.map(renderAlertGroupCard)}
+                      </div>
+                    )}
+                    {group.commentGroups.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                          Comentarios sin nota ({group.commentGroups.length})
+                        </div>
+                        {group.commentGroups.map(renderAlertGroupCard)}
+                      </div>
+                    )}
+                    {group.over.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-rose-700">
+                          Fechas pasadas sin corregir ({group.over.length})
+                        </div>
+                        {group.over.map(renderOverdueEmptyCard)}
+                      </div>
+                    )}
+                    {group.lom.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+                          Sin criterios LOMLOE ({group.lom.length})
+                        </div>
+                        {group.lom.map(renderMissingLomloeCard)}
+                      </div>
+                    )}
+                    {group.tasks.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-extrabold uppercase tracking-wider text-teal-800">
+                          Mis tareas ({group.tasks.length})
+                        </div>
+                        {group.tasks.map((task) => (
+                          <div
+                            key={task.id}
+                            className="rounded-2xl border border-teal-200 bg-teal-50/40 px-3.5 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  togglePendingTask(task.id);
+                                  showToast('Tarea completada');
+                                }}
+                                className="w-4 h-4 rounded-md border-2 border-teal-600 bg-white shrink-0"
+                                aria-label={`Completar ${task.title}`}
+                              />
+                              <span className="text-xs font-semibold text-slate-800 truncate">
+                                {task.title}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => deletePendingTask(task.id)}
+                              className="p-1 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </section>
-              ))}
+                );
+              })}
 
               {(activeFilter === 'IMMEDIATE' || activeFilter === 'TASKS') &&
                 unlinkedManualTasks.length > 0 && (
@@ -2819,9 +3454,10 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             </div>
           )}
 
-          {/* Discreet footers for excluded Educamos columns, muted missing-grade columns, muted incomplete rubrics & muted manual overrides */}
+          {/* Discreet footers for excluded Educamos columns, muted missing-grade columns/cells, muted incomplete rubrics & muted manual overrides */}
           {(snapshot.mutedEducamosColumns.length > 0 ||
             snapshot.mutedColumns.length > 0 ||
+            snapshot.mutedMissingCells.length > 0 ||
             snapshot.mutedIncompleteRubricColumns.length > 0 ||
             snapshot.mutedIncompleteRubricCells.length > 0 ||
             snapshot.mutedManualOverrideCells.length > 0) && (
@@ -2884,7 +3520,10 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                 </div>
               )}
 
-              {snapshot.mutedColumns.length > 0 && (
+              {(snapshot.mutedColumns.length > 0 || snapshot.mutedMissingCells.length > 0) && (() => {
+                const totalMutedEval =
+                  snapshot.mutedColumns.length + snapshot.mutedMissingCells.length;
+                return (
                 <div>
                   <button
                     type="button"
@@ -2893,10 +3532,10 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                   >
                     <EyeOff className="w-3.5 h-3.5" />
                     <span>
-                      {snapshot.mutedColumns.length}{' '}
-                      {snapshot.mutedColumns.length === 1
-                        ? 'columna omitida de «Por evaluar»'
-                        : 'columnas omitidas de «Por evaluar»'}
+                      {totalMutedEval}{' '}
+                      {totalMutedEval === 1
+                        ? 'elemento omitido de «Por evaluar»'
+                        : 'elementos omitidos de «Por evaluar»'}
                     </span>
                     {showMutedPanel ? (
                       <ChevronDown className="w-3.5 h-3.5" />
@@ -2912,7 +3551,10 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                           key={`muted::${m.bookId}::${m.column.id}`}
                           className="px-3 py-2 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold">
+                              Columna
+                            </span>
                             <span className="font-bold text-slate-700">{m.bookName}</span>
                             <span className="text-slate-400">·</span>
                             <span className="text-slate-600 truncate">{m.column.title}</span>
@@ -2929,10 +3571,47 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                           </button>
                         </div>
                       ))}
+                      {snapshot.mutedMissingCells.map((m) => (
+                        <div
+                          key={`muted-miss-cell::${m.bookId}::${m.column.id}::${m.student.id}`}
+                          className="px-3 py-2 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                              Alumno
+                            </span>
+                            <span className="font-bold text-slate-700">{m.bookName}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="font-semibold text-slate-800">
+                              {formatStudentName(m.student)}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span className="text-slate-600 truncate">{m.column.title}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCellPendingIgnore(
+                                m.student.id,
+                                m.column.id,
+                                { ignorePendingMissing: false },
+                                m.bookId
+                              );
+                              showToast(
+                                `${m.student.lastName} restaurado en «${m.column.title}»`
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold shrink-0"
+                          >
+                            Restaurar
+                          </button>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {(snapshot.mutedIncompleteRubricColumns.length > 0 ||
                 snapshot.mutedIncompleteRubricCells.length > 0) && (() => {

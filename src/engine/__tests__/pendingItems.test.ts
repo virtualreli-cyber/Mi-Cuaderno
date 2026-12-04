@@ -6,6 +6,7 @@ import {
   buildColumnAlphabeticalCopyText,
   collectPendingItems,
   compareCoursesAscending,
+  groupPendingAlerts,
   isAutoEducamosCandidate,
   parseColumnDateISO,
 } from '../pendingItems';
@@ -358,5 +359,72 @@ describe('pendingItems engine', () => {
     expect(afterHide.mutedManualOverrideCells).toHaveLength(2);
     expect(ws.classes[0].cells[cellKey(st0.id, folder.id)].grade).toBe(7.5);
     expect(ws.classes[0].cells[cellKey(st0.id, folder.id)].manualOverride).toBe(true);
+  });
+
+  it('supports per-student ignorePendingMissing and groups alerts by homogeneous action kind without mixing different actions on the same task', () => {
+    const ws = makeMinimalWorkspace();
+    const book = ws.classes[0];
+    const tab = book.tabs[0];
+    const [st0, st1, st2] = book.students;
+    const numCol = tab.columns.find((c) => c.type === 'NUMERIC')!;
+    const numCol2 = tab.columns.filter((c) => c.type === 'NUMERIC')[1]!;
+    const folder = tab.folders[0];
+
+    // numCol has st0 graded, st1 ungraded, st2 ungraded + ignored individually
+    book.cells[cellKey(st0.id, numCol.id)] = { grade: 8, comment: '' };
+    book.cells[cellKey(st2.id, numCol.id)] = {
+      grade: null,
+      comment: '',
+      ignorePendingMissing: true,
+    };
+
+    // numCol2 has 0 graded, st0 has pendingAdjustment, st1 has comment without grade
+    book.cells[cellKey(st0.id, numCol2.id)] = {
+      grade: null,
+      comment: 'Pendiente',
+      pendingAdjustment: 0.5,
+    };
+    book.cells[cellKey(st1.id, numCol2.id)] = {
+      grade: null,
+      comment: 'Entregar mañana',
+    };
+
+    // Folder has 2 students with manualOverride and 1 student with autoRecalcNotice
+    book.cells[cellKey(st0.id, folder.id)] = {
+      grade: 7,
+      comment: '',
+      manualOverride: true,
+    };
+    book.cells[cellKey(st1.id, folder.id)] = {
+      grade: 8,
+      comment: '',
+      manualOverride: true,
+    };
+    book.cells[cellKey(st2.id, folder.id)] = {
+      grade: 6.5,
+      comment: '',
+      autoRecalcNotice: true,
+    };
+
+    const snap = collectPendingItems(ws, { todayISO: '2026-12-01' });
+
+    // st2 is excluded from missingGrades and listed in mutedMissingCells
+    const missingEntry = snap.missingGrades.find((m) => m.column.id === numCol.id)!;
+    expect(missingEntry.missingStudents.some((m) => m.student.id === st2.id)).toBe(false);
+    expect(missingEntry.missingStudents.some((m) => m.student.id === st1.id)).toBe(true);
+    expect(snap.mutedMissingCells.map((m) => m.student.id)).toEqual([st2.id]);
+
+    // groupPendingAlerts keeps manual overrides, auto-recalcs, pending adjustments, and comments strictly separate
+    const groups = groupPendingAlerts(snap.alerts);
+    const manualGroup = groups.find((g) => g.kind === 'MANUAL_OVERRIDE_GROUP')!;
+    const recalcGroup = groups.find((g) => g.kind === 'AUTO_RECALC_GROUP')!;
+    const adjGroup = groups.find((g) => g.kind === 'PENDING_ADJUSTMENT_GROUP')!;
+    const commentGroup = groups.find((g) => g.kind === 'COMMENT_WITHOUT_GRADE_GROUP')!;
+
+    expect(manualGroup.entries.map((e) => e.student.id)).toEqual([st0.id, st1.id]);
+    expect(recalcGroup.entries.map((e) => e.student.id)).toEqual([st2.id]);
+    expect(adjGroup.entries.map((e) => e.student.id)).toEqual([st0.id]);
+    // Comment-only group on numCol2 has st0 & st1 (neither has a numeric grade yet)
+    expect(commentGroup.entries.map((e) => e.student.id)).toEqual([st0.id, st1.id]);
   });
 });

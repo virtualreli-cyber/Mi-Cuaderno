@@ -129,7 +129,11 @@ export function collectClassTabPendingSummary(
             Number.isFinite(cell.pendingAdjustment) &&
             cell.pendingAdjustment !== 0;
           const hasComment = Boolean(cell?.comment && cell.comment.trim().length > 0);
-          if ((!col.ignorePendingMissing && gradedCount > 0) || hasPendingAdj || hasComment) {
+          if (
+            (!col.ignorePendingMissing && !cell?.ignorePendingMissing && gradedCount > 0) ||
+            hasPendingAdj ||
+            hasComment
+          ) {
             isMissingOrIncomplete = true;
           }
         } else if (

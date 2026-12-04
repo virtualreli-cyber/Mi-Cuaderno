@@ -253,6 +253,7 @@ export function findFirstChangedCellTarget(
         (a?.pendingAdjustment ?? null) !== (b?.pendingAdjustment ?? null) ||
         (a?.appliedAdjustment ?? null) !== (b?.appliedAdjustment ?? null) ||
         (a?.preAdjustmentGrade ?? null) !== (b?.preAdjustmentGrade ?? null) ||
+        (a?.ignorePendingMissing ?? null) !== (b?.ignorePendingMissing ?? null) ||
         (a?.ignorePendingIncompleteRubric ?? null) !==
           (b?.ignorePendingIncompleteRubric ?? null) ||
         (a?.ignorePendingManualOverride ?? null) !== (b?.ignorePendingManualOverride ?? null) ||
