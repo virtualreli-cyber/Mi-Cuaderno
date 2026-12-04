@@ -11,6 +11,7 @@ import {
   ChevronsRight,
   ClipboardCopy,
   Copy,
+  FileText,
   FileX2,
   Filter,
   Folder,
@@ -194,7 +195,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-0.5">
         {heading}
       </div>
-      <div className="grid grid-cols-3 gap-1">
+      <div className="grid grid-cols-4 gap-1">
         <button
           type="button"
           role="menuitem"
@@ -203,10 +204,10 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
             onClose();
             onNewColumn('NUMERIC', folderId);
           }}
-          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
+          className="px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-blue-400 hover:bg-blue-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
         >
           <Pencil className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
-          <span className="text-[10.5px]">Nota</span>
+          <span className="text-[10px]">Nota</span>
         </button>
         <button
           type="button"
@@ -216,10 +217,10 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
             onClose();
             onNewColumn('AVERAGE', folderId);
           }}
-          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-amber-400 hover:bg-amber-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
+          className="px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-amber-400 hover:bg-amber-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
         >
           <Calculator className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
-          <span className="text-[10.5px]">Media</span>
+          <span className="text-[10px]">Media</span>
         </button>
         <button
           type="button"
@@ -229,10 +230,23 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
             onClose();
             onNewColumn('RUBRIC', folderId);
           }}
-          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-purple-400 hover:bg-purple-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
+          className="px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-purple-400 hover:bg-purple-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
         >
           <LayoutGrid className="w-3.5 h-3.5 text-purple-600" aria-hidden="true" />
-          <span className="text-[10.5px]">Rúbrica</span>
+          <span className="text-[10px]">Rúbrica</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={isTabLocked}
+          onClick={() => {
+            onClose();
+            onNewColumn('TEXT', folderId);
+          }}
+          className="px-1.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:border-teal-400 hover:bg-teal-50/70 disabled:opacity-40 text-slate-800 font-semibold flex flex-col items-center gap-0.5 transition-colors"
+        >
+          <FileText className="w-3.5 h-3.5 text-teal-600" aria-hidden="true" />
+          <span className="text-[10px]">Texto</span>
         </button>
       </div>
     </div>
@@ -296,7 +310,9 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                         ? 'Columna de rúbrica'
                         : col.type === 'AVERAGE'
                           ? 'Columna calculada'
-                          : 'Columna numérica'}
+                          : col.type === 'TEXT'
+                            ? 'Columna de texto (sin nota)'
+                            : 'Columna numérica'}
                 </div>
               </div>
             </div>
@@ -430,11 +446,11 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                         className="w-3.5 h-3.5 text-slate-600 shrink-0"
                         aria-hidden="true"
                       />
-                      <span>Copiar notas (A–Z)</span>
+                      <span>{col.type === 'TEXT' ? 'Copiar textos (A–Z)' : 'Copiar notas (A–Z)'}</span>
                     </span>
                   </button>
 
-                  {onSendColumnToEducamos && !col.excludeFromEducamos && (
+                  {onSendColumnToEducamos && col.type !== 'TEXT' && !col.excludeFromEducamos && (
                     <button
                       type="button"
                       role="menuitem"
@@ -554,7 +570,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                 </>
               )}
 
-              {!isMulti && canEditGrades && (
+              {!isMulti && canEditGrades && col.type !== 'TEXT' && (
                 <>
                   <hr className="my-1 border-slate-100" />
                   <button

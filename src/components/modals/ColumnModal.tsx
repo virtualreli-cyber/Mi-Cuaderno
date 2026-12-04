@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Eraser,
+  FileText,
   FileX2,
   FolderOutput,
   GraduationCap,
@@ -27,11 +28,14 @@ import {
 import { compareLomloeCodes, resolveBookCurriculum } from '../../engine/lomloe';
 import { getCanonicalItemOrder } from '../../engine/tabLayout';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
-import type {
-  ColorMode,
-  ColumnEditorMode,
-  ColumnEntity,
-  ColumnType,
+import {
+  DEFAULT_TEXT_COLUMN_WIDTH,
+  MAX_TEXT_COLUMN_WIDTH,
+  MIN_TEXT_COLUMN_WIDTH,
+  type ColorMode,
+  type ColumnEditorMode,
+  type ColumnEntity,
+  type ColumnType,
 } from '../../types/gradebook';
 import { Modal } from '../common/Modal';
 import { NumericInput } from '../common/NumericInput';
@@ -134,7 +138,8 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       !activeTab ||
       activeTab.isLocked ||
       editingColumn.isLocked ||
-      editingColumn.type === 'AVERAGE'
+      editingColumn.type === 'AVERAGE' ||
+      editingColumn.type === 'TEXT'
     ) {
       return 0;
     }
@@ -210,13 +215,15 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
           ? `Media ${idx + 1}`
           : presetType === 'RUBRIC'
             ? `Rúbrica ${idx + 1}`
-            : `Actividad ${idx + 1}`;
+            : presetType === 'TEXT'
+              ? `Comentarios ${idx + 1}`
+              : `Actividad ${idx + 1}`;
       setTitle(defaultTitle);
       setDescription('');
       setDate('');
-      setColor('#FFFFFF');
+      setColor(presetType === 'TEXT' ? '#F0FDFA' : '#FFFFFF');
       setType(presetType);
-      setWidth(80);
+      setWidth(presetType === 'TEXT' ? DEFAULT_TEXT_COLUMN_WIDTH : 80);
       setFolderId(presetFolderId ?? '');
       setOrientation('HORIZONTAL');
       setIsLocked(false);
@@ -231,7 +238,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       // For a new AVERAGE column, pre-select existing NUMERIC/RUBRIC columns in current tab
       if (presetType === 'AVERAGE' && activeTab) {
         const defaults = activeTab.columns
-          .filter((c) => c.type !== 'AVERAGE')
+          .filter((c) => c.type !== 'AVERAGE' && c.type !== 'TEXT')
           .map((c) => c.id);
         setSelectedSrcIds(defaults);
         const eqW: Record<string, number> = {};
@@ -351,23 +358,28 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
         ? Math.max(rawDecimals, stepDecs)
         : rawDecimals;
 
+    const isTextCol = type === 'TEXT';
+    const clampedWidth = isTextCol
+      ? Math.max(MIN_TEXT_COLUMN_WIDTH, Math.min(MAX_TEXT_COLUMN_WIDTH, Number(width) || DEFAULT_TEXT_COLUMN_WIDTH))
+      : Math.max(36, Math.min(360, Number(width) || 120));
+
     const payload = {
       folderId: folderId || null,
-      title: title.trim() || 'Columna',
+      title: title.trim() || (isTextCol ? 'Comentarios' : 'Columna'),
       description: description.trim() || undefined,
       date: date.trim() || undefined,
       color,
-      width: Math.max(36, Math.min(360, Number(width) || 120)),
+      width: clampedWidth,
       type,
       headerOrientation: orientation,
       isLocked,
       editorMode: type === 'NUMERIC' ? editorMode : undefined,
       counterStep: type === 'NUMERIC' && editorMode !== 'STANDARD' ? safeStep : undefined,
-      minValue: Number(minValue),
-      maxValue: Number(maxValue),
-      decimals: effectiveDecimals,
-      passThreshold: Number(passThreshold),
-      colorMode,
+      minValue: isTextCol ? 0 : Number(minValue),
+      maxValue: isTextCol ? 10 : Number(maxValue),
+      decimals: isTextCol ? 0 : effectiveDecimals,
+      passThreshold: isTextCol ? 5 : Number(passThreshold),
+      colorMode: isTextCol ? ('NONE' as ColorMode) : colorMode,
       averageConfig:
         type === 'AVERAGE'
           ? {
@@ -380,8 +392,8 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
           : undefined,
       rubricId: type === 'RUBRIC' ? rubricId : undefined,
       rubricShowPercentage: type === 'RUBRIC' ? rubricShowPercentage : undefined,
-      lomloeCriteriaIds,
-      excludeFromEducamos: excludeFromEducamos ? true : undefined,
+      lomloeCriteriaIds: isTextCol ? [] : lomloeCriteriaIds,
+      excludeFromEducamos: isTextCol ? true : excludeFromEducamos ? true : undefined,
     };
 
     if (editingColumn) {
@@ -456,7 +468,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
         {/* Column Type Selector */}
         <div>
           <label className="block font-semibold text-slate-700 mb-1.5">Tipo de columna</label>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(
               [
                 {
@@ -477,6 +489,12 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
                   desc: 'Criterios × niveles (doble clic)',
                   icon: LayoutGrid,
                 },
+                {
+                  v: 'TEXT',
+                  label: 'Texto / Comentarios',
+                  desc: 'Solo texto (no cuenta para nota)',
+                  icon: FileText,
+                },
               ] as const
             ).map((opt) => {
               const Icon = opt.icon;
@@ -485,23 +503,45 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
                 <button
                   key={opt.v}
                   type="button"
-                  onClick={() => setType(opt.v)}
+                  onClick={() => {
+                    const prevType = type;
+                    setType(opt.v);
+                    if (opt.v === 'TEXT' && prevType !== 'TEXT') {
+                      if (width < 220) setWidth(DEFAULT_TEXT_COLUMN_WIDTH);
+                      if (!editingColumn && /^(Actividad|Media|Rúbrica)\s+\d+$/.test(title.trim())) {
+                        setTitle(`Comentarios ${(activeTab?.columns.length ?? 0) + 1}`);
+                      }
+                      if (!editingColumn && color === '#FFFFFF') {
+                        setColor('#F0FDFA');
+                      }
+                    } else if (opt.v !== 'TEXT' && prevType === 'TEXT') {
+                      if (width > 280) setWidth(80);
+                    }
+                  }}
                   className={`p-2.5 rounded-xl border text-left transition-all ${
                     active
-                      ? 'border-blue-500 bg-blue-50 text-blue-950 shadow-2xs'
+                      ? opt.v === 'TEXT'
+                        ? 'border-teal-500 bg-teal-50 text-teal-950 shadow-2xs'
+                        : 'border-blue-500 bg-blue-50 text-blue-950 shadow-2xs'
                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   }`}
                 >
                   <div className="font-bold flex items-center gap-1.5">
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{opt.label}</span>
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="leading-tight">{opt.label}</span>
                   </div>
-                  <div className="text-[11px] opacity-80 mt-0.5">{opt.desc}</div>
+                  <div className="text-[11px] opacity-80 mt-0.5 leading-snug">{opt.desc}</div>
                 </button>
               );
             })}
           </div>
         </div>
+
+        {type === 'TEXT' && (
+          <div className="p-3 rounded-xl border border-teal-200 bg-teal-50/60 text-teal-950 text-[11.5px] leading-snug">
+            <strong>Columna de solo texto:</strong> pensada para comentarios de evaluación u observaciones. No cuenta en medias ni carpetas, no genera avisos en Pendientes ni Educamos, y <strong>mantiene su anchura</strong> aunque apliques un ancho uniforme a la clase o a toda la web.
+          </div>
+        )}
 
         {/* Numeric Cell Editing Mode (Standard vs Positive/Negative Counter vs Quick Counter +/-) */}
         {type === 'NUMERIC' && (
@@ -648,12 +688,13 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
 
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
-              Anchura ({width} px)
+              Anchura ({width} px){type === 'TEXT' ? ' · fija' : ''}
             </label>
             <input
               type="range"
-              min={36}
-              max={280}
+              min={type === 'TEXT' ? MIN_TEXT_COLUMN_WIDTH : 36}
+              max={type === 'TEXT' ? MAX_TEXT_COLUMN_WIDTH : 360}
+              step={type === 'TEXT' ? 10 : 2}
               value={width}
               onChange={(e) => setWidth(Number(e.target.value))}
               className="w-full accent-blue-600 mt-2 cursor-pointer"
@@ -701,6 +742,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
         </div>
 
         {/* Scale & Conditional Colors */}
+        {type !== 'TEXT' && (
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
           <div className="font-bold text-slate-800">Escala numérica y color de celdas</div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -787,6 +829,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
             )}
           </div>
         </div>
+        )}
 
         {/* AVERAGE Configuration */}
         {type === 'AVERAGE' && (
@@ -833,6 +876,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
               tabs={activeBook.tabs}
               activeTabId={activeTab.id}
               excludeColumnId={editingColumn?.id}
+              excludeTextColumns
               allowFolders
               selectedIds={selectedSrcIds}
               onToggleId={toggleSourceCol}
@@ -909,7 +953,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
         )}
 
         {/* LOMLOE Criteria selector */}
-        {(() => {
+        {type !== 'TEXT' && (() => {
           const bookCurr = resolveBookCurriculum(
             activeBook,
             workspace.lomloeCurricula
@@ -991,6 +1035,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
         })()}
 
         {/* Educamos inclusion toggle (available when creating AND editing a column) */}
+        {type !== 'TEXT' && (
         <div
           className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5 transition-colors ${
             excludeFromEducamos
@@ -1040,6 +1085,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
             )}
           </button>
         </div>
+        )}
 
         {/* Extra controls when editing existing column: lock, reorder, move/copy */}
         {editingColumn && (
@@ -1210,7 +1256,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             {editingColumn ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                {editingColumn.type !== 'AVERAGE' && !editingColumn.isLocked && !activeTab.isLocked && (
+                {editingColumn.type !== 'AVERAGE' && editingColumn.type !== 'TEXT' && !editingColumn.isLocked && !activeTab.isLocked && (
                   <button
                     type="button"
                     disabled={emptyGradeCount === 0}

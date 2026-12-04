@@ -30,6 +30,7 @@ import {
   Eraser,
   EyeOff,
   FileSpreadsheet,
+  FileText,
   FileX2,
   Filter,
   FolderOutput,
@@ -72,6 +73,7 @@ import {
   computeFolderFormulaValue,
   computeFolderSummary,
   computeRubricCriterionResult,
+  computeTextColumnSummaryMetric,
   countEmptyGradesInColumns,
   countFolderOverridesAndNotices,
   ensureGroupCategories,
@@ -121,8 +123,11 @@ import {
 } from '../../engine/studentFilters';
 import {
   cellKey,
+  MAX_TEXT_COLUMN_WIDTH,
+  MIN_TEXT_COLUMN_WIDTH,
   type ColumnEntity,
   type ColumnSummaryMetric,
+  type ColumnType,
   type FolderEntity,
   type RubricCriterion,
   type RubricEntity,
@@ -168,7 +173,7 @@ interface GradebookGridProps {
   onOpenBulkStudents?: () => void;
   onOpenGroupsManager?: (initialGroupName?: string) => void;
   onEditColumn: (col: ColumnEntity) => void;
-  onNewColumn: (presetType?: 'NUMERIC' | 'AVERAGE' | 'RUBRIC', folderId?: string | null) => void;
+  onNewColumn: (presetType?: ColumnType, folderId?: string | null) => void;
   onEditFolder: (tabId: string, folder: FolderEntity) => void;
   onCopyColumnsToClass?: (columnIds: string[]) => void;
   onOpenCellModal: (student: StudentEntity, col: ColumnEntity) => void;
@@ -2683,6 +2688,19 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       const col = targetInfo?.col;
       const persistColumnId = col?.id ?? columnId;
 
+      if (col?.type === 'TEXT') {
+        setCellData(studentId, persistColumnId, null, draft.trim());
+        setInlineEdit(null);
+        if (advanceDir === 'DOWN') {
+          moveSelection(studentId, columnId, 'DOWN', true);
+        } else if (advanceDir === 'RIGHT') {
+          moveSelection(studentId, columnId, 'RIGHT', true);
+        } else {
+          focusCell(studentId, columnId);
+        }
+        return;
+      }
+
       const parsed = parseMixedInput(draft);
 
       if (applyToSelection && editableNumericTargets.length > 1) {
@@ -3172,7 +3190,10 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       }
     }
 
-    const fitted = Math.max(36, Math.min(360, Math.ceil(maxW)));
+    const fitted =
+      col.type === 'TEXT'
+        ? Math.max(160, Math.min(600, Math.ceil(maxW)))
+        : Math.max(36, Math.min(360, Math.ceil(maxW)));
     prevAutoFitSizesRef.current.set(key, { prev: col.width, fitted });
     resizeColumn(col.id, fitted);
   };
@@ -3751,7 +3772,12 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           {/* Top action row in flex flow so buttons NEVER overlap each other or sit over the title */}
           <div className="relative z-20 shrink-0 w-full flex flex-wrap items-center justify-between gap-0.5">
             <div className="flex items-center gap-0.5 min-w-0">
-              {educamosSummary.state === 'EXCLUDED' ? (
+              {col.type === 'TEXT' ? (
+                <span className="h-[18px] px-1.5 rounded border border-teal-300/80 bg-teal-50/95 text-teal-800 inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shrink-0">
+                  <FileText className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  <span>Texto</span>
+                </span>
+              ) : educamosSummary.state === 'EXCLUDED' ? (
                 <button
                   type="button"
                   data-educamos-exclude-btn={col.id}
@@ -3973,6 +3999,9 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               {col.isLocked && <Lock style={baseSmallIconStyle} className="text-slate-600 shrink-0" />}
               {!inExpandedRubricFolder && col.type === 'AVERAGE' && (
                 <Calculator style={baseSmallIconStyle} className="text-amber-700 shrink-0" />
+              )}
+              {!inExpandedRubricFolder && col.type === 'TEXT' && (
+                <FileText style={baseSmallIconStyle} className="text-teal-700 shrink-0" />
               )}
               {!inExpandedRubricFolder && col.type === 'RUBRIC' && !canExpandRubric && (
                 <LayoutGrid style={baseSmallIconStyle} className="text-purple-700 shrink-0" />
@@ -5321,6 +5350,17 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       <LayoutGrid className="w-3.5 h-3.5 text-purple-600" />
                       <span>Columna Rúbrica</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddColMenu(false);
+                        onNewColumn('TEXT', null);
+                      }}
+                      className="w-full px-3.5 py-2 hover:bg-teal-50/60 flex items-center gap-2 text-slate-800"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-teal-600" />
+                      <span>Columna Texto / Comentarios</span>
+                    </button>
                     {onOpenPlickersImport && !activeBook.isTemplate && (
                       <button
                         type="button"
@@ -5889,6 +5929,23 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   return null;
                 }
                 const { col } = slot;
+                if (col.type === 'TEXT') {
+                  return (
+                    <th
+                      key={`lomloe-${col.id}`}
+                      data-lomloe-cell={col.id}
+                      style={{
+                        height: lomloeRowH,
+                        maxHeight: lomloeRowH,
+                        backgroundColor: blendWithWhite(col.color, 0.88),
+                      }}
+                      title="Las columnas de texto no llevan criterios LOMLOE"
+                      className="border-r border-b-2 border-slate-300/90 p-0 text-center align-middle select-none overflow-hidden"
+                    >
+                      <span className="text-[10px] font-medium text-slate-400">—</span>
+                    </th>
+                  );
+                }
                 const summary = resolveColumnLomloeSummary(
                   col,
                   activeCurriculum,
@@ -7421,7 +7478,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         ? col.counterStep
                         : 1;
 
-                    const colors = resolveCellColors(grade, col);
+                    const isTextCol = col.type === 'TEXT';
+                    const colors = isTextCol ? {} : resolveCellColors(grade, col);
                     const isStandaloneColored =
                       !col.folderId &&
                       Boolean(col.color) &&
@@ -7462,6 +7520,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       ensureCellVisible(student.id, col.id, 'auto');
                       if (col.type === 'RUBRIC') {
                         onOpenRubricGrader(student, col);
+                      } else if (col.type === 'TEXT') {
+                        onOpenCellModal(student, col);
                       } else if (col.type === 'NUMERIC') {
                         const editorMode = col.editorMode ?? 'STANDARD';
                         if (editorMode === 'COUNTER_POS') {
@@ -7623,7 +7683,9 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                               ? ({ '--student-row-bg': cellBg } as React.CSSProperties)
                               : { color: '#0F172A' }),
                         }}
-                        className={`border-r border-b border-slate-200 px-1 py-0.5 text-center align-middle relative cursor-pointer overflow-hidden ${
+                        className={`border-r border-b border-slate-200 ${
+                          isTextCol ? 'px-2 py-0.5 text-left group/textcell' : 'px-1 py-0.5 text-center'
+                        } align-middle relative cursor-pointer overflow-hidden ${
                           usesStudentFillOnCell && !colors.textColor ? 'student-row-colored' : ''
                         } ${
                           isFocusedCell || isInline
@@ -7657,59 +7719,113 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                           </span>
                         )}
 
+                        {/* Discreet 1-click Copy button on hover for TEXT columns */}
+                        {isTextCol && comment.trim().length > 0 && !isInline && (
+                          <button
+                            type="button"
+                            data-text-cell-copy-btn={key}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearCellTooltip();
+                              if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                                navigator.clipboard
+                                  .writeText(comment.trim())
+                                  .then(() => showCopyToast('Comentario copiado'))
+                                  .catch(() => {});
+                              }
+                            }}
+                            title="Copiar comentario"
+                            aria-label={`Copiar comentario de ${student.lastName}, ${student.firstName}`}
+                            className={`absolute top-1 right-1 z-20 h-5 w-5 rounded-md bg-white/95 hover:bg-teal-600 hover:text-white text-slate-600 border border-slate-300/80 flex items-center justify-center shadow-xs transition-opacity ${
+                              isFocusedCell || device.isTouch
+                                ? 'opacity-90'
+                                : 'opacity-0 group-hover/textcell:opacity-100 focus:opacity-100'
+                            }`}
+                          >
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        )}
+
                         <div
                           style={{ height: Math.max(16, rowH - 5), maxHeight: Math.max(16, rowH - 5) }}
-                          className="flex flex-col items-center justify-center gap-0 w-full overflow-hidden leading-tight px-0"
+                          className={`flex flex-col ${
+                            isTextCol ? 'items-start justify-center pr-5' : 'items-center justify-center'
+                          } gap-0 w-full overflow-hidden leading-tight px-0`}
                         >
-                          {grade !== null ? (
-                            <span
-                              style={{ fontSize: `${scaledGradeFs}px` }}
-                              className="font-normal tabular-nums leading-[1.08] shrink-0"
-                            >
-                              {formatCellDisplayGrade(
-                                grade,
-                                col,
-                                Boolean(
-                                  col.rubricShowPercentage ||
-                                    workspace.settings.showRubricsAsPercent
-                                )
+                          {isTextCol ? (
+                            comment ? (
+                              <span
+                                className={`w-full overflow-hidden text-ellipsis break-words [overflow-wrap:break-word] text-left text-[0.82em] font-normal text-slate-800 leading-[1.22] ${
+                                  rowH >= 64
+                                    ? 'line-clamp-4'
+                                    : rowH >= 48
+                                      ? 'line-clamp-3'
+                                      : 'line-clamp-2'
+                                }`}
+                              >
+                                {comment}
+                              </span>
+                            ) : (
+                              <span className="text-[0.76em] italic text-slate-400/70 select-none">
+                                —
+                              </span>
+                            )
+                          ) : (
+                            <>
+                              {grade !== null ? (
+                                <span
+                                  style={{ fontSize: `${scaledGradeFs}px` }}
+                                  className="font-normal tabular-nums leading-[1.08] shrink-0"
+                                >
+                                  {formatCellDisplayGrade(
+                                    grade,
+                                    col,
+                                    Boolean(
+                                      col.rubricShowPercentage ||
+                                        workspace.settings.showRubricsAsPercent
+                                    )
+                                  )}
+                                </span>
+                              ) : pendingAdj !== 0 ? (
+                                <span
+                                  data-pending-adjustment-badge="true"
+                                  className={`px-1.5 py-0 rounded-full text-[9.5px] font-bold tabular-nums leading-[13px] shrink-0 ${
+                                    pendingAdj < 0
+                                      ? 'bg-rose-100/90 text-rose-800 border border-rose-200/80'
+                                      : 'bg-emerald-100/90 text-emerald-800 border border-emerald-200/80'
+                                  }`}
+                                >
+                                  {pendingAdj > 0 ? '+' : ''}
+                                  {String(pendingAdj).replace('.', ',')} pend.
+                                </span>
+                              ) : null}
+                              {comment && (
+                                <span
+                                  className={`w-full overflow-hidden text-ellipsis break-words [overflow-wrap:break-word] ${
+                                    grade !== null
+                                      ? `${
+                                          rowH >= 60
+                                            ? 'line-clamp-3'
+                                            : rowH >= 42
+                                              ? 'line-clamp-2'
+                                              : 'line-clamp-1'
+                                        } text-[0.76em] font-normal text-slate-600 leading-[1.12]`
+                                      : `${
+                                          rowH >= 60
+                                            ? 'line-clamp-4'
+                                            : rowH >= 42
+                                              ? 'line-clamp-3'
+                                              : 'line-clamp-2'
+                                        } text-[0.82em] font-medium text-slate-700 leading-[1.14]`
+                                  }`}
+                                >
+                                  {comment}
+                                </span>
                               )}
-                            </span>
-                          ) : pendingAdj !== 0 ? (
-                            <span
-                              data-pending-adjustment-badge="true"
-                              className={`px-1.5 py-0 rounded-full text-[9.5px] font-bold tabular-nums leading-[13px] shrink-0 ${
-                                pendingAdj < 0
-                                  ? 'bg-rose-100/90 text-rose-800 border border-rose-200/80'
-                                  : 'bg-emerald-100/90 text-emerald-800 border border-emerald-200/80'
-                              }`}
-                            >
-                              {pendingAdj > 0 ? '+' : ''}
-                              {String(pendingAdj).replace('.', ',')} pend.
-                            </span>
-                          ) : null}
-                          {comment && (
-                            <span
-                              className={`w-full overflow-hidden text-ellipsis break-words [overflow-wrap:break-word] ${
-                                grade !== null
-                                  ? `${
-                                      rowH >= 60
-                                        ? 'line-clamp-3'
-                                        : rowH >= 42
-                                          ? 'line-clamp-2'
-                                          : 'line-clamp-1'
-                                    } text-[0.76em] font-normal text-slate-600 leading-[1.12]`
-                                  : `${
-                                      rowH >= 60
-                                        ? 'line-clamp-4'
-                                        : rowH >= 42
-                                          ? 'line-clamp-3'
-                                          : 'line-clamp-2'
-                                    } text-[0.82em] font-medium text-slate-700 leading-[1.14]`
-                              }`}
-                            >
-                              {comment}
-                            </span>
+                            </>
                           )}
                         </div>
                       </td>
@@ -7867,30 +7983,40 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                           (o) => o.metric === effectiveMetric
                         );
 
-                        const grpGrades = bucket.students.map((st) => {
-                          if (isFolder) {
-                            return computeFolderSummary(slot.folder, slot.childCols, st.id, activeBook);
-                          }
-                          if (isCritSlot) {
-                            const pCell = activeBook.cells[cellKey(st.id, slot.col.id)];
-                            return (
-                              computeRubricCriterionResult(
-                                slot.rubric,
-                                slot.criterion.id,
-                                pCell?.rubricEval
-                              )?.grade ?? null
+                        const isTextSummaryCol = !isFolder && !isCritSlot && slot.col.type === 'TEXT';
+                        const formatted = isTextSummaryCol
+                          ? computeTextColumnSummaryMetric(
+                              effectiveMetric,
+                              bucket.students.map(
+                                (st) => activeBook.cells[cellKey(st.id, slot.col.id)]?.comment
+                              )
+                            )
+                          : computeColumnSummaryMetric(
+                              effectiveMetric,
+                              bucket.students.map((st) => {
+                                if (isFolder) {
+                                  return computeFolderSummary(
+                                    slot.folder,
+                                    slot.childCols,
+                                    st.id,
+                                    activeBook
+                                  );
+                                }
+                                if (isCritSlot) {
+                                  const pCell = activeBook.cells[cellKey(st.id, slot.col.id)];
+                                  return (
+                                    computeRubricCriterionResult(
+                                      slot.rubric,
+                                      slot.criterion.id,
+                                      pCell?.rubricEval
+                                    )?.grade ?? null
+                                  );
+                                }
+                                return activeBook.cells[cellKey(st.id, slot.col.id)]?.grade ?? null;
+                              }),
+                              isFolder ? activeBook.passThreshold : slot.col.passThreshold,
+                              isFolder ? 2 : slot.col.decimals
                             );
-                          }
-                          return activeBook.cells[cellKey(st.id, slot.col.id)]?.grade ?? null;
-                        });
-                        const threshold = isFolder ? activeBook.passThreshold : slot.col.passThreshold;
-                        const decimals = isFolder ? 2 : slot.col.decimals;
-                        const formatted = computeColumnSummaryMetric(
-                          effectiveMetric,
-                          grpGrades,
-                          threshold,
-                          decimals
-                        );
                         const isSelectedGrpCell =
                           selectedSummaryCell === `group::${bucket.key}::${gRowIdx}::${slot.key}`;
 
@@ -8200,30 +8326,35 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     (o) => o.metric === effectiveMetric
                   );
 
-                  const gradesForSlot = visibleStudents.map((st) => {
-                    if (isFolder) {
-                      return computeFolderSummary(slot.folder, slot.childCols, st.id, activeBook);
-                    }
-                    if (isCritSlot) {
-                      const pCell = activeBook.cells[cellKey(st.id, slot.col.id)];
-                      return (
-                        computeRubricCriterionResult(
-                          slot.rubric,
-                          slot.criterion.id,
-                          pCell?.rubricEval
-                        )?.grade ?? null
+                  const isTextSummaryCol = !isFolder && !isCritSlot && slot.col.type === 'TEXT';
+                  const formatted = isTextSummaryCol
+                    ? computeTextColumnSummaryMetric(
+                        effectiveMetric,
+                        visibleStudents.map(
+                          (st) => activeBook.cells[cellKey(st.id, slot.col.id)]?.comment
+                        )
+                      )
+                    : computeColumnSummaryMetric(
+                        effectiveMetric,
+                        visibleStudents.map((st) => {
+                          if (isFolder) {
+                            return computeFolderSummary(slot.folder, slot.childCols, st.id, activeBook);
+                          }
+                          if (isCritSlot) {
+                            const pCell = activeBook.cells[cellKey(st.id, slot.col.id)];
+                            return (
+                              computeRubricCriterionResult(
+                                slot.rubric,
+                                slot.criterion.id,
+                                pCell?.rubricEval
+                              )?.grade ?? null
+                            );
+                          }
+                          return activeBook.cells[cellKey(st.id, slot.col.id)]?.grade ?? null;
+                        }),
+                        isFolder ? activeBook.passThreshold : slot.col.passThreshold,
+                        isFolder ? 2 : slot.col.decimals
                       );
-                    }
-                    return activeBook.cells[cellKey(st.id, slot.col.id)]?.grade ?? null;
-                  });
-                  const threshold = isFolder ? activeBook.passThreshold : slot.col.passThreshold;
-                  const decimals = isFolder ? 2 : slot.col.decimals;
-                  const formatted = computeColumnSummaryMetric(
-                    effectiveMetric,
-                    gradesForSlot,
-                    threshold,
-                    decimals
-                  );
                   const isSelectedCell = selectedSummaryCell === `table::${rowIdx}::${slot.key}`;
 
                   return (
@@ -8718,7 +8849,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         const critColEntity = actSlot.kind === 'RUBRIC_CRITERION' ? actSlot.col : null;
         const folderSlot = actSlot.kind === 'FOLDER' ? actSlot : null;
         const canBatchEditCol = Boolean(
-          colEntity && !activeTab.isLocked && !colEntity.isLocked && colEntity.type !== 'AVERAGE'
+          colEntity &&
+          !activeTab.isLocked &&
+          !colEntity.isLocked &&
+          colEntity.type !== 'AVERAGE' &&
+          colEntity.type !== 'TEXT'
         );
         const canBatchEditCrit = Boolean(
           critColEntity && !activeTab.isLocked && !critColEntity.isLocked
@@ -9292,7 +9427,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
             const col = selectedColumnTarget.col;
             const canFillNP =
-              col.type !== 'AVERAGE' && !col.isLocked && !activeTab.isLocked;
+              col.type !== 'AVERAGE' && col.type !== 'TEXT' && !col.isLocked && !activeTab.isLocked;
             const emptyNpCount = canFillNP
               ? countEmptyGradesInColumns(activeBook, [col.id])
               : 0;
@@ -9477,7 +9612,12 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => resizeColumn(col.id, Math.max(36, col.width - 14))}
+                      onClick={() =>
+                        resizeColumn(
+                          col.id,
+                          Math.max(col.type === 'TEXT' ? MIN_TEXT_COLUMN_WIDTH : 36, col.width - 14)
+                        )
+                      }
                       aria-label="Estrechar columna"
                       className="min-h-[38px] px-2 rounded-xl border border-slate-200 bg-slate-50 shrink-0"
                     >
@@ -9485,7 +9625,12 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => resizeColumn(col.id, Math.min(360, col.width + 14))}
+                      onClick={() =>
+                        resizeColumn(
+                          col.id,
+                          Math.min(col.type === 'TEXT' ? MAX_TEXT_COLUMN_WIDTH : 360, col.width + 14)
+                        )
+                      }
                       aria-label="Ensanchar columna"
                       className="min-h-[38px] px-2 rounded-xl border border-slate-200 bg-slate-50 shrink-0"
                     >
@@ -9501,7 +9646,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           const editableFolderColIds = activeTab.isLocked
             ? []
             : childCols
-                .filter((c) => c.type !== 'AVERAGE' && !c.isLocked)
+                .filter((c) => c.type !== 'AVERAGE' && c.type !== 'TEXT' && !c.isLocked)
                 .map((c) => c.id);
           const emptyFolderNpCount =
             editableFolderColIds.length > 0
@@ -10141,7 +10286,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 <span>{col.type === 'RUBRIC' ? 'Rúbrica' : 'Editar'}</span>
               </button>
 
-              {!activeTab.isLocked && !col.isLocked && col.type !== 'AVERAGE' && (
+              {!activeTab.isLocked && !col.isLocked && col.type !== 'AVERAGE' && col.type !== 'TEXT' && (
                 <>
                   <button
                     type="button"
@@ -10636,7 +10781,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
           const col = selectedColumnTarget.col;
           const canFillNP =
-            col.type !== 'AVERAGE' && !col.isLocked && !activeTab.isLocked;
+            col.type !== 'AVERAGE' && col.type !== 'TEXT' && !col.isLocked && !activeTab.isLocked;
           const emptyNpCount = canFillNP
             ? countEmptyGradesInColumns(activeBook, [col.id])
             : 0;
@@ -11143,7 +11288,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           const col = activeTab.columns.find((c) => c.id === headerContextMenu.colId);
           if (col) {
             const canEditGrades =
-              col.type !== 'AVERAGE' && !col.isLocked && !activeTab.isLocked;
+              col.type !== 'AVERAGE' && col.type !== 'TEXT' && !col.isLocked && !activeTab.isLocked;
             const emptyNpCount = canEditGrades
               ? countEmptyGradesInColumns(activeBook, [col.id])
               : 0;
@@ -11176,7 +11321,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             const editableChildColIds = activeTab.isLocked
               ? []
               : childCols
-                  .filter((c) => c.type !== 'AVERAGE' && !c.isLocked)
+                  .filter((c) => c.type !== 'AVERAGE' && c.type !== 'TEXT' && !c.isLocked)
                   .map((c) => c.id);
             const emptyFolderNpCount =
               editableChildColIds.length > 0
@@ -11681,18 +11826,18 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             data-cell-comment-tooltip="true"
             style={{
               position: 'fixed',
-              left: Math.min(window.innerWidth - 316, Math.max(12, cellTooltip.rect.left)),
+              left: Math.min(window.innerWidth - 456, Math.max(12, cellTooltip.rect.left)),
               top:
-                cellTooltip.rect.bottom + 96 < window.innerHeight
+                cellTooltip.rect.bottom + 140 < window.innerHeight
                   ? cellTooltip.rect.bottom + 6
                   : Math.max(12, cellTooltip.rect.top - 8),
               transform:
-                cellTooltip.rect.bottom + 96 < window.innerHeight
+                cellTooltip.rect.bottom + 140 < window.innerHeight
                   ? undefined
                   : 'translateY(-100%)',
               zIndex: 95,
             }}
-            className="max-w-[300px] px-3 py-2 rounded-xl bg-slate-900/95 text-white text-xs font-medium shadow-xl border border-slate-700/80 whitespace-pre-wrap break-normal leading-snug pointer-events-none"
+            className="max-w-[440px] px-3.5 py-2.5 rounded-xl bg-slate-900/95 text-white text-xs font-medium shadow-xl border border-slate-700/80 whitespace-pre-wrap break-normal leading-relaxed pointer-events-none"
           >
             {cellTooltip.text}
           </div>,

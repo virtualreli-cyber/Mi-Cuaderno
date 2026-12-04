@@ -271,7 +271,7 @@ export function buildGradeAdjustmentBatch(options: {
 
   for (const { studentId, columnId } of targets) {
     const col = colMap.get(columnId);
-    if (!col || col.isLocked || col.type === 'AVERAGE') continue;
+    if (!col || col.isLocked || col.type === 'AVERAGE' || col.type === 'TEXT') continue;
 
     const existing = book.cells[cellKey(studentId, col.id)];
     const hasGrade =
@@ -349,7 +349,7 @@ export function buildRestoreOriginalGradeTargets(
 ): Array<{ studentId: string; columnId: string }> {
   return targets.filter(({ studentId, columnId }) => {
     const col = colMap.get(columnId);
-    if (!col || col.isLocked || col.type === 'AVERAGE') return false;
+    if (!col || col.isLocked || col.type === 'AVERAGE' || col.type === 'TEXT') return false;
     return canCellRestoreOriginalGrade(book.cells[cellKey(studentId, col.id)]);
   });
 }
@@ -595,6 +595,7 @@ export function recalculateBook(book: ClassBook, rubrics: RubricEntity[]): Class
 
         const srcCol = colMap.get(srcId);
         if (srcCol) {
+          if (srcCol.type === 'TEXT') continue;
           const srcCell = nextCells[cellKey(st.id, srcId)];
           const srcGrade = srcCell?.grade ?? null;
 
@@ -822,7 +823,9 @@ export function pruneOrphanAverageSources(book: ClassBook): {
   const validIds = new Set<string>();
   for (const tab of book.tabs ?? []) {
     for (const f of tab.folders ?? []) validIds.add(f.id);
-    for (const c of tab.columns ?? []) validIds.add(c.id);
+    for (const c of tab.columns ?? []) {
+      if (c.type !== 'TEXT') validIds.add(c.id);
+    }
   }
 
   let prunedCount = 0;
@@ -878,7 +881,9 @@ export function computeFolderSourceSignature(
 ): string {
   const mode = folder.summaryMode ?? 'ARITHMETIC_MEAN';
   const ignoreEmpty = folder.ignoreEmpty ?? true;
-  const colParts = childCols.map((c) => {
+  const colParts = childCols
+    .filter((c) => c.type !== 'TEXT')
+    .map((c) => {
     const cell = book.cells[cellKey(studentId, c.id)];
     const g = hasCellNumericGrade(cell) ? cell!.grade : '';
     const w = folder.columnWeights?.[c.id] ?? '';
@@ -897,11 +902,14 @@ export function computeFolderFormulaValue(
   book: ClassBook
 ): number | null {
   const ignoreEmpty = folder.ignoreEmpty ?? true;
+  const gradableChildren = childCols.filter((c) => c.type !== 'TEXT');
   const entries: { val: number; norm: number; weight: number }[] = [];
 
-  for (const col of childCols) {
+  for (const col of gradableChildren) {
     const cell = book.cells[cellKey(studentId, col.id)];
-    const w = folder.columnWeights?.[col.id] ?? (childCols.length > 0 ? 100 / childCols.length : 1);
+    const w =
+      folder.columnWeights?.[col.id] ??
+      (gradableChildren.length > 0 ? 100 / gradableChildren.length : 1);
     const span = col.maxValue - col.minValue;
 
     if (cell?.grade === null || cell?.grade === undefined || Number.isNaN(cell.grade)) {
@@ -1026,6 +1034,14 @@ export function computeColumnStats(
   students: StudentEntity[],
   book: ClassBook
 ): ColumnStats {
+  if (col.type === 'TEXT') {
+    let filled = 0;
+    for (const s of students) {
+      if (s.isHidden) continue;
+      if (book.cells[cellKey(s.id, col.id)]?.comment?.trim()) filled += 1;
+    }
+    return { count: filled, avgLabel: '—', passRateLabel: '—' };
+  }
   const vals: number[] = [];
   let passed = 0;
 
@@ -1608,6 +1624,23 @@ export function computeColumnSummaryMetric(
   }
 }
 
+export function computeTextColumnSummaryMetric(
+  metric: ColumnSummaryMetric,
+  comments: Array<string | undefined>
+): string {
+  if (metric === 'NONE') return '';
+  const total = comments.length;
+  const filledCount = comments.filter((c) => Boolean(c && c.trim().length > 0)).length;
+  switch (metric) {
+    case 'FILLED_COUNT':
+      return String(filledCount);
+    case 'EMPTY_COUNT':
+      return String(total - filledCount);
+    default:
+      return '—';
+  }
+}
+
 /**
  * Builds the clipboard payload for copying an ENTIRE column (or folder summary column).
  * ALWAYS sorts ALL active students STRICTLY ALPHABETICALLY BY LAST NAME (Apellidos A-Z),
@@ -1632,6 +1665,14 @@ export function buildAlphabeticalColumnCopyText(
   const lines = alphaStudents.map((st) => {
     if (target.kind === 'COL') {
       const cell = book.cells[cellKey(st.id, target.col.id)];
+      if (target.col.type === 'TEXT') {
+        const cleanText = (cell?.comment ?? '').replace(/\r?\n+/g, ' ').trim();
+        if (cleanText) {
+          nonEmptyCount += 1;
+          return cleanText;
+        }
+        return '';
+      }
       const grade = cell?.grade ?? null;
       if (grade !== null) {
         nonEmptyCount += 1;
@@ -1675,7 +1716,7 @@ export function getEmptyGradeTargetsForColumns(
   for (const tab of book.tabs ?? []) {
     if (tab.isLocked) continue;
     for (const col of tab.columns ?? []) {
-      if (!col.isLocked && col.type !== 'AVERAGE') {
+      if (!col.isLocked && col.type !== 'AVERAGE' && col.type !== 'TEXT') {
         editableCols.set(col.id, col);
       }
     }

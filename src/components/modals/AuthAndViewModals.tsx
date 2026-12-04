@@ -707,9 +707,12 @@ export const ViewSettingsModal: React.FC<{
             <div className="pt-2.5 border-t border-slate-200/80 space-y-2.5">
               <div>
                 <div className="flex justify-between font-semibold text-slate-700 mb-1">
-                  <span>Anchura igual para todas las columnas</span>
+                  <span>Anchura igual para columnas de notas</span>
                   <span className="tabular-nums">{uniformColWidth} px</span>
                 </div>
+                <p className="text-[10.5px] text-slate-500 mb-1.5">
+                  Las columnas de texto / comentarios conservan siempre su propia anchura.
+                </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="range"

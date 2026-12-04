@@ -47,7 +47,7 @@ export function isCellOutdatedForEducamos(
   studentId: string,
   cell: CellEntity | undefined
 ): boolean {
-  if (col.excludeFromEducamos) return false;
+  if (col.type === 'TEXT' || col.excludeFromEducamos) return false;
   if (col.educamos?.status !== 'DONE') return false;
   const snapped = getEducamosSnappedGrade(col, studentId);
   const current = normalizeEducamosGrade(cell?.grade ?? null, col.decimals);
@@ -59,7 +59,7 @@ export function getColumnEducamosSummary(
   students: StudentEntity[],
   cells: Record<string, CellEntity>
 ): EducamosColumnSummary {
-  if (col.excludeFromEducamos) {
+  if (col.type === 'TEXT' || col.excludeFromEducamos) {
     return { state: 'EXCLUDED', dirtyStudents: [], dirtyCount: 0 };
   }
   if (col.educamos?.status !== 'DONE') {

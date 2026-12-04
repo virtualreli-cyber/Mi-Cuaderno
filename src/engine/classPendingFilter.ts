@@ -97,6 +97,7 @@ export function collectClassTabPendingSummary(
   const allStudentSet = new Set<string>();
 
   for (const col of tab.columns ?? []) {
+    if (col.type === 'TEXT') continue;
     const educamosSummary = getColumnEducamosSummary(col, book.students, book.cells);
     const isEducamosPendingCol =
       educamosSummary.state === 'PENDING' && isAutoEducamosCandidate(col);

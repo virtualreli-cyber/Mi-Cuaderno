@@ -253,7 +253,7 @@ export function isCounterColumn(col: ColumnEntity): boolean {
  * - Purely negative/non-positive penalty scales (`maxValue <= 0`) are internal trackers.
  */
 export function isAutoEducamosCandidate(col: ColumnEntity): boolean {
-  if (col.excludeFromEducamos) return false;
+  if (col.type === 'TEXT' || col.excludeFromEducamos) return false;
   if (col.educamos?.status === 'PENDING') return true;
   if (col.type === 'AVERAGE') return false;
   if (isCounterColumn(col)) return false;
@@ -285,7 +285,7 @@ export function compareCoursesAscending(aName: string, bName: string): number {
 }
 
 export function isGradableTaskColumn(col: ColumnEntity): boolean {
-  if (col.type === 'AVERAGE') return false;
+  if (col.type === 'AVERAGE' || col.type === 'TEXT') return false;
   if (isCounterColumn(col)) return false;
   return true;
 }
@@ -445,6 +445,7 @@ export function collectPendingItems(
       }
 
       for (const col of sortedCols) {
+        if (col.type === 'TEXT') continue;
         const folder = col.folderId ? (folderMap.get(col.folderId) ?? null) : null;
         const baseCtx: PendingColumnContext = {
           bookId: book.id,

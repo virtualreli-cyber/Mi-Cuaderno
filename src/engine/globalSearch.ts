@@ -183,7 +183,9 @@ export function buildGlobalSearchIndex(
             ? 'Rúbrica'
             : col.type === 'AVERAGE'
               ? 'Media'
-              : 'Tarea / Nota';
+              : col.type === 'TEXT'
+                ? 'Texto'
+                : 'Tarea / Nota';
         const subParts = [
           book.name,
           tab.title,

@@ -1,4 +1,8 @@
-export type ColumnType = 'NUMERIC' | 'AVERAGE' | 'RUBRIC';
+export type ColumnType = 'NUMERIC' | 'AVERAGE' | 'RUBRIC' | 'TEXT';
+
+export const DEFAULT_TEXT_COLUMN_WIDTH = 380;
+export const MIN_TEXT_COLUMN_WIDTH = 120;
+export const MAX_TEXT_COLUMN_WIDTH = 760;
 
 export type ColumnEditorMode =
   | 'STANDARD'

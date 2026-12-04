@@ -10,20 +10,21 @@ import {
   recalculateBook,
 } from '../engine/gradeMath';
 import { getVerifiedLomloeCriteriaForColumn, inferReligionCurriculumId } from '../engine/lomloe';
-import type {
-  CellEntity,
-  ClassBook,
-  ColumnSummaryMetric,
-  GradebookWorkspace,
-  GroupCategoryDef,
-  LomloeCriterion,
-  LomloeCurriculum,
-  LomloeKeyCompetenceDef,
-  LomloeSpecificCompetence,
-  PendingTaskItem,
-  RubricCriterion,
-  RubricLevel,
-  StudentGroupDef,
+import {
+  DEFAULT_TEXT_COLUMN_WIDTH,
+  type CellEntity,
+  type ClassBook,
+  type ColumnSummaryMetric,
+  type GradebookWorkspace,
+  type GroupCategoryDef,
+  type LomloeCriterion,
+  type LomloeCurriculum,
+  type LomloeKeyCompetenceDef,
+  type LomloeSpecificCompetence,
+  type PendingTaskItem,
+  type RubricCriterion,
+  type RubricLevel,
+  type StudentGroupDef,
 } from '../types/gradebook';
 
 const LOCAL_KEY = 'cuaderno_profesor_v3_workspace';
@@ -255,7 +256,12 @@ function hydrateBook(
         ...c,
         folderId: c.folderId ?? null,
         orderIndex: typeof c.orderIndex === 'number' ? c.orderIndex : cIdx,
-        width: typeof c.width === 'number' ? c.width : 108,
+        width:
+          typeof c.width === 'number'
+            ? c.width
+            : c.type === 'TEXT'
+              ? DEFAULT_TEXT_COLUMN_WIDTH
+              : 108,
         minValue: typeof c.minValue === 'number' ? c.minValue : 0,
         maxValue: typeof c.maxValue === 'number' ? c.maxValue : 10,
         decimals: typeof c.decimals === 'number' ? c.decimals : 2,

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Delete, Eraser, Keyboard, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Check, Copy, Delete, Eraser, Keyboard, Minus, Plus, RotateCcw } from 'lucide-react';
 import { useGradebook } from '../../context/GradebookContext';
 import { getEducamosSnappedGrade, isCellOutdatedForEducamos } from '../../engine/educamos';
 import {
@@ -45,6 +45,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   const [comment, setComment] = useState('');
   const [replaceOnFirstKey, setReplaceOnFirstKey] = useState(false);
   const [showTouchKeyboard, setShowTouchKeyboard] = useState(false);
+  const [copiedText, setCopiedText] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const selectOnMouseUpRef = useRef(false);
   const commentRef = useRef<HTMLTextAreaElement>(null);
@@ -58,8 +59,22 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
     setComment(cell?.comment ?? '');
     setReplaceOnFirstKey(hasGrade);
     setShowTouchKeyboard(false);
+    setCopiedText(false);
     if (!device.isTouch) {
       requestAnimationFrame(() => {
+        if (column.type === 'TEXT') {
+          const ta = commentRef.current;
+          if (ta) {
+            ta.focus();
+            const len = ta.value.length;
+            try {
+              ta.setSelectionRange(len, len);
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
         const el = inputRef.current;
         if (el && document.activeElement === el) {
           el.select();
@@ -83,7 +98,7 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   });
 
   useEffect(() => {
-    if (!open || !student || !column) return;
+    if (!open || !student || !column || column.type === 'TEXT') return;
 
     const routeCharToComment = (ch: string) => {
       const textarea = commentRef.current;
@@ -160,6 +175,129 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   }, [open, student, column, device.isTouch, showTouchKeyboard]);
 
   if (!student || !column) return null;
+
+  if (column.type === 'TEXT') {
+    const handleSaveText = (e: React.FormEvent) => {
+      e.preventDefault();
+      setCellData(student.id, column.id, null, comment, { bookId });
+      onClose();
+    };
+
+    const handleCopyComment = async () => {
+      const clean = comment.trim();
+      if (!clean) return;
+      try {
+        await navigator.clipboard.writeText(clean);
+        setCopiedText(true);
+        window.setTimeout(() => setCopiedText(false), 1800);
+      } catch {
+        // ignore clipboard fallback
+      }
+    };
+
+    return (
+      <Modal
+        open={open}
+        onClose={onClose}
+        title={`${student.lastName}, ${student.firstName}`}
+        subtitle={`Columna de texto: ${column.title}`}
+        maxWidthClass="w-[min(580px,95vw)]"
+      >
+        <form ref={formRef} onSubmit={handleSaveText} className="p-4 space-y-3.5 text-xs">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="cell-edit-text-only-input"
+                className="font-semibold text-slate-700"
+              >
+                Comentario / Observación (no cuenta para nota)
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {comment.trim().length} car.
+                </span>
+                {comment.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyComment}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                      copiedText
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-slate-50 border-slate-200 hover:bg-blue-50 hover:border-blue-300 text-slate-700 hover:text-blue-800'
+                    }`}
+                  >
+                    {copiedText ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copiar</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <textarea
+              ref={commentRef}
+              id="cell-edit-text-only-input"
+              rows={6}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  e.preventDefault();
+                  formRef.current?.requestSubmit();
+                }
+              }}
+              placeholder="Escribe aquí el comentario de evaluación u observación para este alumno..."
+              style={{ fieldSizing: 'content' } as React.CSSProperties}
+              className="w-full min-h-[140px] max-h-[52dvh] border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm leading-relaxed bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500/35 focus:border-teal-500 resize-y"
+            />
+            <div className="text-[11px] text-slate-400">
+              Pulsa <kbd className="px-1 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px]">Ctrl/⌘ + Enter</kbd> para guardar.
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-2.5 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => {
+                clearCell(student.id, column.id, bookId);
+                onClose();
+              }}
+              className="px-3 py-1.5 rounded-xl text-rose-600 hover:bg-rose-50 font-semibold flex items-center gap-1.5"
+            >
+              <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Vaciar texto</span>
+            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-medium"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 rounded-xl bg-teal-600 text-white font-semibold hover:bg-teal-700 flex items-center gap-1.5"
+              >
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Guardar</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
 
   const currentCell = targetBook?.cells[cellKey(student.id, column.id)];
   const currentNumericGrade =

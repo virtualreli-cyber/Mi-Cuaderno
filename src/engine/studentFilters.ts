@@ -308,6 +308,17 @@ export function studentMatchesColumnCriterion(
   criterion: ColumnFilterCriterion
 ): boolean {
   const cell = book.cells[cellKey(studentId, col.id)];
+  if (col.type === 'TEXT') {
+    const hasText = Boolean(cell?.comment && cell.comment.trim().length > 0);
+    switch (criterion) {
+      case 'EMPTY':
+        return !hasText;
+      case 'WITH_COMMENT':
+        return hasText;
+      default:
+        return false;
+    }
+  }
   const grade = cell?.grade ?? null;
 
   switch (criterion) {
@@ -370,6 +381,12 @@ export function countColumnFilterMatches(
   for (const st of students) {
     if (st.isHidden) continue;
     const cell = book.cells[cellKey(st.id, col.id)];
+    if (col.type === 'TEXT') {
+      const hasText = Boolean(cell?.comment && cell.comment.trim().length > 0);
+      if (hasText) counts.WITH_COMMENT += 1;
+      else counts.EMPTY += 1;
+      continue;
+    }
     const grade = cell?.grade ?? null;
     if (grade === null) {
       counts.EMPTY += 1;

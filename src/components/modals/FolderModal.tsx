@@ -101,7 +101,7 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
   const editableChildColIds = useMemo(() => {
     if (!currentTab || currentTab.isLocked) return [];
     return childCols
-      .filter((c) => c.type !== 'AVERAGE' && !c.isLocked)
+      .filter((c) => c.type !== 'AVERAGE' && c.type !== 'TEXT' && !c.isLocked)
       .map((c) => c.id);
   }, [currentTab, childCols]);
 

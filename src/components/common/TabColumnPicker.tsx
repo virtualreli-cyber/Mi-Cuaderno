@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
+  FileText,
   Folder,
   LayoutGrid,
   Pencil,
@@ -20,6 +21,8 @@ export interface TabColumnPickerProps {
   tabs: TabEntity[];
   activeTabId?: string | null;
   excludeColumnId?: string;
+  /** Exclude TEXT-only columns (e.g. when picking numeric sources for AVERAGE formulas) */
+  excludeTextColumns?: boolean;
   /** True when folders themselves can be selected as sources (e.g. AVERAGE formulas) */
   allowFolders?: boolean;
   selectedIds: string[];
@@ -56,6 +59,13 @@ function getColTypeBadge(col: ColumnEntity): {
       Icon: Calculator,
     };
   }
+  if (col.type === 'TEXT') {
+    return {
+      label: 'Texto',
+      className: 'bg-teal-50 text-teal-800 border-teal-200/80',
+      Icon: FileText,
+    };
+  }
   return {
     label: col.editorMode && col.editorMode !== 'STANDARD' ? 'Contador' : 'Nota',
     className: 'bg-slate-100 text-slate-600 border-slate-200/80',
@@ -67,6 +77,7 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
   tabs,
   activeTabId = null,
   excludeColumnId,
+  excludeTextColumns = false,
   allowFolders = false,
   selectedIds,
   onToggleId,
@@ -92,9 +103,11 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
 
     return sortedTabs.map((tab) => {
       const folderMap = new Map(tab.folders.map((f) => [f.id, f] as const));
+      const isAllowedCol = (c: ColumnEntity) =>
+        c.id !== excludeColumnId && (!excludeTextColumns || c.type !== 'TEXT');
       const colMap = new Map(
         tab.columns
-          .filter((c) => c.id !== excludeColumnId)
+          .filter(isAllowedCol)
           .map((c) => [c.id, c] as const)
       );
       const order = getCanonicalItemOrder(tab);
@@ -105,7 +118,7 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
       const pushFolder = (folder: FolderEntity) => {
         seenFolders.add(folder.id);
         const childCols = tab.columns
-          .filter((c) => c.folderId === folder.id && c.id !== excludeColumnId)
+          .filter((c) => c.folderId === folder.id && isAllowedCol(c))
           .sort((a, b) => a.orderIndex - b.orderIndex);
         childCols.forEach((c) => seenCols.add(c.id));
         if (allowFolders || childCols.length > 0) {
@@ -131,7 +144,7 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
         if (!seenFolders.has(f.id)) pushFolder(f);
       }
       for (const c of tab.columns) {
-        if (c.id === excludeColumnId || seenCols.has(c.id)) continue;
+        if (!isAllowedCol(c) || seenCols.has(c.id)) continue;
         seenCols.add(c.id);
         items.push({ kind: 'COL', col: c });
       }
@@ -188,7 +201,7 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
         weightInTab,
       };
     });
-  }, [sortedTabs, excludeColumnId, allowFolders, searchQuery, selectedSet, weights]);
+  }, [sortedTabs, excludeColumnId, excludeTextColumns, allowFolders, searchQuery, selectedSet, weights]);
 
   // Fast metadata map for selected chips bar
   const itemMetaMap = useMemo(() => {

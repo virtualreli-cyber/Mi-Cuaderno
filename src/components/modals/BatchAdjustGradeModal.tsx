@@ -83,7 +83,7 @@ export const BatchAdjustGradeModal: React.FC<BatchAdjustGradeModalProps> = ({
 
     for (const { studentId, columnId } of targetState.targets) {
       const col = colMap.get(columnId);
-      if (!col || col.isLocked || col.type === 'AVERAGE') continue;
+      if (!col || col.isLocked || col.type === 'AVERAGE' || col.type === 'TEXT') continue;
       distinctColIds.add(col.id);
       const cell = book.cells[cellKey(studentId, col.id)];
       const hasGrade =

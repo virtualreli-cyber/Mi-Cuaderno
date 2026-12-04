@@ -118,6 +118,8 @@ import {
 } from '../services/localBackup';
 import {
   cellKey,
+  MAX_TEXT_COLUMN_WIDTH,
+  MIN_TEXT_COLUMN_WIDTH,
   type CellEntity,
   type ClassBook,
   type ColumnEntity,
@@ -2511,14 +2513,18 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
 
   const resizeColumn = useCallback<GradebookContextValue['resizeColumn']>(
     (columnId, width) => {
-      const clamped = Math.max(36, Math.min(360, Math.round(width)));
       const before = !aspectTxBeforeRef.current ? captureAspectSnapshot(workspaceRef.current) : null;
       mutateActiveBook(
         (book) => ({
           ...book,
           tabs: book.tabs.map((t) => ({
             ...t,
-            columns: t.columns.map((c) => (c.id === columnId ? { ...c, width: clamped } : c)),
+            columns: t.columns.map((c) => {
+              if (c.id !== columnId) return c;
+              const minW = c.type === 'TEXT' ? MIN_TEXT_COLUMN_WIDTH : 36;
+              const maxW = c.type === 'TEXT' ? MAX_TEXT_COLUMN_WIDTH : 360;
+              return { ...c, width: Math.max(minW, Math.min(maxW, Math.round(width))) };
+            }),
           })),
         }),
         false
@@ -2731,7 +2737,12 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
             ...book,
             tabs: book.tabs.map((t) =>
               scope === 'ALL' || scope === 'BOOK' || t.id === tabId
-                ? { ...t, columns: t.columns.map((c) => ({ ...c, width: clamped })) }
+                ? {
+                    ...t,
+                    columns: t.columns.map((c) =>
+                      c.type === 'TEXT' ? c : { ...c, width: clamped }
+                    ),
+                  }
                 : t
             ),
           };
@@ -3648,6 +3659,18 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     if (col) {
       if (col.isLocked || col.type === 'AVERAGE') return;
 
+      if (col.type === 'TEXT') {
+        if (!cleanComment) {
+          delete nextCells[k];
+        } else {
+          nextCells[k] = {
+            grade: null,
+            comment: cleanComment,
+          };
+        }
+        return;
+      }
+
       const prevPending =
         !options?.clearPendingAdjustment &&
         typeof prev?.pendingAdjustment === 'number' &&
@@ -4136,7 +4159,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
 
           for (const { studentId, columnId } of targets) {
             const col = colMap.get(columnId);
-            if (!col || col.isLocked || col.type === 'AVERAGE') continue;
+            if (!col || col.isLocked || col.type === 'AVERAGE' || col.type === 'TEXT') continue;
             const k = cellKey(studentId, col.id);
             const prev = nextCells[k];
             if (!prev) continue;
