@@ -47,6 +47,7 @@ import {
   ensureGroupCategories,
   fillColumnsEmptyWithNP,
   getEffectiveBookGroups,
+  getStudentActiveGroup,
   makeId,
   normalizeRubricLevels,
   pruneOrphanAverageSources,
@@ -116,6 +117,7 @@ import {
 } from '../services/localBackup';
 import {
   cellKey,
+  type CellEntity,
   type ClassBook,
   type ColumnEntity,
   type ColumnSummaryMetric,
@@ -425,6 +427,16 @@ interface GradebookContextValue {
   }) => { columnId: string; writtenCount: number } | null;
   restoreFolderCellCalculation: (studentId: string, folderId: string, bookId?: string) => void;
   restoreFolderCalculation: (folderId: string) => number;
+  restoreRubricCellCalculation: (studentId: string, columnId: string, bookId?: string) => void;
+  setCellPendingIgnore: (
+    studentId: string,
+    targetId: string,
+    patch: {
+      ignorePendingIncompleteRubric?: boolean;
+      ignorePendingManualOverride?: boolean;
+    },
+    bookId?: string
+  ) => void;
   recalculateActiveBook: () => void;
 
   // Rubrics CRUD
@@ -1158,6 +1170,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!targetTab) return prev;
 
         // Automatically expand folder if the target column is inside a collapsed folder
+        // and uncollapse group if target student belongs to a collapsed group
         let nextClasses = prev.classes;
         const folderIdToOpen =
           target.folderId ??
@@ -1165,27 +1178,51 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ? targetTab.columns.find((c) => c.id === target.columnId)?.folderId ?? null
             : null);
 
-        if (folderIdToOpen) {
-          const targetFolder = targetTab.folders.find((f) => f.id === folderIdToOpen);
-          if (targetFolder?.isCollapsed) {
-            nextClasses = prev.classes.map((c) =>
-              c.id !== target.bookId
-                ? c
-                : {
-                    ...c,
-                    tabs: c.tabs.map((t) =>
-                      t.id !== targetTab.id
-                        ? t
-                        : {
-                            ...t,
-                            folders: t.folders.map((f) =>
-                              f.id === folderIdToOpen ? { ...f, isCollapsed: false } : f
-                            ),
-                          }
-                    ),
-                  }
-            );
-          }
+        const targetStudent = target.studentId
+          ? targetClass.students.find((s) => s.id === target.studentId)
+          : undefined;
+        const studentGroupKey =
+          targetStudent && targetClass.groupByGroups
+            ? (getStudentActiveGroup(targetStudent, targetClass) ?? '__unassigned__')
+            : null;
+        const needsGroupUncollapse =
+          Boolean(studentGroupKey) &&
+          Boolean(targetClass.collapsedGroups?.includes(studentGroupKey!));
+
+        const targetFolder = folderIdToOpen
+          ? targetTab.folders.find((f) => f.id === folderIdToOpen)
+          : undefined;
+        const needsFolderOpen = Boolean(targetFolder?.isCollapsed);
+
+        if (needsFolderOpen || needsGroupUncollapse) {
+          nextClasses = prev.classes.map((c) =>
+            c.id !== target.bookId
+              ? c
+              : {
+                  ...c,
+                  ...(needsGroupUncollapse
+                    ? {
+                        collapsedGroups: (c.collapsedGroups ?? []).filter(
+                          (g) => g !== studentGroupKey
+                        ),
+                      }
+                    : {}),
+                  ...(needsFolderOpen
+                    ? {
+                        tabs: c.tabs.map((t) =>
+                          t.id !== targetTab.id
+                            ? t
+                            : {
+                                ...t,
+                                folders: t.folders.map((f) =>
+                                  f.id === folderIdToOpen ? { ...f, isCollapsed: false } : f
+                                ),
+                              }
+                        ),
+                      }
+                    : {}),
+                }
+          );
         }
 
         return {
@@ -3635,6 +3672,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
               pendingAdjustment: nextPending,
               appliedAdjustment: prev?.appliedAdjustment,
               preAdjustmentGrade: prev?.preAdjustmentGrade,
+              ...(prev?.ignorePendingIncompleteRubric ? { ignorePendingIncompleteRubric: true } : {}),
+              ...(prev?.ignorePendingManualOverride ? { ignorePendingManualOverride: true } : {}),
             };
           }
         } else if (targetGrade !== null) {
@@ -3730,6 +3769,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
           manualOverride: prev?.manualOverride,
           manualSourceSignature: prev?.manualSourceSignature,
           autoRecalcNotice: prev?.autoRecalcNotice,
+          ...(prev?.ignorePendingManualOverride ? { ignorePendingManualOverride: true } : {}),
         };
       }
     } else if (targetGrade !== null) {
@@ -3814,6 +3854,10 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
               ? prev.pendingAdjustment
               : undefined;
 
+          const selectionsUnchanged =
+            JSON.stringify(prev?.rubricEval?.selections ?? {}) ===
+            JSON.stringify(rubricEval.selections ?? {});
+
           if (!hasSelections && !cleanComment && !keepManual && !keepPending) {
             delete nextCells[k];
           } else {
@@ -3823,6 +3867,12 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
               rubricEval,
               manualOverride: keepManual ? prev?.manualOverride : undefined,
               ...(keepPending ? { pendingAdjustment: keepPending } : {}),
+              ...(keepManual && prev?.ignorePendingManualOverride
+                ? { ignorePendingManualOverride: true }
+                : {}),
+              ...(selectionsUnchanged && prev?.ignorePendingIncompleteRubric
+                ? { ignorePendingIncompleteRubric: true }
+                : {}),
             };
           }
           return recalculateBook({ ...book, cells: nextCells }, ws.rubrics);
@@ -4315,6 +4365,86 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
       return preview.restoredCount;
     },
     [mutateActiveBook]
+  );
+
+  const restoreRubricCellCalculation = useCallback<
+    GradebookContextValue['restoreRubricCellCalculation']
+  >(
+    (studentId, columnId, bookId) => {
+      mutateBookById(
+        bookId,
+        (book, curWs) => {
+          const k = cellKey(studentId, columnId);
+          const prev = book.cells[k];
+          if (!prev?.manualOverride) return book;
+          const nextCells = { ...book.cells };
+          const hasSelections = Boolean(
+            prev.rubricEval && Object.keys(prev.rubricEval.selections ?? {}).length > 0
+          );
+          const cleanComment = (prev.comment ?? '').trim();
+          const keepPending =
+            typeof prev.pendingAdjustment === 'number' && prev.pendingAdjustment !== 0
+              ? prev.pendingAdjustment
+              : undefined;
+
+          if (!hasSelections && !cleanComment && !keepPending) {
+            delete nextCells[k];
+          } else {
+            nextCells[k] = {
+              grade: null,
+              comment: cleanComment,
+              ...(prev.rubricEval ? { rubricEval: prev.rubricEval } : {}),
+              ...(keepPending ? { pendingAdjustment: keepPending } : {}),
+              ...(prev.ignorePendingIncompleteRubric ? { ignorePendingIncompleteRubric: true } : {}),
+            };
+          }
+          return recalculateBook({ ...book, cells: nextCells }, curWs.rubrics);
+        },
+        true,
+        { studentId, columnId }
+      );
+    },
+    [mutateBookById]
+  );
+
+  const setCellPendingIgnore = useCallback<GradebookContextValue['setCellPendingIgnore']>(
+    (studentId, rawTargetId, patch, bookId) => {
+      const targetId = normalizeCellTargetId(rawTargetId);
+      mutateBookById(
+        bookId,
+        (book) => {
+          const k = cellKey(studentId, targetId);
+          const prev = book.cells[k];
+          if (!prev) return book;
+          const nextCell: CellEntity = {
+            ...prev,
+            ...(patch.ignorePendingIncompleteRubric !== undefined
+              ? {
+                  ignorePendingIncompleteRubric: patch.ignorePendingIncompleteRubric
+                    ? true
+                    : undefined,
+                }
+              : {}),
+            ...(patch.ignorePendingManualOverride !== undefined
+              ? {
+                  ignorePendingManualOverride: patch.ignorePendingManualOverride
+                    ? true
+                    : undefined,
+                }
+              : {}),
+          };
+          return {
+            ...book,
+            cells: {
+              ...book.cells,
+              [k]: nextCell,
+            },
+          };
+        },
+        true
+      );
+    },
+    [mutateBookById]
   );
 
   const recalculateActiveBook = useCallback(() => {
@@ -4928,6 +5058,8 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     importGradesToBookColumn,
     restoreFolderCellCalculation,
     restoreFolderCalculation,
+    restoreRubricCellCalculation,
+    setCellPendingIgnore,
     recalculateActiveBook,
     saveRubric,
     deleteRubric,

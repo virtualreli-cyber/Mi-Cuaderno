@@ -139,6 +139,8 @@ function hydrateCells(rawCells: Record<string, CellEntity> | undefined): Record<
         typeof cell.preAdjustmentGrade === 'number' && Number.isFinite(cell.preAdjustmentGrade)
           ? cell.preAdjustmentGrade
           : undefined,
+      ignorePendingIncompleteRubric: cell.ignorePendingIncompleteRubric ? true : undefined,
+      ignorePendingManualOverride: cell.ignorePendingManualOverride ? true : undefined,
     };
   }
   return out;
@@ -293,6 +295,7 @@ function hydrateBook(
             : undefined,
         excludeFromEducamos: c.excludeFromEducamos ? true : undefined,
         ignorePendingMissing: c.ignorePendingMissing ? true : undefined,
+        ignorePendingIncompleteRubric: c.ignorePendingIncompleteRubric ? true : undefined,
         averageConfig:
           c.type === 'AVERAGE'
             ? {

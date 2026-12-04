@@ -260,4 +260,103 @@ describe('pendingItems engine', () => {
       '1º BAC · Ribarroja',
     ]);
   });
+
+  it('supports ignoring incomplete rubrics per student cell or per entire column with muted restore lists', () => {
+    const ws = makeMinimalWorkspace();
+    const book = ws.classes[0];
+    const tab = book.tabs[0];
+    const [st0, st1] = book.students;
+    const rubCol = tab.columns.find((c) => c.type === 'RUBRIC')!;
+    const rubric = DEFAULT_RUBRICS.find((r) => r.id === rubCol.rubricId) ?? DEFAULT_RUBRICS[0];
+
+    // Both st0 and st1 have partial rubrics (1/3 criteria)
+    book.cells[cellKey(st0.id, rubCol.id)] = {
+      grade: null,
+      comment: '',
+      rubricEval: {
+        rubricId: rubric.id,
+        selections: { [rubric.criteria[0].id]: { levelId: rubric.levels[3].id } },
+      },
+    };
+    book.cells[cellKey(st1.id, rubCol.id)] = {
+      grade: null,
+      comment: '',
+      rubricEval: {
+        rubricId: rubric.id,
+        selections: { [rubric.criteria[1].id]: { levelId: rubric.levels[2].id } },
+      },
+    };
+    ws.classes[0] = recalculateBook(book, ws.rubrics);
+
+    const initial = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(initial.incompleteRubrics).toHaveLength(1);
+    expect(initial.incompleteRubrics[0].incompleteStudents).toHaveLength(2);
+
+    // 1. Ignore just st0's cell
+    ws.classes[0].cells[cellKey(st0.id, rubCol.id)].ignorePendingIncompleteRubric = true;
+    const afterCellMute = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(afterCellMute.incompleteRubrics).toHaveLength(1);
+    expect(afterCellMute.incompleteRubrics[0].incompleteStudents.map((s) => s.student.id)).toEqual([
+      st1.id,
+    ]);
+    expect(afterCellMute.mutedIncompleteRubricCells).toHaveLength(1);
+    expect(afterCellMute.mutedIncompleteRubricCells[0].student.id).toBe(st0.id);
+
+    // 2. Ignore entire rubric column
+    const liveRubCol = ws.classes[0].tabs[0].columns.find((c) => c.id === rubCol.id)!;
+    liveRubCol.ignorePendingIncompleteRubric = true;
+    const afterColMute = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(afterColMute.incompleteRubrics).toHaveLength(0);
+    expect(afterColMute.mutedIncompleteRubricColumns).toHaveLength(1);
+    expect(afterColMute.mutedIncompleteRubricColumns[0].incompleteCount).toBe(2);
+  });
+
+  it('surfaces manual grade overrides on folders and rubrics in alerts and allows hiding them while preserving the manual grade', () => {
+    const ws = makeMinimalWorkspace();
+    const book = ws.classes[0];
+    const tab = book.tabs[0];
+    const [st0, st1] = book.students;
+    const folder = tab.folders[0];
+    const childCol = tab.columns.find((c) => c.folderId === folder.id)!;
+    const rubCol = tab.columns.find((c) => c.type === 'RUBRIC')!;
+    const rubric = DEFAULT_RUBRICS.find((r) => r.id === rubCol.rubricId) ?? DEFAULT_RUBRICS[0];
+
+    // Child grade so folder computed value is 6.00, manually overridden to 7.50
+    book.cells[cellKey(st0.id, childCol.id)] = { grade: 6, comment: '' };
+    book.cells[cellKey(st0.id, folder.id)] = {
+      grade: 7.5,
+      comment: 'Subida manual',
+      manualOverride: true,
+    };
+
+    // Rubric cell with manual override
+    book.cells[cellKey(st1.id, rubCol.id)] = {
+      grade: 8.25,
+      comment: '',
+      manualOverride: true,
+      rubricEval: {
+        rubricId: rubric.id,
+        selections: { [rubric.criteria[0].id]: { levelId: rubric.levels[3].id } },
+      },
+    };
+    ws.classes[0] = recalculateBook(book, ws.rubrics);
+
+    const beforeHide = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    const manualAlerts = beforeHide.alerts.filter((a) => a.kind === 'MANUAL_OVERRIDE');
+    expect(manualAlerts).toHaveLength(2);
+    const folderAlert = manualAlerts.find((a) => a.targetKind === 'FOLDER')!;
+    expect(folderAlert.manualGrade).toBe(7.5);
+    expect(folderAlert.computedGrade).toBe(6);
+    expect(beforeHide.mutedManualOverrideCells).toHaveLength(0);
+
+    // Hide both manual override alerts without erasing manualOverride or manual grades
+    ws.classes[0].cells[cellKey(st0.id, folder.id)].ignorePendingManualOverride = true;
+    ws.classes[0].cells[cellKey(st1.id, rubCol.id)].ignorePendingManualOverride = true;
+
+    const afterHide = collectPendingItems(ws, { todayISO: '2026-12-01' });
+    expect(afterHide.alerts.filter((a) => a.kind === 'MANUAL_OVERRIDE')).toHaveLength(0);
+    expect(afterHide.mutedManualOverrideCells).toHaveLength(2);
+    expect(ws.classes[0].cells[cellKey(st0.id, folder.id)].grade).toBe(7.5);
+    expect(ws.classes[0].cells[cellKey(st0.id, folder.id)].manualOverride).toBe(true);
+  });
 });

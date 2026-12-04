@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import { createSeedWorkspace, DEFAULT_RUBRICS } from '../../data/seedData';
+import { createEducamosDoneTracking } from '../educamos';
+import { recalculateBook } from '../gradeMath';
+import { collectClassTabPendingSummary } from '../classPendingFilter';
+import { cellKey } from '../../types/gradebook';
+
+describe('classPendingFilter engine', () => {
+  it('filters and identifies exact cells for EDUCAMOS_OUTDATED, EDUCAMOS_PENDING, MISSING_OR_INCOMPLETE, and ALL', () => {
+    const ws = createSeedWorkspace();
+    const book = structuredClone(ws.classes[0]);
+    book.cells = {};
+    const tab = book.tabs[0];
+    const [st0, st1, st2] = book.students;
+
+    const numCols = tab.columns.filter((c) => c.type === 'NUMERIC');
+    const outdatedCol = numCols[0];
+    const pendingUploadCol = numCols[1];
+    const rubCol = tab.columns.find((c) => c.type === 'RUBRIC')!;
+    const rubric = DEFAULT_RUBRICS.find((r) => r.id === rubCol.rubricId) ?? DEFAULT_RUBRICS[0];
+
+    // Setup outdatedCol: mark DONE with st0=7, st1=8, then change st0 to 9 -> only st0 is outdated
+    book.cells[cellKey(st0.id, outdatedCol.id)] = { grade: 7, comment: '' };
+    book.cells[cellKey(st1.id, outdatedCol.id)] = { grade: 8, comment: '' };
+    book.cells[cellKey(st2.id, outdatedCol.id)] = { grade: 6, comment: '' };
+    for (const s of book.students.slice(3)) {
+      book.cells[cellKey(s.id, outdatedCol.id)] = { grade: 5, comment: '' };
+    }
+    outdatedCol.educamos = createEducamosDoneTracking(outdatedCol, book.students, book.cells);
+    book.cells[cellKey(st0.id, outdatedCol.id)] = { grade: 9, comment: '' };
+
+    // Setup pendingUploadCol: grade st1 (8) & st2 (5), leave rest empty ->
+    // st1 & st2 are EDUCAMOS_PENDING, remaining students are MISSING_OR_INCOMPLETE
+    book.cells[cellKey(st1.id, pendingUploadCol.id)] = { grade: 8, comment: '' };
+    book.cells[cellKey(st2.id, pendingUploadCol.id)] = { grade: 5, comment: '' };
+
+    // Setup rubCol: st1 partial (1/3 criteria), others not started yet (gradedCount = 1 so others missing!)
+    book.cells[cellKey(st1.id, rubCol.id)] = {
+      grade: null,
+      comment: '',
+      rubricEval: {
+        rubricId: rubric.id,
+        selections: { [rubric.criteria[0].id]: { levelId: rubric.levels[2].id } },
+      },
+    };
+
+    const recalcBook = recalculateBook(book, ws.rubrics);
+    const liveTab = recalcBook.tabs[0];
+
+    // 1. EDUCAMOS_OUTDATED -> only st0 in outdatedCol
+    const outdatedRes = collectClassTabPendingSummary(
+      recalcBook,
+      liveTab,
+      ws.rubrics,
+      'EDUCAMOS_OUTDATED'
+    );
+    expect(Array.from(outdatedRes.matchedStudentIds)).toEqual([st0.id]);
+    expect(Array.from(outdatedRes.matchedCellKeys)).toEqual([cellKey(st0.id, outdatedCol.id)]);
+
+    // 2. EDUCAMOS_PENDING -> st1 & st2 in pendingUploadCol, plus st1 in rubCol (has grade from partial rubric!)
+    const uploadRes = collectClassTabPendingSummary(
+      recalcBook,
+      liveTab,
+      ws.rubrics,
+      'EDUCAMOS_PENDING'
+    );
+    expect(uploadRes.matchedStudentIds.has(st1.id)).toBe(true);
+    expect(uploadRes.matchedStudentIds.has(st2.id)).toBe(true);
+    expect(uploadRes.matchedStudentIds.has(st0.id)).toBe(false);
+    expect(uploadRes.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(true);
+    expect(uploadRes.matchedCellKeys.has(cellKey(st2.id, pendingUploadCol.id))).toBe(true);
+
+    // 3. MISSING_OR_INCOMPLETE -> st0 missing in pendingUploadCol & rubCol; st1 partial rubric in rubCol
+    const missingRes = collectClassTabPendingSummary(
+      recalcBook,
+      liveTab,
+      ws.rubrics,
+      'MISSING_OR_INCOMPLETE'
+    );
+    expect(missingRes.matchedCellKeys.has(cellKey(st0.id, pendingUploadCol.id))).toBe(true);
+    expect(missingRes.matchedCellKeys.has(cellKey(st1.id, rubCol.id))).toBe(true);
+    expect(missingRes.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(false);
+
+    // 4. ALL -> includes all of the above
+    const allRes = collectClassTabPendingSummary(recalcBook, liveTab, ws.rubrics, 'ALL');
+    expect(allRes.counts.outdatedCells).toBe(1);
+    expect(allRes.counts.educamosPendingCells).toBe(3); // st1, st2 in pendingUploadCol + st1 in rubCol
+    expect(allRes.matchedCellKeys.has(cellKey(st0.id, outdatedCol.id))).toBe(true);
+    expect(allRes.matchedCellKeys.has(cellKey(st1.id, pendingUploadCol.id))).toBe(true);
+  });
+
+  it('tracks collapsed folder summary cells when a child column has pending items', () => {
+    const ws = createSeedWorkspace();
+    const book = structuredClone(ws.classes[0]);
+    book.cells = {};
+    const tab = book.tabs[0];
+    const folder = tab.folders[0];
+    folder.isCollapsed = true;
+    const childCol = tab.columns.find((c) => c.folderId === folder.id)!;
+    const [st0, st1] = book.students;
+
+    book.cells[cellKey(st0.id, childCol.id)] = { grade: 8, comment: '' };
+    const res = collectClassTabPendingSummary(book, tab, ws.rubrics, 'MISSING_OR_INCOMPLETE');
+    expect(res.matchedCollapsedFolderKeys.has(`${st1.id}::folder:${folder.id}`)).toBe(true);
+    expect(res.matchedCollapsedFolderKeys.has(`${st0.id}::folder:${folder.id}`)).toBe(false);
+  });
+});

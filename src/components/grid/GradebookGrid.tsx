@@ -24,6 +24,7 @@ import {
   ChevronsDown,
   ChevronsLeft,
   ChevronsRight,
+  ClipboardCheck,
   Copy,
   Eraser,
   EyeOff,
@@ -101,6 +102,10 @@ import {
   resolveColumnLomloeSummary,
 } from '../../engine/lomloe';
 import { getTabDisplayOrder, type DragItemPayload } from '../../engine/tabLayout';
+import type {
+  ClassPendingFilterMode,
+  ClassPendingTabSummary,
+} from '../../engine/classPendingFilter';
 import {
   applyStudentFilterToGrid,
   clearRulesForTarget,
@@ -158,6 +163,9 @@ import {
 
 interface GradebookGridProps {
   searchQuery: string;
+  classPendingFilter?: ClassPendingFilterMode;
+  classPendingSummary?: ClassPendingTabSummary;
+  onChangeClassPendingFilter?: (mode: ClassPendingFilterMode) => void;
   onEditStudent: (student: StudentEntity) => void;
   onNewStudent: () => void;
   onOpenBulkStudents?: () => void;
@@ -285,6 +293,9 @@ GradebookZoomBar.displayName = 'GradebookZoomBar';
 
 export const GradebookGrid: React.FC<GradebookGridProps> = ({
   searchQuery,
+  classPendingFilter = 'NONE',
+  classPendingSummary,
+  onChangeClassPendingFilter,
   onEditStudent,
   onNewStudent,
   onOpenBulkStudents,
@@ -1072,6 +1083,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     setStudentPickerAnchor(null);
   }, []);
 
+  const isClassPendingActive = classPendingFilter !== 'NONE';
+
   // Filtered, sorted & optionally grouped students + group categories
   const { groupBuckets, visibleStudents, effectiveGroups, groupCategories, activeGroupCategory } =
     useMemo(() => {
@@ -1091,15 +1104,68 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         activeTab,
         effectiveStudentFilter
       );
+      let finalBuckets = filteredGrid.groups;
+      let finalVisible = filteredGrid.visibleStudents;
+
+      if (isClassPendingActive && classPendingSummary) {
+        const matchedIds = classPendingSummary.matchedStudentIds;
+        const expandedBuckets = finalBuckets
+          .map((bucket) => ({
+            ...bucket,
+            isCollapsed: false,
+            students: bucket.students.filter((st) => matchedIds.has(st.id)),
+          }))
+          .filter((bucket) => !activeBook.groupByGroups || bucket.students.length > 0);
+        finalBuckets = expandedBuckets;
+        finalVisible = expandedBuckets.flatMap((b) => b.students);
+      }
+
       const { categories, activeCategory } = ensureGroupCategories(activeBook);
       return {
-        groupBuckets: filteredGrid.groups,
-        visibleStudents: filteredGrid.visibleStudents,
+        groupBuckets: finalBuckets,
+        visibleStudents: finalVisible,
         effectiveGroups: getEffectiveBookGroups(activeBook),
         groupCategories: categories,
         activeGroupCategory: activeCategory,
       };
-    }, [activeBook, activeTab, searchQuery, effectiveStudentFilter]);
+    }, [
+      activeBook,
+      activeTab,
+      searchQuery,
+      effectiveStudentFilter,
+      isClassPendingActive,
+      classPendingSummary,
+    ]);
+
+  const prevSearchAndFilterRef = useRef<{
+    searchQuery: string;
+    filterKey: string;
+    pendingFilter: ClassPendingFilterMode;
+  } | null>(null);
+
+  // Reset vertical scroll to the first row whenever search or student/pending filter changes
+  const effectiveFilterKey = useMemo(
+    () => JSON.stringify(effectiveStudentFilter),
+    [effectiveStudentFilter]
+  );
+  useLayoutEffect(() => {
+    const prev = prevSearchAndFilterRef.current;
+    prevSearchAndFilterRef.current = {
+      searchQuery,
+      filterKey: effectiveFilterKey,
+      pendingFilter: classPendingFilter,
+    };
+    if (!prev) return;
+    if (
+      prev.searchQuery !== searchQuery ||
+      prev.filterKey !== effectiveFilterKey ||
+      prev.pendingFilter !== classPendingFilter
+    ) {
+      if (wrapperRef.current && wrapperRef.current.scrollTop !== 0) {
+        wrapperRef.current.scrollTop = 0;
+      }
+    }
+  }, [searchQuery, effectiveFilterKey, classPendingFilter]);
 
   const normalizedRubricById = useMemo(() => {
     const map = new Map<string, RubricEntity>();
@@ -1706,6 +1772,18 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     setSelectedKeys(new Set([k]));
   }, []);
 
+  const selectEntireStudentRow = useCallback((studentId: string) => {
+    setSelectedStudentRowId(studentId);
+    setSelectedStudentColHeader(false);
+    setSelectedColumnTarget(null);
+    setSelectedGroupColCell(null);
+    setSelectedSummaryCell(null);
+    setSelectedKeys(new Set());
+    setSelectedCoord(null);
+    setAnchorCoord(null);
+    wrapperRef.current?.focus({ preventScroll: true });
+  }, []);
+
   const lastHandledNavSeqRef = useRef<number>(0);
 
   // Select and scroll to target cell/column requested from Pending Center navigation
@@ -1755,6 +1833,25 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       window.requestAnimationFrame(() => {
         ensureCellVisible(firstSid, cid, 'smooth');
       });
+    } else if (targetStudentId && visibleStudents.some((s) => s.id === targetStudentId)) {
+      selectEntireStudentRow(targetStudentId);
+      window.requestAnimationFrame(() => {
+        const wrapper = wrapperRef.current;
+        const rowEl = wrapper?.querySelector(
+          `tr[data-student-row="${CSS.escape(targetStudentId)}"]`
+        );
+        if (wrapper && rowEl) {
+          const wRect = wrapper.getBoundingClientRect();
+          const tRect = rowEl.getBoundingClientRect();
+          const nextTop = Math.max(
+            0,
+            wrapper.scrollTop + (tRect.top - wRect.top) - (wRect.height - tRect.height) / 2
+          );
+          wrapper.scrollTo({ top: nextTop, behavior: 'smooth' });
+        }
+      });
+    } else if (wrapperRef.current) {
+      wrapperRef.current.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [
     pendingNavTarget,
@@ -1763,6 +1860,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     visibleStudents,
     slotIdsInOrder,
     selectSingleCell,
+    selectEntireStudentRow,
     ensureCellVisible,
     focusCell,
   ]);
@@ -1988,18 +2086,6 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     },
     []
   );
-
-  const selectEntireStudentRow = useCallback((studentId: string) => {
-    setSelectedStudentRowId(studentId);
-    setSelectedStudentColHeader(false);
-    setSelectedColumnTarget(null);
-    setSelectedGroupColCell(null);
-    setSelectedSummaryCell(null);
-    setSelectedKeys(new Set());
-    setSelectedCoord(null);
-    setAnchorCoord(null);
-    wrapperRef.current?.focus({ preventScroll: true });
-  }, []);
 
   useEffect(() => {
     const scrollWrapperToRow = (targetEl: Element | null) => {
@@ -4048,6 +4134,93 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
   return (
     <div className="flex-1 min-h-0 relative flex flex-col bg-slate-50">
+      {isClassPendingActive && classPendingSummary && onChangeClassPendingFilter && (
+        <div
+          data-class-pending-bar="true"
+          role="region"
+          aria-label="Filtro de notas pendientes en la clase"
+          className="shrink-0 z-20 px-3 py-1.5 bg-amber-50/95 border-b border-amber-200/90 flex items-center justify-between gap-2 flex-wrap text-xs"
+        >
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-600 text-white font-bold shrink-0 shadow-2xs">
+              <ClipboardCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Pendientes</span>
+            </span>
+
+            {(
+              [
+                {
+                  id: 'ALL' as const,
+                  label: 'Todas',
+                  count: classPendingSummary.counts.allCells,
+                },
+                {
+                  id: 'EDUCAMOS_OUTDATED' as const,
+                  label: 'Por actualizar',
+                  count: classPendingSummary.counts.outdatedCells,
+                },
+                {
+                  id: 'EDUCAMOS_PENDING' as const,
+                  label: 'Por subir a Educamos',
+                  count: classPendingSummary.counts.educamosPendingCells,
+                },
+                {
+                  id: 'MISSING_OR_INCOMPLETE' as const,
+                  label: 'Por poner / completar',
+                  count: classPendingSummary.counts.missingCells,
+                },
+              ]
+            ).map((opt) => {
+              const active = classPendingFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-class-pending-filter-btn={opt.id}
+                  aria-pressed={active}
+                  onClick={() => onChangeClassPendingFilter(opt.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border font-semibold transition-colors shrink-0 ${
+                    active
+                      ? 'bg-amber-700 border-amber-800 text-white shadow-2xs'
+                      : opt.count > 0
+                        ? 'bg-white border-amber-300 text-amber-950 hover:bg-amber-100'
+                        : 'bg-white/70 border-amber-200/70 text-slate-400 hover:text-slate-600'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span
+                    className={`px-1.5 py-0 rounded-full text-[10px] font-extrabold tabular-nums ${
+                      active
+                        ? 'bg-white/25 text-white'
+                        : opt.count > 0
+                          ? 'bg-amber-100 text-amber-900'
+                          : 'bg-slate-100 text-slate-400'
+                    }`}
+                  >
+                    {opt.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 ml-auto">
+            <span className="text-[11px] font-bold text-amber-900 tabular-nums">
+              {visibleStudents.length}{' '}
+              {visibleStudents.length === 1 ? 'alumno' : 'alumnos'}
+            </span>
+            <button
+              type="button"
+              data-clear-class-pending-btn="true"
+              onClick={() => onChangeClassPendingFilter('NONE')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shadow-2xs transition-colors shrink-0"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Quitar</span>
+            </button>
+          </div>
+        </div>
+      )}
       {isStudentFilterActive && (
         <ActiveStudentFilterBar
           book={activeBook}
@@ -5858,7 +6031,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
         {/* STUDENT ROWS */}
         <tbody>
-          {totalActiveStudents === 0 || (visibleStudents.length === 0 && (!activeBook.groupByGroups || isStudentFilterActive || searchQuery.trim().length > 0)) ? (
+          {totalActiveStudents === 0 || (visibleStudents.length === 0 && (!activeBook.groupByGroups || isStudentFilterActive || isClassPendingActive || searchQuery.trim().length > 0)) ? (
             <tr>
               <td
                 colSpan={displaySlots.length + 2 + extraColCount}
@@ -5868,6 +6041,22 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   <>
                     No hay alumnos visibles. Pulsa <strong>+</strong> en la esquina superior izquierda para añadir alumnado.
                   </>
+                ) : isClassPendingActive ? (
+                  <div className="inline-flex flex-col items-center gap-2.5">
+                    <span className="text-slate-600 font-medium">
+                      Ningún alumno tiene notas pendientes en el filtro seleccionado.
+                    </span>
+                    {onChangeClassPendingFilter && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeClassPendingFilter('NONE')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Mostrar todos los alumnos</span>
+                      </button>
+                    )}
+                  </div>
                 ) : isStudentFilterActive ? (
                   <div className="inline-flex flex-col items-center gap-2.5">
                     <span className="text-slate-600 font-medium">
@@ -6729,6 +6918,9 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         selectedCoord?.studentId === student.id &&
                         selectedCoord?.columnId === slot.key;
                       const isFolderCellInMulti = selectedKeys.has(fCellKey);
+                      const isFolderPendingAmber =
+                        isClassPendingActive &&
+                        (classPendingSummary?.matchedCollapsedFolderKeys.has(fCellKey) ?? false);
                       const folderColors = resolveCellColors(val, {
                         colorMode: slot.folder.colorMode ?? 'NONE',
                         minValue: 0,
@@ -6760,6 +6952,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         <td
                           key={`${student.id}-${slot.key}`}
                           data-cell={fCellKey}
+                          data-pending-amber={isFolderPendingAmber ? 'true' : undefined}
                           aria-selected={isFolderCellInMulti || isFocusedFolderCell}
                           tabIndex={isFocusedFolderCell ? 0 : -1}
                           style={{
@@ -6917,6 +7110,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                               ? 'cell-selected z-10'
                               : isFolderCellInMulti
                                 ? 'cell-multi-selected z-10'
+                                : isFolderPendingAmber
+                                  ? 'cell-pending-amber'
                                   : isFolderAutoRecalc
                                     ? `${
                                         isStudentRowSelected
@@ -7014,6 +7209,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         selectedCoord?.columnId === critSlotKey;
                       const isCritInMulti = selectedKeys.has(critCellKey);
                       const isCritColSelected = isSlotColumnSelected(slot);
+                      const isParentPendingAmber =
+                        isClassPendingActive &&
+                        (classPendingSummary?.matchedCellKeys.has(cellKey(student.id, col.id)) ??
+                          false);
+                      const isCritPendingAmber =
+                        isParentPendingAmber &&
+                        (classPendingFilter === 'MISSING_OR_INCOMPLETE' ? !critRes : true);
                       const showPct = Boolean(
                         col.rubricShowPercentage || workspace.settings.showRubricsAsPercent
                       );
@@ -7057,6 +7259,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         <td
                           key={`${student.id}-${critSlotKey}`}
                           data-cell={critCellKey}
+                          data-pending-amber={isCritPendingAmber ? 'true' : undefined}
                           aria-selected={isCritInMulti || isFocusedCritCell}
                           tabIndex={isFocusedCritCell ? 0 : -1}
                           style={{
@@ -7177,11 +7380,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                               ? 'cell-selected z-10'
                               : isCritInMulti
                                 ? 'cell-multi-selected z-10'
-                                : isStudentRowSelected
-                                  ? 'student-row-cell-tint'
-                                  : isCritColSelected
-                                    ? 'col-cell-tint'
-                                    : 'hover:brightness-97'
+                                : isCritPendingAmber
+                                  ? 'cell-pending-amber'
+                                  : isStudentRowSelected
+                                    ? 'student-row-cell-tint'
+                                    : isCritColSelected
+                                      ? 'col-cell-tint'
+                                      : 'hover:brightness-97'
                           }`}
                         >
                           <div
@@ -7250,6 +7455,9 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     const isManualRubricEdit = col.type === 'RUBRIC' && Boolean(cell?.manualOverride);
                     const isEducamosOutdated = isCellOutdatedForEducamos(col, student.id, cell);
                     const isColCellSelected = isSlotColumnSelected(slot);
+                    const isColPendingAmber =
+                      isClassPendingActive &&
+                      (classPendingSummary?.matchedCellKeys.has(key) ?? false);
 
                     const triggerPrimaryColEdit = () => {
                       clearCellTooltip();
@@ -7291,6 +7499,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       <td
                         key={`${student.id}-${col.id}`}
                         data-cell={key}
+                        data-pending-amber={isColPendingAmber ? 'true' : undefined}
                         aria-selected={isInMultiSelection || isFocusedCell}
                         tabIndex={isFocusedCell ? 0 : -1}
                         onMouseDown={(e) => {
@@ -7436,11 +7645,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                             ? 'cell-selected z-10'
                             : isInMultiSelection
                               ? 'cell-multi-selected z-10'
-                              : isStudentRowSelected
-                                ? 'student-row-cell-tint'
-                                : isColCellSelected
-                                  ? 'col-cell-tint'
-                                  : 'hover:brightness-98'
+                              : isColPendingAmber
+                                ? 'cell-pending-amber'
+                                : isStudentRowSelected
+                                  ? 'student-row-cell-tint'
+                                  : isColCellSelected
+                                    ? 'col-cell-tint'
+                                    : 'hover:brightness-98'
                         }`}
                       >
                         {/* Discreet corner indicator for cells changed after passing to Educamos */}
@@ -8223,14 +8434,26 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           </tr>
             </>
           )}
-          <tr aria-hidden="true" data-grid-bottom-overscroll="true">
-            <td
-              colSpan={displaySlots.length + 2 + extraColCount}
-              className="p-0 border-0 bg-transparent pointer-events-none"
-            >
-              <div style={{ height: '82dvh' }} />
-            </td>
-          </tr>
+          {visibleStudents.length > 0 && (
+            <tr aria-hidden="true" data-grid-bottom-overscroll="true">
+              <td
+                colSpan={displaySlots.length + 2 + extraColCount}
+                className="p-0 border-0 bg-transparent pointer-events-none"
+              >
+                <div
+                  style={{
+                    height:
+                      (isStudentFilterActive ||
+                        isClassPendingActive ||
+                        searchQuery.trim().length > 0) &&
+                      visibleStudents.length <= 5
+                        ? '12dvh'
+                        : '82dvh',
+                  }}
+                />
+              </td>
+            </tr>
+          )}
         </tfoot>
       </table>
       </div>

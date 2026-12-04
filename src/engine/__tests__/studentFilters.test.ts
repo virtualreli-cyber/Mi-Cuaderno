@@ -335,4 +335,23 @@ describe('studentFilters engine', () => {
     expect(f.rules).toHaveLength(1);
     expect(f.rules[0].targetKind).toBe('FOLDER');
   });
+
+  it('expands collapsed groups and matches accent-insensitively when searching in organizeStudentsForGrid', () => {
+    const { book, tab1 } = makeSampleBook();
+    const groupedBook: ClassBook = {
+      ...book,
+      groupByGroups: true,
+      collapsedGroups: ['Grupo B'],
+    };
+
+    // Without search, Grupo B is collapsed so s3/s4 are not in visibleStudents
+    const collapsed = organizeStudentsForGrid(groupedBook, tab1, '');
+    expect(collapsed.visibleStudents.map((s) => s.id)).toEqual(['s1', 's2']);
+
+    // Searching without accent for "Díaz" expands Grupo B and surfaces s4 at index 0
+    const searched = organizeStudentsForGrid(groupedBook, tab1, 'diaz');
+    expect(searched.visibleStudents.map((s) => s.id)).toEqual(['s4']);
+    expect(searched.groups).toHaveLength(1);
+    expect(searched.groups[0].isCollapsed).toBe(false);
+  });
 });

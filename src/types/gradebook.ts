@@ -151,6 +151,10 @@ export interface CellEntity {
   appliedAdjustment?: number;
   /** Original grade before any +/- batch adjustment so the original score can be restored cleanly */
   preAdjustmentGrade?: number;
+  /** Opcional: ocultar este alumno del aviso de rúbrica incompleta en Pendientes */
+  ignorePendingIncompleteRubric?: boolean;
+  /** Opcional: ocultar el aviso de nota modificada manualmente en Pendientes (manteniendo la nota manual) */
+  ignorePendingManualOverride?: boolean;
 }
 
 export interface AverageConfig {
@@ -207,6 +211,8 @@ export interface ColumnEntity {
   excludeFromEducamos?: boolean;
   /** Opcional: omitir esta columna del aviso de alumnos pendientes de evaluar (p. ej. tareas voluntarias o recuperaciones) */
   ignorePendingMissing?: boolean;
+  /** Opcional: omitir esta columna del aviso de rúbricas incompletas en Pendientes */
+  ignorePendingIncompleteRubric?: boolean;
 }
 
 export interface FolderEntity {

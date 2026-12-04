@@ -1,4 +1,5 @@
 import { getColumnEducamosSummary, type EducamosDirtyStudent } from './educamos';
+import { computeFolderFormulaValue, computeRubricScore } from './gradeMath';
 import { resolveBookCurriculum } from './lomloe';
 import {
   cellKey,
@@ -93,6 +94,26 @@ export type PendingAlertItem =
       currentGrade: number | null;
     }
   | {
+      kind: 'MANUAL_OVERRIDE';
+      id: string;
+      bookId: string;
+      bookName: string;
+      bookColor: string;
+      school: string;
+      tabId: string;
+      tabTitle: string;
+      folderId: string | null;
+      folderTitle: string | null;
+      targetKind: 'FOLDER' | 'RUBRIC';
+      folder?: FolderEntity;
+      column?: ColumnEntity;
+      student: StudentEntity;
+      manualGrade: number | null;
+      computedGrade: number | null;
+      decimals: number;
+      comment: string;
+    }
+  | {
       kind: 'COMMENT_WITHOUT_GRADE';
       id: string;
       bookId: string;
@@ -131,6 +152,40 @@ export interface PendingMutedEducamosColumn extends PendingColumnContext {
   kind: 'MUTED_EDUCAMOS';
 }
 
+export interface PendingMutedIncompleteRubricColumn extends PendingColumnContext {
+  kind: 'MUTED_INCOMPLETE_RUBRIC_COL';
+  rubricTitle: string;
+  incompleteCount: number;
+}
+
+export interface PendingMutedIncompleteRubricCell extends PendingColumnContext {
+  kind: 'MUTED_INCOMPLETE_RUBRIC_CELL';
+  rubricTitle: string;
+  student: StudentEntity;
+  evaluatedCount: number;
+  totalCriteria: number;
+  currentGrade: number | null;
+}
+
+export interface PendingMutedManualOverrideCell {
+  kind: 'MUTED_MANUAL_OVERRIDE_CELL';
+  id: string;
+  bookId: string;
+  bookName: string;
+  bookColor: string;
+  school: string;
+  tabId: string;
+  tabTitle: string;
+  folderId: string | null;
+  folderTitle: string | null;
+  targetKind: 'FOLDER' | 'RUBRIC';
+  folder?: FolderEntity;
+  column?: ColumnEntity;
+  student: StudentEntity;
+  manualGrade: number | null;
+  decimals: number;
+}
+
 export interface PendingSnapshot {
   educamosOutdated: PendingEducamosOutdatedColumn[];
   educamosPending: PendingEducamosUnsyncedColumn[];
@@ -141,6 +196,9 @@ export interface PendingSnapshot {
   missingLomloe: PendingMissingLomloeColumn[];
   mutedColumns: PendingMutedColumn[];
   mutedEducamosColumns: PendingMutedEducamosColumn[];
+  mutedIncompleteRubricColumns: PendingMutedIncompleteRubricColumn[];
+  mutedIncompleteRubricCells: PendingMutedIncompleteRubricCell[];
+  mutedManualOverrideCells: PendingMutedManualOverrideCell[];
   activeManualTasks: PendingTaskItem[];
   completedManualTasks: PendingTaskItem[];
   counts: {
@@ -317,6 +375,9 @@ export function collectPendingItems(
   const missingLomloe: PendingMissingLomloeColumn[] = [];
   const mutedColumns: PendingMutedColumn[] = [];
   const mutedEducamosColumns: PendingMutedEducamosColumn[] = [];
+  const mutedIncompleteRubricColumns: PendingMutedIncompleteRubricColumn[] = [];
+  const mutedIncompleteRubricCells: PendingMutedIncompleteRubricCell[] = [];
+  const mutedManualOverrideCells: PendingMutedManualOverrideCell[] = [];
 
   const immediateCountByBookId: Record<string, number> = {};
   const incBook = (bookId: string, delta = 1) => {
@@ -343,8 +404,12 @@ export function collectPendingItems(
         (tab.folders ?? []).map((f) => [f.id, f])
       );
 
-      // Folder auto-recalc notices
+      const sortedCols = [...(tab.columns ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
+
+      // Folder auto-recalc & manual override notices
       for (const folder of tab.folders ?? []) {
+        const childCols = sortedCols.filter((c) => c.folderId === folder.id);
+        const folderDecimals = childCols[0]?.decimals ?? 2;
         for (const student of activeStudents) {
           const folderCell = book.cells[cellKey(student.id, folder.id)];
           if (folderCell?.autoRecalcNotice) {
@@ -362,11 +427,56 @@ export function collectPendingItems(
               currentGrade: hasNumericGrade(folderCell.grade) ? folderCell.grade : null,
             });
             incBook(book.id);
+          } else if (folderCell?.manualOverride && hasNumericGrade(folderCell.grade)) {
+            if (folderCell.ignorePendingManualOverride) {
+              mutedManualOverrideCells.push({
+                kind: 'MUTED_MANUAL_OVERRIDE_CELL',
+                id: `manual::${book.id}::${folder.id}::${student.id}`,
+                bookId: book.id,
+                bookName: book.name,
+                bookColor: book.color,
+                school,
+                tabId: tab.id,
+                tabTitle: tab.title,
+                folderId: folder.id,
+                folderTitle: folder.title,
+                targetKind: 'FOLDER',
+                folder,
+                student,
+                manualGrade: folderCell.grade,
+                decimals: folderDecimals,
+              });
+            } else {
+              const computedGrade = computeFolderFormulaValue(
+                folder,
+                childCols,
+                student.id,
+                book
+              );
+              alerts.push({
+                kind: 'MANUAL_OVERRIDE',
+                id: `manual::${book.id}::${folder.id}::${student.id}`,
+                bookId: book.id,
+                bookName: book.name,
+                bookColor: book.color,
+                school,
+                tabId: tab.id,
+                tabTitle: tab.title,
+                folderId: folder.id,
+                folderTitle: folder.title,
+                targetKind: 'FOLDER',
+                folder,
+                student,
+                manualGrade: folderCell.grade,
+                computedGrade,
+                decimals: folderDecimals,
+                comment: (folderCell.comment ?? '').trim(),
+              });
+              incBook(book.id);
+            }
           }
         }
       }
-
-      const sortedCols = [...(tab.columns ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
 
       for (const col of sortedCols) {
         const folder = col.folderId ? (folderMap.get(col.folderId) ?? null) : null;
@@ -387,6 +497,7 @@ export function collectPendingItems(
         const missingStudents: PendingMissingStudentEntry[] = [];
         const commentOnlyStudents: Array<{ student: StudentEntity; comment: string }> = [];
         const incompleteRubricStudents: PendingIncompleteRubricStudent[] = [];
+        let rawIncompleteRubricCount = 0;
 
         const rubric =
           col.type === 'RUBRIC'
@@ -408,24 +519,77 @@ export function collectPendingItems(
           if (graded) {
             gradedCount += 1;
 
-            // Check partial rubric evaluation (only if not manually overridden)
-            if (
-              col.type === 'RUBRIC' &&
-              !col.isLocked &&
-              rubric &&
-              totalCriteria > 1 &&
-              cell?.rubricEval &&
-              !cell.manualOverride
-            ) {
-              const evalCount = countEvaluatedRubricCriteria(rubric, cell.rubricEval.selections);
-              if (evalCount > 0 && evalCount < totalCriteria) {
-                incompleteRubricStudents.push({
-                  student,
-                  evaluatedCount: evalCount,
-                  totalCriteria,
-                  currentGrade: cell.grade,
-                  comment: cleanComment,
-                });
+            // Check manual override or partial rubric evaluation on RUBRIC columns
+            if (col.type === 'RUBRIC' && !col.isLocked) {
+              if (cell?.manualOverride) {
+                if (cell.ignorePendingManualOverride) {
+                  mutedManualOverrideCells.push({
+                    kind: 'MUTED_MANUAL_OVERRIDE_CELL',
+                    id: `manual::${book.id}::${col.id}::${student.id}`,
+                    bookId: book.id,
+                    bookName: book.name,
+                    bookColor: book.color,
+                    school,
+                    tabId: tab.id,
+                    tabTitle: tab.title,
+                    folderId: folder?.id ?? null,
+                    folderTitle: folder?.title ?? null,
+                    targetKind: 'RUBRIC',
+                    column: col,
+                    student,
+                    manualGrade: cell.grade,
+                    decimals: col.decimals,
+                  });
+                } else {
+                  const computedGrade =
+                    cell.rubricEval && rubric ? computeRubricScore(rubric, cell.rubricEval) : null;
+                  alerts.push({
+                    kind: 'MANUAL_OVERRIDE',
+                    id: `manual::${book.id}::${col.id}::${student.id}`,
+                    bookId: book.id,
+                    bookName: book.name,
+                    bookColor: book.color,
+                    school,
+                    tabId: tab.id,
+                    tabTitle: tab.title,
+                    folderId: folder?.id ?? null,
+                    folderTitle: folder?.title ?? null,
+                    targetKind: 'RUBRIC',
+                    column: col,
+                    student,
+                    manualGrade: cell.grade,
+                    computedGrade,
+                    decimals: col.decimals,
+                    comment: cleanComment,
+                  });
+                  incBook(book.id);
+                }
+              } else if (rubric && totalCriteria > 1 && cell?.rubricEval) {
+                const evalCount = countEvaluatedRubricCriteria(rubric, cell.rubricEval.selections);
+                if (evalCount > 0 && evalCount < totalCriteria) {
+                  rawIncompleteRubricCount += 1;
+                  if (!col.ignorePendingIncompleteRubric) {
+                    if (cell.ignorePendingIncompleteRubric) {
+                      mutedIncompleteRubricCells.push({
+                        ...baseCtx,
+                        kind: 'MUTED_INCOMPLETE_RUBRIC_CELL',
+                        rubricTitle: rubric.title,
+                        student,
+                        evaluatedCount: evalCount,
+                        totalCriteria,
+                        currentGrade: cell.grade,
+                      });
+                    } else {
+                      incompleteRubricStudents.push({
+                        student,
+                        evaluatedCount: evalCount,
+                        totalCriteria,
+                        currentGrade: cell.grade,
+                        comment: cleanComment,
+                      });
+                    }
+                  }
+                }
               }
             }
           } else {
@@ -533,14 +697,23 @@ export function collectPendingItems(
         }
 
         // 3. Incomplete rubrics
-        if (incompleteRubricStudents.length > 0 && rubric) {
-          incompleteRubrics.push({
-            ...baseCtx,
-            kind: 'INCOMPLETE_RUBRIC',
-            rubricTitle: rubric.title,
-            incompleteStudents: incompleteRubricStudents,
-          });
-          incBook(book.id);
+        if (rubric && rawIncompleteRubricCount > 0) {
+          if (col.ignorePendingIncompleteRubric) {
+            mutedIncompleteRubricColumns.push({
+              ...baseCtx,
+              kind: 'MUTED_INCOMPLETE_RUBRIC_COL',
+              rubricTitle: rubric.title,
+              incompleteCount: rawIncompleteRubricCount,
+            });
+          } else if (incompleteRubricStudents.length > 0) {
+            incompleteRubrics.push({
+              ...baseCtx,
+              kind: 'INCOMPLETE_RUBRIC',
+              rubricTitle: rubric.title,
+              incompleteStudents: incompleteRubricStudents,
+            });
+            incBook(book.id);
+          }
         }
 
         // 4. Planning: Overdue empty columns (date <= today and 0 graded)
@@ -596,8 +769,18 @@ export function collectPendingItems(
   missingGrades.sort(compareByCourseCtx);
   incompleteRubrics.sort(compareByCourseCtx);
   alerts.sort((a, b) => {
-    const aCol = a.kind === 'AUTO_RECALC' ? a.folder.title : a.column.title;
-    const bCol = b.kind === 'AUTO_RECALC' ? b.folder.title : b.column.title;
+    const aCol =
+      a.kind === 'AUTO_RECALC'
+        ? a.folder.title
+        : a.kind === 'MANUAL_OVERRIDE'
+          ? (a.folder?.title ?? a.column?.title ?? '')
+          : a.column.title;
+    const bCol =
+      b.kind === 'AUTO_RECALC'
+        ? b.folder.title
+        : b.kind === 'MANUAL_OVERRIDE'
+          ? (b.folder?.title ?? b.column?.title ?? '')
+          : b.column.title;
     return (
       compareCoursesAscending(a.bookName, b.bookName) ||
       a.tabTitle.localeCompare(b.tabTitle, 'es', { numeric: true, sensitivity: 'base' }) ||
@@ -649,6 +832,9 @@ export function collectPendingItems(
     missingLomloe,
     mutedColumns,
     mutedEducamosColumns,
+    mutedIncompleteRubricColumns,
+    mutedIncompleteRubricCells,
+    mutedManualOverrideCells,
     activeManualTasks,
     completedManualTasks,
     counts: {

@@ -1432,18 +1432,27 @@ export interface StudentGroupBucket {
   students: StudentEntity[];
 }
 
+function stripSearchDiacritics(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 export function organizeStudentsForGrid(
   book: ClassBook,
   tab: TabEntity | null,
   searchQuery: string
 ): { groups: StudentGroupBucket[]; visibleStudents: StudentEntity[] } {
-  const q = searchQuery.trim().toLowerCase();
+  const q = stripSearchDiacritics(searchQuery);
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
   const filtered = book.students.filter((s) => {
     if (s.isHidden) return false;
-    if (!q) return true;
+    if (tokens.length === 0) return true;
     const grp = getStudentActiveGroup(s, book) ?? '';
-    const full = `${s.firstName} ${s.lastName} ${grp} ${s.tags.join(' ')}`.toLowerCase();
-    return full.includes(q);
+    const full = stripSearchDiacritics(`${s.firstName} ${s.lastName} ${grp} ${s.tags.join(' ')}`);
+    return tokens.every((tk) => full.includes(tk));
   });
 
   if (!book.groupByGroups) {
@@ -1486,9 +1495,9 @@ export function organizeStudentsForGrid(
   const buckets: StudentGroupBucket[] = [];
   for (const g of effectiveGroups) {
     const list = byGroupKey.get(g.name.trim().toLowerCase()) ?? [];
-    // When searching, hide empty groups so search results stay focused
+    // When searching, hide empty groups and expand matching ones so search results are always visible
     if (q && list.length === 0) continue;
-    const isCollapsed = collapsedSet.has(g.name);
+    const isCollapsed = q ? false : collapsedSet.has(g.name);
     buckets.push({
       key: g.name,
       name: g.name,
@@ -1506,7 +1515,7 @@ export function organizeStudentsForGrid(
       name: 'Sin grupo',
       color: '#E2E8F0',
       isUnassigned: true,
-      isCollapsed: collapsedSet.has(unassignedKey),
+      isCollapsed: q ? false : collapsedSet.has(unassignedKey),
       students: sortStudentList(unassigned, book, tab),
     });
   }

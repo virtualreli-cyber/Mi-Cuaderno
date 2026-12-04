@@ -101,6 +101,8 @@ interface PendingCenterPrefs {
   includeLockedTabs: boolean;
   showMutedPanel: boolean;
   showMutedEducamosPanel: boolean;
+  showMutedRubricsPanel: boolean;
+  showMutedManualPanel: boolean;
   showCompletedTasks: boolean;
 }
 
@@ -114,6 +116,8 @@ const DEFAULT_PENDING_PREFS: PendingCenterPrefs = {
   includeLockedTabs: false,
   showMutedPanel: false,
   showMutedEducamosPanel: false,
+  showMutedRubricsPanel: false,
+  showMutedManualPanel: false,
   showCompletedTasks: false,
 };
 
@@ -147,6 +151,8 @@ function loadPendingCenterPrefs(): PendingCenterPrefs {
       includeLockedTabs: Boolean(parsed.includeLockedTabs),
       showMutedPanel: Boolean(parsed.showMutedPanel),
       showMutedEducamosPanel: Boolean(parsed.showMutedEducamosPanel),
+      showMutedRubricsPanel: Boolean(parsed.showMutedRubricsPanel),
+      showMutedManualPanel: Boolean(parsed.showMutedManualPanel),
       showCompletedTasks: Boolean(parsed.showCompletedTasks),
     };
   } catch {
@@ -226,6 +232,8 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     updateColumn,
     fillEmptyGradesWithNP,
     restoreFolderCellCalculation,
+    restoreRubricCellCalculation,
+    setCellPendingIgnore,
     setColumnLomloeCriteria,
     setColumnEducamosStatus,
     markCellEducamosUpdated,
@@ -252,6 +260,12 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
   const [showMutedEducamosPanel, setShowMutedEducamosPanel] = useState(
     initialPrefs.showMutedEducamosPanel
   );
+  const [showMutedRubricsPanel, setShowMutedRubricsPanel] = useState(
+    initialPrefs.showMutedRubricsPanel
+  );
+  const [showMutedManualPanel, setShowMutedManualPanel] = useState(
+    initialPrefs.showMutedManualPanel
+  );
   const [showCompletedTasks, setShowCompletedTasks] = useState(initialPrefs.showCompletedTasks);
 
   useEffect(() => {
@@ -266,6 +280,8 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
         includeLockedTabs,
         showMutedPanel,
         showMutedEducamosPanel,
+        showMutedRubricsPanel,
+        showMutedManualPanel,
         showCompletedTasks,
       };
       localStorage.setItem(PENDING_PREFS_STORAGE_KEY, JSON.stringify(payload));
@@ -282,6 +298,8 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     includeLockedTabs,
     showMutedPanel,
     showMutedEducamosPanel,
+    showMutedRubricsPanel,
+    showMutedManualPanel,
     showCompletedTasks,
   ]);
 
@@ -488,7 +506,11 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     );
     const alerts = snapshot.alerts.filter((item) => {
       const colOrFolderTitle =
-        item.kind === 'AUTO_RECALC' ? item.folder.title : item.column.title;
+        item.kind === 'AUTO_RECALC'
+          ? item.folder.title
+          : item.kind === 'MANUAL_OVERRIDE'
+            ? (item.folder?.title ?? item.column?.title ?? '')
+            : item.column.title;
       const commentTxt = item.kind === 'AUTO_RECALC' ? '' : item.comment;
       return matchesScope(item, [
         item.bookName,
@@ -1303,21 +1325,37 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             </span>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() =>
-            handleJumpToGrid({
-              bookId: item.bookId,
-              tabId: item.tabId,
-              columnId: item.column.id,
-              folderId: item.folderId,
-            })
-          }
-          title="Ir a esta columna en el cuaderno"
-          className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition-colors"
-        >
-          <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              updateColumn(item.column.id, { ignorePendingIncompleteRubric: true }, item.bookId);
+              showToast(`«${item.column.title}» omitida de «Rúbricas incompletas»`);
+            }}
+            title="Omitir toda esta columna de «Rúbricas incompletas»"
+            aria-label={`Omitir ${item.column.title} de rúbricas incompletas`}
+            data-ignore-incomplete-rubric-col={item.column.id}
+            className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-colors"
+          >
+            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Omitir</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              handleJumpToGrid({
+                bookId: item.bookId,
+                tabId: item.tabId,
+                columnId: item.column.id,
+                folderId: item.folderId,
+              })
+            }
+            title="Ir a esta columna en el cuaderno"
+            className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition-colors"
+          >
+            <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div className="divide-y divide-slate-100">
@@ -1340,16 +1378,39 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                handleOpenRubricForBook(item.bookId, item.column, stEntry.student)
-              }
-              className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Completar rúbrica</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setCellPendingIgnore(
+                    stEntry.student.id,
+                    item.column.id,
+                    { ignorePendingIncompleteRubric: true },
+                    item.bookId
+                  );
+                  showToast(
+                    `Aviso ocultado para ${stEntry.student.lastName} en «${item.column.title}»`
+                  );
+                }}
+                title="Ocultar aviso de rúbrica incompleta solo para este alumno"
+                aria-label={`Ocultar aviso de rúbrica incompleta de ${formatStudentName(stEntry.student)}`}
+                data-ignore-incomplete-rubric-cell={`${item.column.id}::${stEntry.student.id}`}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-semibold flex items-center gap-1 transition-colors"
+              >
+                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Ignorar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleOpenRubricForBook(item.bookId, item.column, stEntry.student)
+                }
+                className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Completar rúbrica</span>
+              </button>
+            </div>
           </div>
         ))}
       </div>
@@ -1516,6 +1577,113 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
               className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
             >
               <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (alert.kind === 'MANUAL_OVERRIDE') {
+      const targetId = alert.targetKind === 'FOLDER' ? alert.folder!.id : alert.column!.id;
+      const targetTitle =
+        alert.targetKind === 'FOLDER'
+          ? `Carpeta «${alert.folder!.title}»`
+          : `Rúbrica «${alert.column!.title}»`;
+      return (
+        <div
+          key={alert.id}
+          data-manual-override-alert={alert.id}
+          className="rounded-2xl border border-amber-200 bg-white px-3.5 py-2.5 shadow-2xs flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div className="min-w-0 space-y-1">
+            {renderBookBadge(alert.bookName, alert.bookColor, alert.tabTitle, alert.folderTitle)}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-900">
+                {formatStudentName(alert.student)}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
+                Nota manual · {targetTitle}
+              </span>
+              {alert.manualGrade !== null && (
+                <span className="text-xs font-bold text-slate-800 tabular-nums">
+                  Manual: {formatGrade(alert.manualGrade, alert.decimals)}
+                  {alert.computedGrade !== null && (
+                    <span className="font-normal text-slate-500">
+                      {' '}
+                      (calculada: {formatGrade(alert.computedGrade, alert.decimals)})
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            {alert.comment && (
+              <div className="text-[11px] text-slate-500 italic">«{alert.comment}»</div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setCellPendingIgnore(
+                  alert.student.id,
+                  targetId,
+                  { ignorePendingManualOverride: true },
+                  alert.bookId
+                );
+                showToast('Aviso ocultado de Pendientes (la nota manual se conserva)');
+              }}
+              title="Ocultar este aviso de Pendientes manteniendo la nota modificada manualmente"
+              data-ignore-manual-override={alert.id}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1 transition-colors"
+            >
+              <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Ocultar aviso</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (alert.targetKind === 'FOLDER' && alert.folder) {
+                  restoreFolderCellCalculation(alert.student.id, alert.folder.id, alert.bookId);
+                } else if (alert.targetKind === 'RUBRIC' && alert.column) {
+                  restoreRubricCellCalculation(alert.student.id, alert.column.id, alert.bookId);
+                }
+                showToast('Cálculo automático restituido');
+              }}
+              title="Descartar la nota manual y restaurar el cálculo automático"
+              className="px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Restituir cálculo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (alert.targetKind === 'FOLDER' && alert.folder) {
+                  handleOpenFolderEditModal(alert.bookId, alert.folder, alert.student);
+                } else if (alert.targetKind === 'RUBRIC' && alert.column) {
+                  handleOpenRubricForBook(alert.bookId, alert.column, alert.student);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+            >
+              Editar
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleJumpToGrid({
+                  bookId: alert.bookId,
+                  tabId: alert.tabId,
+                  ...(alert.column ? { columnId: alert.column.id } : {}),
+                  ...(alert.folderId ? { folderId: alert.folderId } : {}),
+                  studentId: alert.student.id,
+                })
+              }
+              title="Ver en el cuaderno"
+              className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600"
+            >
+              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -2651,8 +2819,12 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             </div>
           )}
 
-          {/* Discreet footers for excluded Educamos columns & muted missing-grade columns */}
-          {(snapshot.mutedEducamosColumns.length > 0 || snapshot.mutedColumns.length > 0) && (
+          {/* Discreet footers for excluded Educamos columns, muted missing-grade columns, muted incomplete rubrics & muted manual overrides */}
+          {(snapshot.mutedEducamosColumns.length > 0 ||
+            snapshot.mutedColumns.length > 0 ||
+            snapshot.mutedIncompleteRubricColumns.length > 0 ||
+            snapshot.mutedIncompleteRubricCells.length > 0 ||
+            snapshot.mutedManualOverrideCells.length > 0) && (
             <div className="pt-4 border-t border-slate-200/80 space-y-3">
               {snapshot.mutedEducamosColumns.length > 0 && (
                 <div>
@@ -2757,6 +2929,186 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
                           </button>
                         </div>
                       ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(snapshot.mutedIncompleteRubricColumns.length > 0 ||
+                snapshot.mutedIncompleteRubricCells.length > 0) && (() => {
+                const totalMutedRubrics =
+                  snapshot.mutedIncompleteRubricColumns.length +
+                  snapshot.mutedIncompleteRubricCells.length;
+                return (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowMutedRubricsPanel((v) => !v)}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>
+                        {totalMutedRubrics}{' '}
+                        {totalMutedRubrics === 1
+                          ? 'aviso oculto de rúbrica incompleta'
+                          : 'avisos ocultos de rúbricas incompletas'}
+                      </span>
+                      {showMutedRubricsPanel ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {showMutedRubricsPanel && (
+                      <div className="mt-2 space-y-1.5">
+                        {snapshot.mutedIncompleteRubricColumns.map((m) => (
+                          <div
+                            key={`muted-rub-col::${m.bookId}::${m.column.id}`}
+                            className="px-3 py-2 rounded-xl border border-purple-200/70 bg-white flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-800 text-[10px] font-bold">
+                                Columna
+                              </span>
+                              <span className="font-bold text-slate-700">{m.bookName}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-600 truncate">
+                                {m.column.title} ({m.incompleteCount})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateColumn(
+                                  m.column.id,
+                                  { ignorePendingIncompleteRubric: undefined },
+                                  m.bookId
+                                );
+                                showToast(
+                                  `«${m.column.title}» restaurada en «Rúbricas incompletas»`
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold shrink-0"
+                            >
+                              Restaurar
+                            </button>
+                          </div>
+                        ))}
+                        {snapshot.mutedIncompleteRubricCells.map((m) => (
+                          <div
+                            key={`muted-rub-cell::${m.bookId}::${m.column.id}::${m.student.id}`}
+                            className="px-3 py-2 rounded-xl border border-purple-200/70 bg-white flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px] font-bold">
+                                {m.evaluatedCount}/{m.totalCriteria}
+                              </span>
+                              <span className="font-bold text-slate-700">{m.bookName}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-semibold text-slate-800">
+                                {formatStudentName(m.student)}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-600 truncate">{m.column.title}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCellPendingIgnore(
+                                  m.student.id,
+                                  m.column.id,
+                                  { ignorePendingIncompleteRubric: false },
+                                  m.bookId
+                                );
+                                showToast(
+                                  `Aviso de ${m.student.lastName} restaurado en «Rúbricas incompletas»`
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold shrink-0"
+                            >
+                              Restaurar
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {snapshot.mutedManualOverrideCells.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMutedManualPanel((v) => !v)}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1.5"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>
+                      {snapshot.mutedManualOverrideCells.length}{' '}
+                      {snapshot.mutedManualOverrideCells.length === 1
+                        ? 'aviso oculto de nota modificada manualmente'
+                        : 'avisos ocultos de notas modificadas manualmente'}
+                    </span>
+                    {showMutedManualPanel ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {showMutedManualPanel && (
+                    <div className="mt-2 space-y-1.5">
+                      {snapshot.mutedManualOverrideCells.map((m) => {
+                        const targetId =
+                          m.targetKind === 'FOLDER' ? m.folder!.id : m.column!.id;
+                        const targetTitle =
+                          m.targetKind === 'FOLDER'
+                            ? `Carpeta ${m.folder!.title}`
+                            : m.column!.title;
+                        return (
+                          <div
+                            key={`muted-manual::${m.id}`}
+                            className="px-3 py-2 rounded-xl border border-amber-200/70 bg-white flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                Manual
+                              </span>
+                              <span className="font-bold text-slate-700">{m.bookName}</span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-semibold text-slate-800">
+                                {formatStudentName(m.student)}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-600 truncate">{targetTitle}</span>
+                              {m.manualGrade !== null && (
+                                <span className="font-bold text-slate-700 tabular-nums">
+                                  ({formatGrade(m.manualGrade, m.decimals)})
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCellPendingIgnore(
+                                  m.student.id,
+                                  targetId,
+                                  { ignorePendingManualOverride: false },
+                                  m.bookId
+                                );
+                                showToast(
+                                  `Aviso de nota manual de ${m.student.lastName} restaurado`
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold shrink-0"
+                            >
+                              Restaurar
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

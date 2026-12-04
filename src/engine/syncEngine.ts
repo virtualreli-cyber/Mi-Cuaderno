@@ -82,6 +82,8 @@ function normalizeCell(cell: CellEntity | undefined): CellEntity | null {
     ...(hasPending ? { pendingAdjustment: cell.pendingAdjustment } : {}),
     ...(hasAppliedAdj ? { appliedAdjustment: cell.appliedAdjustment } : {}),
     ...(hasPreAdjGrade ? { preAdjustmentGrade: cell.preAdjustmentGrade } : {}),
+    ...(cell.ignorePendingIncompleteRubric ? { ignorePendingIncompleteRubric: true } : {}),
+    ...(cell.ignorePendingManualOverride ? { ignorePendingManualOverride: true } : {}),
   };
 }
 

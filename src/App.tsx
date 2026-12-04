@@ -20,6 +20,7 @@ import { CellEditModal } from './components/modals/CellEditModal';
 import { ColumnModal } from './components/modals/ColumnModal';
 import { CopyColumnsModal } from './components/modals/CopyColumnsModal';
 import { FolderModal } from './components/modals/FolderModal';
+import { GlobalSearchModal } from './components/modals/GlobalSearchModal';
 import { PlickersImportModal } from './components/modals/PlickersImportModal';
 import { RubricBuilderModal, RubricGraderModal } from './components/modals/RubricModals';
 import { StudentGroupsModal } from './components/modals/StudentGroupsModal';
@@ -28,6 +29,10 @@ import { TabModal } from './components/modals/TabModal';
 import { TemplateApplyModal } from './components/modals/TemplateApplyModal';
 import { PendingCenterView } from './components/pending/PendingCenterView';
 import { GradebookProvider, useGradebook } from './context/GradebookContext';
+import {
+  collectClassTabPendingSummary,
+  type ClassPendingFilterMode,
+} from './engine/classPendingFilter';
 import { organizeStudentsForGrid } from './engine/gradeMath';
 import { collectPendingItems } from './engine/pendingItems';
 import { subscribeEducamosSyncConfirmations } from './services/educamosBridge';
@@ -55,6 +60,7 @@ const CuadernoShell: React.FC = () => {
   const dockedWidth = useModalDockWidth();
   const hasBlockingTouchModal = useHasBlockingTouchModal();
   const [searchQuery, setSearchQuery] = useState('');
+  const [classPendingFilter, setClassPendingFilter] = useState<ClassPendingFilterMode>('NONE');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showPendingView, setShowPendingView] = useState(false);
   const [educamosSyncToast, setEducamosSyncToast] = useState<string | null>(null);
@@ -101,6 +107,17 @@ const CuadernoShell: React.FC = () => {
         syncConflictsCount: syncConflicts.length,
       }),
     [workspace, syncConflicts.length]
+  );
+
+  const classPendingSummary = useMemo(
+    () =>
+      collectClassTabPendingSummary(
+        activeBook,
+        activeTab,
+        workspace.rubrics,
+        classPendingFilter
+      ),
+    [activeBook, activeTab, workspace.rubrics, classPendingFilter]
   );
 
   useEffect(() => {
@@ -159,7 +176,19 @@ const CuadernoShell: React.FC = () => {
     initialGroupName?: string | null;
   }>({ open: false, initialGroupName: null });
   const [showBackupModal, setShowBackupModal] = useState(false);
+  const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
   const [showPlickersModal, setShowPlickersModal] = useState(false);
+
+  useEffect(() => {
+    const onGlobalSearchShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowGlobalSearchModal((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalSearchShortcut);
+    return () => window.removeEventListener('keydown', onGlobalSearchShortcut);
+  }, []);
   const [copyColumnsModal, setCopyColumnsModal] = useState<{
     open: boolean;
     columnIds: string[];
@@ -212,6 +241,7 @@ const CuadernoShell: React.FC = () => {
           onOpenViewSettings={() => setShowViewModal(true)}
           onOpenLomloeManager={() => setShowLomloeModal(true)}
           onOpenBackup={() => setShowBackupModal(true)}
+          onOpenGlobalSearch={() => setShowGlobalSearchModal(true)}
         />
 
       <div
@@ -264,11 +294,17 @@ const CuadernoShell: React.FC = () => {
               <TabStrip
                 onEditTab={(tab) => setEditingTab(tab)}
                 onOpenTemplateCopy={(tpl) => setTemplateApplyTarget(tpl)}
+                classPendingFilter={classPendingFilter}
+                classPendingCount={classPendingSummary.counts.allCells}
+                onChangeClassPendingFilter={setClassPendingFilter}
               />
 
               <main className="flex-1 flex flex-col min-h-0">
                 <GradebookGrid
                   searchQuery={searchQuery}
+                  classPendingFilter={classPendingFilter}
+                  classPendingSummary={classPendingSummary}
+                  onChangeClassPendingFilter={setClassPendingFilter}
                   onEditStudent={(st) => setStudentModal({ open: true, editing: st })}
                   onNewStudent={() => setStudentModal({ open: true, editing: null })}
                   onOpenBulkStudents={() => setShowBulkStudentModal(true)}
@@ -371,6 +407,15 @@ const CuadernoShell: React.FC = () => {
       <BackupModal
         open={showBackupModal}
         onClose={() => setShowBackupModal(false)}
+      />
+
+      <GlobalSearchModal
+        open={showGlobalSearchModal}
+        onClose={() => setShowGlobalSearchModal(false)}
+        onAfterNavigate={() => {
+          setShowPendingView(false);
+          setSearchQuery('');
+        }}
       />
 
       <PlickersImportModal

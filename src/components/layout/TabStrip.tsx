@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Lock, Pencil, Plus, Send } from 'lucide-react';
+import { ClipboardCheck, Lock, Pencil, Plus, Send } from 'lucide-react';
 import { PASTEL_SWATCHES } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
+import type { ClassPendingFilterMode } from '../../engine/classPendingFilter';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { useTouchLongPress } from '../../hooks/useLongPress';
 import type { ClassBook, TabEntity } from '../../types/gradebook';
@@ -9,9 +10,18 @@ import type { ClassBook, TabEntity } from '../../types/gradebook';
 interface TabStripProps {
   onEditTab: (tab: TabEntity) => void;
   onOpenTemplateCopy?: (template: ClassBook) => void;
+  classPendingFilter?: ClassPendingFilterMode;
+  classPendingCount?: number;
+  onChangeClassPendingFilter?: (mode: ClassPendingFilterMode) => void;
 }
 
-export const TabStrip: React.FC<TabStripProps> = ({ onEditTab, onOpenTemplateCopy }) => {
+export const TabStrip: React.FC<TabStripProps> = ({
+  onEditTab,
+  onOpenTemplateCopy,
+  classPendingFilter = 'NONE',
+  classPendingCount = 0,
+  onChangeClassPendingFilter,
+}) => {
   const device = useDeviceProfile();
   const longPress = useTouchLongPress();
   const {
@@ -189,6 +199,56 @@ export const TabStrip: React.FC<TabStripProps> = ({ onEditTab, onOpenTemplateCop
           <Plus className="w-3.5 h-3.5" />
           <span>Pestaña</span>
         </button>
+      )}
+
+      {!isTemplateMode && onChangeClassPendingFilter && (
+        <div className="ml-auto mb-1 pl-2 shrink-0">
+          <button
+            type="button"
+            data-class-pending-toggle="true"
+            aria-pressed={classPendingFilter !== 'NONE'}
+            onClick={() =>
+              onChangeClassPendingFilter(classPendingFilter === 'NONE' ? 'ALL' : 'NONE')
+            }
+            title={
+              classPendingFilter !== 'NONE'
+                ? 'Ocultar filtro de notas pendientes de esta clase'
+                : classPendingCount > 0
+                  ? `Ver y filtrar las ${classPendingCount} notas pendientes en esta pestaña`
+                  : 'No hay notas pendientes en esta pestaña'
+            }
+            className={`px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors whitespace-nowrap ${
+              classPendingFilter !== 'NONE'
+                ? 'bg-amber-600 border-amber-700 text-white hover:bg-amber-700'
+                : classPendingCount > 0
+                  ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <ClipboardCheck
+              className={`w-3.5 h-3.5 shrink-0 ${
+                classPendingFilter !== 'NONE'
+                  ? 'text-white'
+                  : classPendingCount > 0
+                    ? 'text-amber-600'
+                    : 'text-slate-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Notas pendientes</span>
+            <span
+              className={`px-1.5 py-0 rounded-full text-[10.5px] font-extrabold tabular-nums ${
+                classPendingFilter !== 'NONE'
+                  ? 'bg-white/25 text-white'
+                  : classPendingCount > 0
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              {classPendingCount}
+            </span>
+          </button>
+        </div>
       )}
 
       {isTemplateMode && onOpenTemplateCopy && (

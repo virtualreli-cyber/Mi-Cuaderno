@@ -11,6 +11,7 @@ import {
   Dices,
   Download,
   FileSpreadsheet,
+  Globe,
   GraduationCap,
   HardDrive,
   History,
@@ -99,6 +100,7 @@ interface TopBarProps {
   onOpenViewSettings: () => void;
   onOpenLomloeManager: () => void;
   onOpenBackup: () => void;
+  onOpenGlobalSearch: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -116,6 +118,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenViewSettings,
   onOpenLomloeManager,
   onOpenBackup,
+  onOpenGlobalSearch,
 }) => {
   const device = useDeviceProfile();
   const pwa = usePwaInstall();
@@ -686,17 +689,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Center zone: student search (inline on Desktop/Tablet; expandable overlay on Mobile) */}
+      {/* Center zone: student search + global search button (inline on Desktop/Tablet) */}
       {!device.isMobile && (
-        <div className="shrink-0 flex items-center gap-2">
-          <div className="relative w-32 sm:w-44 lg:w-56 shrink-0">
+        <div className="shrink-0 flex items-center gap-1.5">
+          <div className="relative w-32 sm:w-44 lg:w-52 shrink-0">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => onChangeSearch(e.target.value)}
               placeholder="Buscar alumno..."
-              aria-label="Buscar alumno"
+              aria-label="Buscar alumno en esta clase"
               className={`${device.isTouch ? 'h-10 text-sm' : 'h-8 text-xs'} w-full pl-8 pr-7 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400`}
             />
             {searchQuery && (
@@ -710,6 +713,20 @@ export const TopBar: React.FC<TopBarProps> = ({
               </button>
             )}
           </div>
+          <button
+            type="button"
+            onClick={onOpenGlobalSearch}
+            data-global-search-btn="topbar"
+            title="Buscar alumnos, tareas o carpetas en todas las clases (Ctrl/⌘ + K)"
+            aria-label="Buscar en todas las clases"
+            className={`${
+              device.isTouch ? 'h-10 px-3 text-xs' : 'h-8 px-2.5 text-xs'
+            } shrink-0 rounded-xl border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-700 font-semibold flex items-center gap-1.5 transition-colors`}
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0 text-blue-600" aria-hidden="true" />
+            <span className="hidden sm:inline lg:hidden">Todas</span>
+            <span className="hidden lg:inline">Todas las clases</span>
+          </button>
         </div>
       )}
 
@@ -752,6 +769,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white"
               />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenGlobalSearch}
+            data-global-search-btn="topbar-mobile"
+            title="Buscar en todas las clases"
+            aria-label="Buscar en todas las clases"
+            className="w-10 h-10 shrink-0 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 flex items-center justify-center transition-colors"
+          >
+            <Globe className="w-4 h-4" aria-hidden="true" />
           </button>
 
           <button
@@ -834,6 +862,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
                 <button
                   type="button"
+                  onClick={() => {
+                    setMobileSearchOpen(false);
+                    onOpenGlobalSearch();
+                  }}
+                  title="Buscar en todas las clases"
+                  aria-label="Buscar en todas las clases"
+                  data-global-search-btn="topbar-mobile-bar"
+                  className="h-11 px-2.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-bold text-blue-700 flex items-center gap-1 shrink-0"
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Todas</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setMobileSearchOpen(false)}
                   className="h-11 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700"
                 >
@@ -852,6 +894,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                 style={{ top: 'calc(3.6rem + var(--safe-top))', right: 'max(0.75rem, var(--safe-right))' }}
                 className="fixed z-[80] w-64 rounded-2xl border border-slate-200 bg-white shadow-2xl py-1.5 text-sm font-medium text-slate-800"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-global-search-btn="topbar-mobile-menu"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    onOpenGlobalSearch();
+                  }}
+                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                >
+                  <Globe className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                  <span>Buscar en todas las clases</span>
+                </button>
                 <button
                   type="button"
                   role="menuitem"
