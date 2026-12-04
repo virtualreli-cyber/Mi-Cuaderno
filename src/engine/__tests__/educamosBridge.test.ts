@@ -436,6 +436,7 @@ describe('educamos-extension matcher logic', () => {
       willOverwrite: 1,
       willClear: 1,
       unchanged: 1,
+      conflicts: 0,
       unmatched: 1,
       tooLong: 1,
       readOnly: 0,
@@ -463,5 +464,59 @@ describe('educamos-extension matcher logic', () => {
     expect(collisionPlan.counts.unmatched).toBe(2);
     expect(collisionPlan.actions[0]).toMatchObject({ status: 'AMBIGUOUS', selectable: false });
     expect(collisionPlan.actions[1]).toMatchObject({ status: 'AMBIGUOUS', selectable: false });
+
+    // Verify DIFF_ONLY comments plan: clean update auto-checked, already-applied skipped, Educamos mismatch flagged as conflict & unchecked
+    const diffPlan = matcher.buildCommentsFillPlan(
+      {
+        itemKind: 'COMMENTS',
+        mode: 'DIFF_ONLY',
+        comments: [
+          // Educamos still has exact previousComment -> clean update (auto-checked, no conflict)
+          {
+            studentId: 's2',
+            fullName: 'Pérez Gómez, Luis',
+            previousComment: 'Comentario previo en Educamos.',
+            comment: 'Comentario actualizado limpiamente.',
+          },
+          // Educamos has DIFFERENT text than previousComment -> CONFLICT (unchecked by default!)
+          {
+            studentId: 's4',
+            fullName: 'López Vera, Carlos',
+            previousComment: 'Otro comentario que creía tener el Cuaderno.',
+            comment: 'Nuevo comentario de Carlos.',
+          },
+          // Educamos ALREADY has the exact new comment -> UNCHANGED (skipped!)
+          {
+            studentId: 's3',
+            fullName: 'Martín Díaz, Sara',
+            previousComment: 'Antiguo',
+            comment: 'Texto igual.\nSegunda línea.',
+          },
+        ],
+      },
+      { soloLectura: false, maxCommentLength: null },
+      educamosRows
+    );
+
+    expect(diffPlan.counts).toMatchObject({
+      willOverwrite: 2,
+      unchanged: 1,
+      conflicts: 1,
+    });
+    expect(diffPlan.actions[0]).toMatchObject({
+      status: 'WILL_OVERWRITE',
+      conflictWithEducamos: false,
+      defaultChecked: true,
+    });
+    expect(diffPlan.actions[1]).toMatchObject({
+      status: 'WILL_OVERWRITE',
+      conflictWithEducamos: true,
+      defaultChecked: false,
+    });
+    expect(diffPlan.actions[2]).toMatchObject({
+      status: 'UNCHANGED',
+      conflictWithEducamos: false,
+      defaultChecked: false,
+    });
   });
 });

@@ -1,4 +1,8 @@
-import { getColumnEducamosSummary, type EducamosDirtyStudent } from './educamos';
+import {
+  getColumnEducamosSummary,
+  normalizeEducamosComment,
+  type EducamosDirtyStudent,
+} from './educamos';
 import { resolveBookCurriculum } from './lomloe';
 import {
   cellKey,
@@ -253,7 +257,8 @@ export function isCounterColumn(col: ColumnEntity): boolean {
  * - Purely negative/non-positive penalty scales (`maxValue <= 0`) are internal trackers.
  */
 export function isAutoEducamosCandidate(col: ColumnEntity): boolean {
-  if (col.type === 'TEXT' || col.excludeFromEducamos) return false;
+  if (col.excludeFromEducamos) return false;
+  if (col.type === 'TEXT') return true;
   if (col.educamos?.status === 'PENDING') return true;
   if (col.type === 'AVERAGE') return false;
   if (isCounterColumn(col)) return false;
@@ -445,7 +450,6 @@ export function collectPendingItems(
       }
 
       for (const col of sortedCols) {
-        if (col.type === 'TEXT') continue;
         const folder = col.folderId ? (folderMap.get(col.folderId) ?? null) : null;
         const baseCtx: PendingColumnContext = {
           bookId: book.id,
@@ -458,6 +462,50 @@ export function collectPendingItems(
           folderTitle: folder?.title ?? null,
           column: col,
         };
+
+        // TEXT columns participate in Educamos tracking (pending/outdated/excluded),
+        // while staying completely excluded from numeric grades, rubrics, overdue, and LOMLOE alerts.
+        if (col.type === 'TEXT') {
+          let filledCommentsCount = 0;
+          for (const student of activeStudents) {
+            const cell = book.cells[cellKey(student.id, col.id)];
+            if (normalizeEducamosComment(cell?.comment).length > 0) {
+              filledCommentsCount += 1;
+            }
+          }
+          const educamosSummary = getColumnEducamosSummary(col, book.students, book.cells);
+          if (educamosSummary.state === 'EXCLUDED') {
+            mutedEducamosColumns.push({ ...baseCtx, kind: 'MUTED_EDUCAMOS' });
+          } else if (educamosSummary.state === 'OUTDATED') {
+            const sortedDirty = [...educamosSummary.dirtyStudents].sort(
+              (a, b) =>
+                a.student.lastName.localeCompare(b.student.lastName, 'es') ||
+                a.student.firstName.localeCompare(b.student.firstName, 'es')
+            );
+            educamosOutdated.push({
+              ...baseCtx,
+              kind: 'EDUCAMOS_OUTDATED',
+              dirtyStudents: sortedDirty,
+            });
+            incBook(book.id);
+            incBookCore(book.id);
+          } else if (
+            educamosSummary.state === 'PENDING' &&
+            filledCommentsCount > 0 &&
+            isAutoEducamosCandidate(col)
+          ) {
+            educamosPending.push({
+              ...baseCtx,
+              kind: 'EDUCAMOS_PENDING',
+              gradedCount: filledCommentsCount,
+              totalStudents,
+              isComplete: filledCommentsCount >= totalStudents,
+            });
+            incBook(book.id);
+            incBookCore(book.id);
+          }
+          continue;
+        }
 
         // Track grades, missing students, comments without grade, pending adjustments, incomplete rubrics
         let gradedCount = 0;

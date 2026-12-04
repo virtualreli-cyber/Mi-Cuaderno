@@ -134,6 +134,8 @@
 
   function normalizeCommentText(str) {
     return String(str ?? '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/&nbsp;/gi, ' ')
       .replace(/\r\n?/g, '\n')
       .replace(/\u00a0/g, ' ')
       .split('\n')
@@ -739,155 +741,270 @@
       return { ok: false, actualText: '', reason: 'Celda no encontrada en la tabla' };
     }
 
-    // Close any stray #editor open in another cell first
-    const stray = document.querySelector('input#editor');
-    if (stray && !initial.td.contains(stray)) {
-      if ($) {
-        $(stray).trigger($.Event('keydown', { key: 'Enter', keyCode: 13, which: 13 }));
-        $(stray).trigger('blur').trigger('focusout');
-      }
-      stray.blur();
-      dispatchNativeClick(initial.tr?.querySelector('td.indice') || document.body);
-      for (let i = 0; i < 15; i += 1) {
-        if (!document.querySelector('input#editor')) break;
-        await sleep(15);
-      }
-    }
-
-    initial.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-
-    // 1) Open #editor inside this cell using native MouseEvents
-    let input = findCellInput();
-    if (!input) {
-      initial.div.focus();
-      dispatchNativeClick(initial.div);
-      for (let i = 0; i < 20; i += 1) {
-        input = findCellInput();
-        if (input) break;
-        await sleep(15);
-      }
-    }
-
-    if (!input) {
-      const retryNodes = getLiveNodes();
-      if (retryNodes.td && retryNodes.div) {
-        dispatchNativeClick(retryNodes.td);
-        retryNodes.div.dispatchEvent(
-          new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window })
-        );
-      }
-      for (let i = 0; i < 20; i += 1) {
-        input = findCellInput();
-        if (input) break;
-        await sleep(15);
-      }
-    }
-
-    if (!input) {
-      return { ok: false, actualText: '', reason: 'No se abrió el editor (#editor) en Educamos' };
-    }
-
-    // 2) Set the value cleanly via native setter + jQuery .val()
-    input.focus();
-    await sleep(10);
-    const nativeSetter = Object.getOwnPropertyDescriptor(
-      window.HTMLInputElement.prototype,
-      'value'
-    )?.set;
-    if (nativeSetter) {
-      nativeSetter.call(input, targetText);
-    } else {
-      input.value = targetText;
-    }
-
-    if ($) {
-      $(input).val(targetText);
-    }
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    if ($) {
-      $(input).trigger('input');
-    }
-
-    const waitClosed = async (ticks) => {
-      for (let i = 0; i < ticks; i += 1) {
-        if (!input.isConnected && !findCellInput()) return true;
-        await sleep(15);
-      }
-      return !input.isConnected && !findCellInput();
-    };
-
-    // 3) Commit using BOTH jQuery and native Enter -> blur/focusout -> native click outside
-    let closed = false;
-    if ($) {
-      $(input).trigger($.Event('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-      $(input).trigger($.Event('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-      $(input).trigger($.Event('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-    }
-    input.dispatchEvent(createNativeKeyEvent('keydown', 'Enter', 'Enter', 13));
-    input.dispatchEvent(createNativeKeyEvent('keyup', 'Enter', 'Enter', 13));
-    closed = await waitClosed(10);
-
-    if (!closed) {
-      if ($) {
-        $(input).trigger('change');
-        $(input).trigger('blur');
-        $(input).trigger('focusout');
-      }
-      input.blur();
-      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      closed = await waitClosed(12);
-    }
-
-    if (!closed) {
-      const liveForBlur = getLiveNodes();
-      const outside =
-        liveForBlur.tr?.querySelector('td.indice') ||
-        document.querySelector('table.table thead th') ||
-        document.body;
-      if (outside && outside !== document.body) {
-        const hadTab = outside.hasAttribute('tabindex');
-        if (!hadTab) outside.setAttribute('tabindex', '-1');
-        outside.focus({ preventScroll: true });
-        dispatchNativeClick(outside);
-        if (!hadTab) outside.removeAttribute('tabindex');
-      } else {
-        dispatchNativeClick(document.body);
-      }
-      if ($) {
-        $(input).trigger($.Event('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9 }));
-      }
-      closed = await waitClosed(18);
-    }
-
-    // 4) Poll FRESH live DOM nodes + Knockout model until Educamos finishes any re-render (up to 1200ms)
     const expectedNum = parseNumeric(targetText);
-    let actualText = '';
-    let verified = false;
-    let editorRemainedOpen = false;
 
-    for (let tick = 0; tick < 48; tick += 1) {
-      const { td, div, subCelda } = getLiveNodes();
-      const stillHasInput = Boolean(
-        div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
+    // Already-applied guard: if Educamos ALREADY holds the exact target grade (or is already empty), skip cleanly!
+    const preDomTxt = (
+      initial.div?.innerText ||
+      initial.div?.textContent ||
+      initial.td?.innerText ||
+      initial.td?.textContent ||
+      ''
+    ).trim();
+    const preKoTxt = initial.subCelda ? String(unwrap(initial.subCelda.texto) ?? '').trim() : '';
+    const alreadyMatchesDom = gradesEqual(parseNumeric(preDomTxt), expectedNum, Boolean(isEvalCol));
+    const alreadyMatchesKo =
+      !initial.subCelda || gradesEqual(parseNumeric(preKoTxt), expectedNum, Boolean(isEvalCol));
+    if (alreadyMatchesDom && alreadyMatchesKo) {
+      ensureHighlightStyles();
+      initial.td.classList.remove(
+        'cuaderno-ext-updated-cell',
+        'cuaderno-ext-cleared-cell',
+        'cuaderno-ext-error-cell'
       );
-      editorRemainedOpen = stillHasInput;
+      initial.td.classList.add(
+        expectedNum === null ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell'
+      );
+      return { ok: true, skippedAlreadyEqual: true, actualText: preDomTxt || preKoTxt };
+    }
 
-      if (!stillHasInput) {
-        const domTxt = (div?.innerText || div?.textContent || td?.innerText || td?.textContent || '').trim();
-        const koTxt = subCelda ? String(unwrap(subCelda.texto) ?? '').trim() : '';
-        actualText = domTxt || koTxt;
+    const performSingleEditAttempt = async (commitMode) => {
+      // Close any stray #editor open in another cell first
+      const liveStart = getLiveNodes();
+      if (!liveStart.td || !liveStart.div) {
+        return { ok: false, actualText: '', editorRemainedOpen: false, reason: 'Celda no encontrada en la tabla' };
+      }
 
-        if (
-          gradesEqual(parseNumeric(domTxt), expectedNum, Boolean(isEvalCol)) ||
-          (subCelda && gradesEqual(parseNumeric(koTxt), expectedNum, Boolean(isEvalCol)))
-        ) {
-          verified = true;
-          break;
+      const stray = document.querySelector('input#editor');
+      if (stray && !liveStart.td.contains(stray)) {
+        if ($) {
+          $(stray).trigger($.Event('keydown', { key: 'Enter', keyCode: 13, which: 13 }));
+          $(stray).trigger('blur').trigger('focusout');
+        }
+        stray.blur();
+        dispatchNativeClick(liveStart.tr?.querySelector('td.indice') || document.body);
+        for (let i = 0; i < 15; i += 1) {
+          if (!document.querySelector('input#editor')) break;
+          await sleep(15);
         }
       }
-      await sleep(25);
+
+      liveStart.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+      // 1) Open #editor inside this cell using native MouseEvents
+      let input = findCellInput();
+      if (!input) {
+        liveStart.div.focus();
+        dispatchNativeClick(liveStart.div);
+        for (let i = 0; i < 20; i += 1) {
+          input = findCellInput();
+          if (input) break;
+          await sleep(15);
+        }
+      }
+
+      if (!input) {
+        const retryNodes = getLiveNodes();
+        if (retryNodes.td && retryNodes.div) {
+          dispatchNativeClick(retryNodes.td);
+          retryNodes.div.dispatchEvent(
+            new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window })
+          );
+        }
+        for (let i = 0; i < 20; i += 1) {
+          input = findCellInput();
+          if (input) break;
+          await sleep(15);
+        }
+      }
+
+      if (!input) {
+        return { ok: false, actualText: '', editorRemainedOpen: false, reason: 'No se abrió el editor (#editor) en Educamos' };
+      }
+
+      // 2) Set or clear the value cleanly
+      input.focus();
+      await sleep(10);
+      const nativeSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+
+      if (expectedNum === null) {
+        // Dedicated blank-cell clear path: select all + Backspace/Delete + execCommand('delete') + empty setter + Kendo null
+        try {
+          input.select();
+        } catch {
+          // ignore
+        }
+        if ($) {
+          $(input).trigger($.Event('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8 }));
+          $(input).trigger($.Event('keydown', { key: 'Delete', code: 'Delete', keyCode: 46, which: 46 }));
+        }
+        input.dispatchEvent(createNativeKeyEvent('keydown', 'Backspace', 'Backspace', 8));
+        try {
+          document.execCommand('delete');
+        } catch {
+          // ignore if deprecated/unavailable
+        }
+        if (nativeSetter) {
+          nativeSetter.call(input, '');
+        } else {
+          input.value = '';
+        }
+        if ($) {
+          $(input).val('');
+          const kendoNum = $(input).data('kendoNumericTextBox');
+          if (kendoNum && typeof kendoNum.value === 'function') {
+            kendoNum.value(null);
+            kendoNum.trigger?.('change');
+          }
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(createNativeKeyEvent('keyup', 'Backspace', 'Backspace', 8));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        if ($) {
+          $(input).trigger('input').trigger('change');
+        }
+      } else {
+        if (nativeSetter) {
+          nativeSetter.call(input, targetText);
+        } else {
+          input.value = targetText;
+        }
+        if ($) {
+          $(input).val(targetText);
+        }
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        if ($) {
+          $(input).trigger('input');
+        }
+      }
+
+      const waitClosed = async (ticks) => {
+        for (let i = 0; i < ticks; i += 1) {
+          if (!input.isConnected && !findCellInput()) return true;
+          await sleep(15);
+        }
+        return !input.isConnected && !findCellInput();
+      };
+
+      // 3) Commit
+      let closed = false;
+      if (commitMode !== 'BLUR_ONLY') {
+        if ($) {
+          $(input).trigger($.Event('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+          $(input).trigger($.Event('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+          $(input).trigger($.Event('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+        }
+        input.dispatchEvent(createNativeKeyEvent('keydown', 'Enter', 'Enter', 13));
+        input.dispatchEvent(createNativeKeyEvent('keyup', 'Enter', 'Enter', 13));
+        closed = await waitClosed(10);
+      }
+
+      if (!closed) {
+        if ($) {
+          $(input).trigger('change');
+          $(input).trigger('blur');
+          $(input).trigger('focusout');
+        }
+        input.blur();
+        input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        closed = await waitClosed(12);
+      }
+
+      if (!closed) {
+        const liveForBlur = getLiveNodes();
+        const outside =
+          liveForBlur.tr?.querySelector('td.indice') ||
+          document.querySelector('table.table thead th') ||
+          document.body;
+        if (outside && outside !== document.body) {
+          const hadTab = outside.hasAttribute('tabindex');
+          if (!hadTab) outside.setAttribute('tabindex', '-1');
+          outside.focus({ preventScroll: true });
+          dispatchNativeClick(outside);
+          if (!hadTab) outside.removeAttribute('tabindex');
+        } else {
+          dispatchNativeClick(document.body);
+        }
+        if ($) {
+          $(input).trigger($.Event('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9 }));
+        }
+        closed = await waitClosed(18);
+      }
+
+      // 4) Poll FRESH live DOM nodes + Knockout model until Educamos finishes any re-render
+      let actualText = '';
+      let verified = false;
+      let editorRemainedOpen = false;
+
+      for (let tick = 0; tick < 48; tick += 1) {
+        const { td, div, subCelda } = getLiveNodes();
+        const stillHasInput = Boolean(
+          div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
+        );
+        editorRemainedOpen = stillHasInput;
+
+        if (!stillHasInput) {
+          const domTxt = (div?.innerText || div?.textContent || td?.innerText || td?.textContent || '').trim();
+          const koTxt = subCelda ? String(unwrap(subCelda.texto) ?? '').trim() : '';
+          actualText = domTxt || koTxt;
+
+          if (expectedNum === null) {
+            // For clearing a cell to empty, require visible DOM text to be genuinely empty (null)
+            if (parseNumeric(domTxt) === null) {
+              verified = true;
+              break;
+            }
+          } else if (
+            gradesEqual(parseNumeric(domTxt), expectedNum, Boolean(isEvalCol)) ||
+            (subCelda && gradesEqual(parseNumeric(koTxt), expectedNum, Boolean(isEvalCol)))
+          ) {
+            verified = true;
+            break;
+          }
+        }
+        await sleep(25);
+      }
+
+      return { ok: verified, actualText, editorRemainedOpen };
+    };
+
+    let attemptRes = await performSingleEditAttempt('ENTER_THEN_BLUR');
+
+    // If clearing to empty failed on Enter-first, retry with pure blur commit AND direct Delete key on focused cell
+    if (!attemptRes.ok && expectedNum === null) {
+      await sleep(40);
+      attemptRes = await performSingleEditAttempt('BLUR_ONLY');
     }
+    if (!attemptRes.ok && expectedNum === null) {
+      const liveForDel = getLiveNodes();
+      if (liveForDel.div) {
+        liveForDel.div.focus();
+        if ($) {
+          $(liveForDel.div).trigger($.Event('keydown', { key: 'Delete', code: 'Delete', keyCode: 46, which: 46 }));
+          $(liveForDel.div).trigger($.Event('keyup', { key: 'Delete', code: 'Delete', keyCode: 46, which: 46 }));
+          $(liveForDel.div).trigger($.Event('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8 }));
+        }
+        liveForDel.div.dispatchEvent(createNativeKeyEvent('keydown', 'Delete', 'Delete', 46));
+        liveForDel.div.dispatchEvent(createNativeKeyEvent('keyup', 'Delete', 'Delete', 46));
+        for (let tick = 0; tick < 25; tick += 1) {
+          await sleep(25);
+          const check = getLiveNodes();
+          const domTxt = (check.div?.innerText || check.td?.innerText || '').trim();
+          if (parseNumeric(domTxt) === null) {
+            attemptRes = { ok: true, actualText: '', editorRemainedOpen: false };
+            break;
+          }
+        }
+      }
+    }
+
+    const verified = attemptRes.ok;
+    let actualText = attemptRes.actualText;
+    const editorRemainedOpen = attemptRes.editorRemainedOpen;
 
     // Small settle wait so if Knockout just replaced the <tr>, the final DOM cell is ready for highlight
     await sleep(20);
@@ -968,6 +1085,7 @@
         studentId,
         fullName,
         ok: res.ok,
+        skippedAlreadyEqual: Boolean(res.skippedAlreadyEqual),
         actualText: res.actualText,
         reason: res.reason,
       });
@@ -1259,6 +1377,15 @@
 
     const prevNorm = normalizeCommentText(initial.info.text);
 
+    // Already-applied guard BEFORE opening modal: if Educamos ALREADY has this exact comment, skip cleanly!
+    if (prevNorm === expectedNorm) {
+      paintTd(
+        initial.td,
+        expectedNorm === '' ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell'
+      );
+      return { ok: true, fatal: false, skippedAlreadyEqual: true, actualText: targetText };
+    }
+
     // Close any stray modal left open from a previous interaction
     const strayModalTa = document.getElementById('editorBancoObservaciones');
     if (isElementVisible(strayModalTa)) {
@@ -1396,6 +1523,28 @@
       modalTa.focus();
       await sleep(15);
 
+      // In-modal already-applied guard: even if Educamos lazy-loaded the comment from server,
+      // if it ALREADY equals targetText, close without modifying so we NEVER duplicate or re-save unnecessarily!
+      const liveModalNorm = normalizeCommentText(modalTa.value);
+      if (liveModalNorm === expectedNorm) {
+        await closeModalWithoutSaving(modalTa);
+        paintTd(
+          initial.td,
+          expectedNorm === '' ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell'
+        );
+        return { ok: true, fatal: false, skippedAlreadyEqual: true, actualText: targetText };
+      }
+
+      // If clearing to empty and Educamos provides #btnLimpiarObservaciones, use it cleanly first
+      if (expectedNorm === '') {
+        const limpiarBtn = document.getElementById('btnLimpiarObservaciones');
+        if (limpiarBtn && isElementVisible(limpiarBtn) && !limpiarBtn.disabled) {
+          triggerSingleClick(limpiarBtn);
+          await sleep(30);
+        }
+      }
+
+      // Always REPLACE full textarea value (never append/accumulate)
       const taSetter = Object.getOwnPropertyDescriptor(
         window.HTMLTextAreaElement.prototype,
         'value'
@@ -1611,6 +1760,7 @@
         studentId: target.studentId,
         fullName: target.fullName,
         ok: res.ok,
+        skippedAlreadyEqual: Boolean(res.skippedAlreadyEqual),
         actualText: res.actualText,
         reason: res.reason,
       });

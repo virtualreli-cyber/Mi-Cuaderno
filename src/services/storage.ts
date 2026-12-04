@@ -296,6 +296,15 @@ function hydrateBook(
                         )
                       )
                     : {},
+                ...(c.educamos.commentSnapshot && typeof c.educamos.commentSnapshot === 'object'
+                  ? {
+                      commentSnapshot: Object.fromEntries(
+                        Object.entries(c.educamos.commentSnapshot).filter(
+                          ([, v]) => typeof v === 'string' && v.trim().length > 0
+                        )
+                      ),
+                    }
+                  : {}),
                 updatedAt:
                   typeof c.educamos.updatedAt === 'string' ? c.educamos.updatedAt : undefined,
               }

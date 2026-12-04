@@ -91,10 +91,6 @@ const CuadernoShell: React.FC = () => {
       let syncedCols = 0;
       let syncedCells = 0;
       for (const conf of confirmations) {
-        if (conf.itemKind === 'COMMENTS') {
-          syncedCols += 1;
-          continue;
-        }
         if (conf.allStudentsSynced) {
           setColumnEducamosStatus(conf.columnId, 'DONE', conf.bookId);
           syncedCols += 1;

@@ -11,7 +11,12 @@ import {
 } from '../gradeMath';
 import { collectPendingItems } from '../pendingItems';
 import { collectClassTabPendingSummary } from '../classPendingFilter';
-import { getColumnEducamosSummary, isCellOutdatedForEducamos } from '../educamos';
+import {
+  createEducamosDoneTracking,
+  getColumnEducamosSummary,
+  isCellOutdatedForEducamos,
+  markEducamosCellSynced,
+} from '../educamos';
 import { countColumnFilterMatches, studentMatchesColumnCriterion } from '../studentFilters';
 import {
   cellKey,
@@ -139,26 +144,73 @@ describe('TEXT column type behavior', () => {
     expect(getStudentMeanGrade('st-a', book, tab)).toBe(8);
   });
 
-  it('never generates pending alerts, Educamos warnings, NP fills, or batch grade adjustments', () => {
+  it('supports Educamos tracking (pending/synced/outdated/excluded) while never generating numeric alerts, NP fills, or batch grade adjustments', () => {
     const book = makeBookWithTextColumn();
-    const textCol = book.tabs[0].columns[1];
+    const excludedTextCol = book.tabs[0].columns[1]; // has excludeFromEducamos: true
 
-    expect(getColumnEducamosSummary(textCol, book.students, book.cells).state).toBe('EXCLUDED');
+    expect(getColumnEducamosSummary(excludedTextCol, book.students, book.cells).state).toBe('EXCLUDED');
     expect(
-      isCellOutdatedForEducamos(textCol, 'st-a', book.cells[cellKey('st-a', 'col-comments')])
+      isCellOutdatedForEducamos(excludedTextCol, 'st-a', book.cells[cellKey('st-a', 'col-comments')])
     ).toBe(false);
 
-    const ws: Pick<GradebookWorkspace, 'classes' | 'rubrics' | 'lomloeCurricula' | 'pendingTasks'> = {
+    const wsExcluded: Pick<GradebookWorkspace, 'classes' | 'rubrics' | 'lomloeCurricula' | 'pendingTasks'> = {
       classes: [book],
       rubrics: [],
       lomloeCurricula: [],
       pendingTasks: [],
     };
-    const pending = collectPendingItems(ws, { todayISO: '2026-12-04' });
-    expect(pending.alerts.some((a) => 'column' in a && a.column?.id === 'col-comments')).toBe(false);
-    expect(pending.educamosPending.some((c) => c.column.id === 'col-comments')).toBe(false);
-    expect(pending.mutedEducamosColumns.some((c) => c.column.id === 'col-comments')).toBe(false);
-    expect(pending.missingGrades.some((c) => c.column.id === 'col-comments')).toBe(false);
+    const pendingExcluded = collectPendingItems(wsExcluded, { todayISO: '2026-12-04' });
+    expect(pendingExcluded.alerts.some((a) => 'column' in a && a.column?.id === 'col-comments')).toBe(false);
+    expect(pendingExcluded.educamosPending.some((c) => c.column.id === 'col-comments')).toBe(false);
+    expect(pendingExcluded.mutedEducamosColumns.some((c) => c.column.id === 'col-comments')).toBe(true);
+    expect(pendingExcluded.missingGrades.some((c) => c.column.id === 'col-comments')).toBe(false);
+
+    // When active for Educamos (excludeFromEducamos not set), tracks PENDING -> DONE -> OUTDATED -> single-cell sync
+    const activeTextCol: ColumnEntity = { ...excludedTextCol, excludeFromEducamos: undefined };
+    expect(getColumnEducamosSummary(activeTextCol, book.students, book.cells).state).toBe('PENDING');
+
+    const bookActive: ClassBook = {
+      ...book,
+      tabs: [{ ...book.tabs[0], columns: [book.tabs[0].columns[0], activeTextCol, book.tabs[0].columns[2]] }],
+    };
+    const pendingActive = collectPendingItems(
+      { classes: [bookActive], rubrics: [], lomloeCurricula: [], pendingTasks: [] },
+      { todayISO: '2026-12-04' }
+    );
+    expect(pendingActive.educamosPending.some((c) => c.column.id === 'col-comments')).toBe(true);
+    expect(pendingActive.missingGrades.some((c) => c.column.id === 'col-comments')).toBe(false);
+
+    const syncedTextCol: ColumnEntity = {
+      ...activeTextCol,
+      educamos: createEducamosDoneTracking(activeTextCol, book.students, book.cells),
+    };
+    expect(getColumnEducamosSummary(syncedTextCol, book.students, book.cells).state).toBe('SYNCED');
+
+    // Editing a student's comment flags only that student as OUTDATED
+    const modifiedCells = {
+      ...book.cells,
+      [cellKey('st-a', 'col-comments')]: { grade: null, comment: 'Comentario actualizado.' },
+    };
+    const outdatedSummary = getColumnEducamosSummary(syncedTextCol, book.students, modifiedCells);
+    expect(outdatedSummary.state).toBe('OUTDATED');
+    expect(outdatedSummary.dirtyCount).toBe(1);
+    expect(outdatedSummary.dirtyStudents[0].student.id).toBe('st-a');
+    expect(outdatedSummary.dirtyStudents[0].previousComment).toBe('Gran progresión.\nMuy participativa.');
+    expect(outdatedSummary.dirtyStudents[0].currentComment).toBe('Comentario actualizado.');
+    expect(
+      isCellOutdatedForEducamos(syncedTextCol, 'st-a', modifiedCells[cellKey('st-a', 'col-comments')])
+    ).toBe(true);
+
+    // Marking that single student updated returns the TEXT column to SYNCED
+    const resyncedCol: ColumnEntity = {
+      ...syncedTextCol,
+      educamos: markEducamosCellSynced(
+        syncedTextCol,
+        'st-a',
+        modifiedCells[cellKey('st-a', 'col-comments')]
+      ),
+    };
+    expect(getColumnEducamosSummary(resyncedCol, book.students, modifiedCells).state).toBe('SYNCED');
 
     const tabPending = collectClassTabPendingSummary(book, book.tabs[0], [], 'ALL');
     expect(tabPending.matchedCellKeys.has(cellKey('st-a', 'col-comments'))).toBe(false);

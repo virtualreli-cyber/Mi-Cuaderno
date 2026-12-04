@@ -91,8 +91,10 @@ import {
 } from '../../engine/gradeMath';
 import {
   getColumnEducamosSummary,
+  getEducamosSnappedComment,
   getEducamosSnappedGrade,
   isCellOutdatedForEducamos,
+  normalizeEducamosComment,
 } from '../../engine/educamos';
 import {
   isLomloeRowVisible,
@@ -2216,13 +2218,21 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   );
 
   const handleSendColumnToEducamos = useCallback(
-    async (col: ColumnEntity) => {
+    async (col: ColumnEntity, forcedMode?: 'FULL' | 'DIFF_ONLY') => {
       if (!activeBook) return;
       if (col.type === 'TEXT') {
-        const item = buildEducamosCommentsTransferItem(activeBook, col);
+        const summary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
+        const mode: 'FULL' | 'DIFF_ONLY' =
+          forcedMode ?? (summary.state === 'OUTDATED' ? 'DIFF_ONLY' : 'FULL');
+        const item = buildEducamosCommentsTransferItem(activeBook, col, mode);
+        const entryCount = (item.comments ?? []).length;
         const nonEmptyCount = (item.comments ?? []).filter((c) => c.comment.length > 0).length;
-        if (nonEmptyCount === 0) {
-          showCopyToast(`«${col.title}» no tiene comentarios escritos para enviar`);
+        if (mode === 'DIFF_ONLY' ? entryCount === 0 : nonEmptyCount === 0) {
+          showCopyToast(
+            mode === 'DIFF_ONLY'
+              ? `No hay cambios de comentarios pendientes en «${col.title}»`
+              : `«${col.title}» no tiene comentarios escritos para enviar`
+          );
           return;
         }
         const batch = createEducamosTransferBatch({
@@ -2234,7 +2244,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         if (res.deliveredToExtension || res.syncedToCloud) {
           const cloudNote = res.syncedToCloud ? ' · disponible en todos los espacios' : '';
           showCopyToast(
-            `Comentarios «${col.title}» enviados a Educamos (${nonEmptyCount} alumnos${cloudNote})`
+            mode === 'DIFF_ONLY'
+              ? `«${col.title}»: ${entryCount} ${
+                  entryCount === 1 ? 'comentario modificado enviado' : 'comentarios modificados enviados'
+                } a Educamos${cloudNote}`
+              : `Comentarios «${col.title}» enviados a Educamos (${nonEmptyCount} alumnos${cloudNote})`
           );
         } else if (res.copiedToClipboard) {
           showCopyToast('Extensión no detectada: comentarios copiados al portapapeles como respaldo');
@@ -2244,7 +2258,10 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         return;
       }
 
-      const item = buildEducamosTransferItem(activeBook, col, 'FULL');
+      const summary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
+      const mode: 'FULL' | 'DIFF_ONLY' =
+        forcedMode ?? (summary.state === 'OUTDATED' ? 'DIFF_ONLY' : 'FULL');
+      const item = buildEducamosTransferItem(activeBook, col, mode);
       if (item.grades.length === 0) {
         showCopyToast(`No hay alumnos para enviar en «${col.title}»`);
         return;
@@ -2258,7 +2275,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       if (res.deliveredToExtension || res.syncedToCloud) {
         const cloudNote = res.syncedToCloud ? ' · disponible en todos los espacios' : '';
         showCopyToast(
-          `«${col.title}» enviada a Educamos (${res.studentEntryCount} alumnos${cloudNote})`
+          mode === 'DIFF_ONLY'
+            ? `«${col.title}»: ${res.studentEntryCount} ${
+                res.studentEntryCount === 1 ? 'cambio enviado' : 'cambios enviados'
+              } a Educamos${cloudNote}`
+            : `«${col.title}» enviada a Educamos (${res.studentEntryCount} alumnos${cloudNote})`
         );
       } else if (res.copiedToClipboard) {
         showCopyToast('Extensión no detectada: lote copiado al portapapeles como respaldo');
@@ -3732,7 +3753,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       educamosSummary.state === 'PENDING' &&
       activeBook.students.some((s) => {
         if (s.isHidden) return false;
-        const g = activeBook.cells[cellKey(s.id, col.id)]?.grade;
+        const cell = activeBook.cells[cellKey(s.id, col.id)];
+        if (col.type === 'TEXT') {
+          return normalizeEducamosComment(cell?.comment).length > 0;
+        }
+        const g = cell?.grade;
         return g !== null && g !== undefined && !Number.isNaN(g);
       });
     const isEducamosMenuOpen = educamosMenu?.colId === col.id;
@@ -3898,31 +3923,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           {/* Top action row in flex flow so buttons NEVER overlap each other or sit over the title */}
           <div className="relative z-20 shrink-0 w-full flex flex-wrap items-center justify-between gap-0.5">
             <div className="flex items-center gap-0.5 min-w-0">
-              {col.type === 'TEXT' ? (
-                <div className="inline-flex items-center gap-1 shrink-0">
-                  <span className="h-[18px] px-1.5 rounded border border-teal-300/80 bg-teal-50/95 text-teal-800 inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shrink-0">
-                    <FileText className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                    <span>Texto</span>
-                  </span>
-                  <button
-                    type="button"
-                    data-educamos-text-send-btn={col.id}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleSendColumnToEducamos(col);
-                    }}
-                    title="Enviar comentarios de esta clase al puente de Educamos (1 clic)"
-                    aria-label={`Enviar comentarios de ${col.title} a Educamos`}
-                    className="h-[18px] px-1.5 rounded border border-teal-500/80 bg-teal-600 hover:bg-teal-700 text-white inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shadow-2xs transition-colors shrink-0"
-                  >
-                    <Send className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                    <span>Educamos</span>
-                  </button>
-                </div>
-              ) : educamosSummary.state === 'EXCLUDED' ? (
+              {educamosSummary.state === 'EXCLUDED' ? (
                 <button
                   type="button"
                   data-educamos-exclude-btn={col.id}
@@ -3987,8 +3988,12 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         : educamosSummary.state === 'OUTDATED'
                           ? `Educamos: ${educamosSummary.dirtyCount} celda(s) modificada(s) · Pulsa para actualizar toda la columna o celdas sueltas`
                           : hasPendingGradesForEducamos
-                            ? 'Educamos: hay notas pendientes de pasar · 1 clic para marcar como subida'
-                            : 'Educamos: sin notas todavía · 1 clic para marcar como subida'
+                            ? col.type === 'TEXT'
+                              ? 'Educamos: hay comentarios pendientes de pasar · 1 clic para marcar como subida'
+                              : 'Educamos: hay notas pendientes de pasar · 1 clic para marcar como subida'
+                            : col.type === 'TEXT'
+                              ? 'Educamos: sin comentarios todavía · 1 clic para marcar como subida'
+                              : 'Educamos: sin notas todavía · 1 clic para marcar como subida'
                     }
                     aria-label={
                       educamosSummary.state === 'SYNCED'
@@ -3996,7 +4001,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                         : educamosSummary.state === 'OUTDATED'
                           ? `Educamos: ${col.title} con ${educamosSummary.dirtyCount} cambios pendientes`
                           : hasPendingGradesForEducamos
-                            ? `Educamos: ${col.title} con notas pendientes de pasar (pulsar para marcar como subida)`
+                            ? `Educamos: ${col.title} con cambios pendientes de pasar (pulsar para marcar como subida)`
                             : `Educamos: marcar ${col.title} como subida`
                     }
                     className={`h-[18px] px-1 rounded border flex items-center justify-center gap-0.5 text-[10px] font-extrabold leading-none shadow-2xs transition-all shrink-0 ${
@@ -4046,7 +4051,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     <Ban className="w-2.5 h-2.5" aria-hidden="true" />
                   </button>
 
-                  {educamosEmptyCount > 0 && (
+                  {col.type !== 'TEXT' && educamosEmptyCount > 0 && (
                     <button
                       type="button"
                       data-col-empty-indicator-btn={col.id}
@@ -4091,6 +4096,37 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     </button>
                   )}
                 </>
+              )}
+              {col.type === 'TEXT' && (
+                <button
+                  type="button"
+                  data-educamos-text-send-btn={col.id}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSendColumnToEducamos(col);
+                  }}
+                  title={
+                    educamosSummary.state === 'OUTDATED'
+                      ? `Enviar los ${educamosSummary.dirtyCount} comentarios modificados a Educamos (1 clic)`
+                      : 'Enviar comentarios de esta clase al puente de Educamos (1 clic)'
+                  }
+                  aria-label={
+                    educamosSummary.state === 'OUTDATED'
+                      ? `Actualizar comentarios modificados de ${col.title} en Educamos`
+                      : `Enviar comentarios de ${col.title} a Educamos`
+                  }
+                  className={`h-[18px] px-1.5 rounded border text-white inline-flex items-center gap-1 text-[9.5px] font-bold leading-none shadow-2xs transition-colors shrink-0 ${
+                    educamosSummary.state === 'OUTDATED'
+                      ? 'border-orange-600/80 bg-orange-500 hover:bg-orange-600'
+                      : 'border-teal-500/80 bg-teal-600 hover:bg-teal-700'
+                  }`}
+                >
+                  <Send className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  <span>{educamosSummary.state === 'OUTDATED' ? 'Actualizar' : 'Educamos'}</span>
+                </button>
               )}
             </div>
 
@@ -11306,8 +11342,17 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         if (!st || !col) return null;
         const cell = activeBook.cells[cellKey(st.id, col.id)];
         if (!isCellOutdatedForEducamos(col, st.id, cell)) return null;
-        const prev = getEducamosSnappedGrade(col, st.id);
-        const prevLabel = prev !== null ? formatGrade(prev, col.decimals) : '—';
+        const prevLabel =
+          col.type === 'TEXT'
+            ? (() => {
+                const prevText = getEducamosSnappedComment(col, st.id);
+                if (!prevText) return '(vacío)';
+                return prevText.length > 42 ? `«${prevText.slice(0, 42)}…»` : `«${prevText}»`;
+              })()
+            : (() => {
+                const prev = getEducamosSnappedGrade(col, st.id);
+                return prev !== null ? formatGrade(prev, col.decimals) : '—';
+              })();
         return (
           <div
             onMouseDown={(e) => e.stopPropagation()}
@@ -11768,6 +11813,18 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setEducamosMenu(null);
+                      void handleSendColumnToEducamos(targetCol, 'DIFF_ONLY');
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Enviar {sortedDirty.length} {sortedDirty.length === 1 ? 'cambio' : 'cambios'} a Educamos</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       setColumnEducamosStatus(targetCol.id, 'DONE');
                       setEducamosMenu(null);
                       showCopyToast('Columna marcada como actualizada en Educamos');
@@ -11783,11 +11840,23 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       Celdas modificadas desde el último paso ({sortedDirty.length}):
                     </div>
                     <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
-                      {sortedDirty.map(({ student: dirtyStudent, previousGrade, currentGrade }) => {
+                      {sortedDirty.map(({ student: dirtyStudent, previousGrade, currentGrade, previousComment, currentComment }) => {
                         const prevStr =
-                          previousGrade !== null ? formatGrade(previousGrade, targetCol.decimals) : '—';
+                          targetCol.type === 'TEXT'
+                            ? previousComment
+                              ? `«${previousComment.slice(0, 26)}${previousComment.length > 26 ? '…' : ''}»`
+                              : '(vacío)'
+                            : previousGrade !== null
+                              ? formatGrade(previousGrade, targetCol.decimals)
+                              : '—';
                         const currStr =
-                          currentGrade !== null ? formatGrade(currentGrade, targetCol.decimals) : '—';
+                          targetCol.type === 'TEXT'
+                            ? currentComment
+                              ? `«${currentComment.slice(0, 26)}${currentComment.length > 26 ? '…' : ''}»`
+                              : '(vacío)'
+                            : currentGrade !== null
+                              ? formatGrade(currentGrade, targetCol.decimals)
+                              : '—';
                         return (
                           <div
                             key={dirtyStudent.id}
@@ -11797,7 +11866,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                               <div className="font-semibold text-slate-800 truncate">
                                 {dirtyStudent.lastName}, {dirtyStudent.firstName}
                               </div>
-                              <div className="text-[11px] text-orange-800 tabular-nums">
+                              <div className="text-[11px] text-orange-800 tabular-nums truncate">
                                 {prevStr} → <span className="font-bold">{currStr}</span>
                               </div>
                             </div>

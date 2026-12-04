@@ -1165,6 +1165,7 @@
     render();
 
     let okCount = 0;
+    let skippedCount = 0;
     let failCount = 0;
     const syncedStudentIds = [];
     const failedNames = [];
@@ -1204,6 +1205,7 @@
         for (const r of bridgeResp.results) {
           if (r.ok) {
             okCount += 1;
+            if (r.skippedAlreadyEqual) skippedCount += 1;
             syncedStudentIds.push(r.studentId);
           } else {
             failCount += 1;
@@ -1260,6 +1262,7 @@
         columnTitle: item.columnTitle,
         mode: item.mode,
         okCount,
+        skippedCount,
         failCount,
         syncedStudentIds: testOneOnly ? syncedStudentIds : allSyncedIds,
         allStudentsSynced,
@@ -1333,6 +1336,7 @@
     render();
 
     let okCount = 0;
+    let skippedCount = 0;
     let failCount = 0;
     const syncedStudentIds = [];
     const failedNames = [];
@@ -1370,6 +1374,7 @@
       for (const r of bridgeResp.results) {
         if (r.ok) {
           okCount += 1;
+          if (r.skippedAlreadyEqual) skippedCount += 1;
           syncedStudentIds.push(r.studentId);
         } else {
           failCount += 1;
@@ -1389,6 +1394,7 @@
         plan.counts.unmatched === 0 &&
         plan.counts.tooLong === 0 &&
         plan.counts.readOnly === 0 &&
+        item.mode === 'FULL' &&
         allSyncedIds.length === plan.actions.length;
 
       uiState.lastFillReport = {
@@ -1398,8 +1404,9 @@
         bookName: item.bookName,
         columnId: item.columnId,
         columnTitle: item.columnTitle,
-        mode: 'FULL',
+        mode: item.mode || 'FULL',
         okCount,
+        skippedCount,
         failCount,
         aborted,
         abortedReason,
@@ -1778,14 +1785,18 @@
                     </div>
                     <span class="tag ${
                       isCommentsItem
-                        ? 'tag-teal'
+                        ? selectedItem.mode === 'DIFF_ONLY'
+                          ? 'tag-orange'
+                          : 'tag-teal'
                         : selectedItem.mode === 'DIFF_ONLY'
                           ? 'tag-orange'
                           : 'tag-indigo'
                     }">
                       ${
                         isCommentsItem
-                          ? `Comentarios (${nonEmptyCommentCount} alum.)`
+                          ? selectedItem.mode === 'DIFF_ONLY'
+                            ? `Solo cambios (${(selectedItem.comments || []).length} com.)`
+                            : `Comentarios (${nonEmptyCommentCount} alum.)`
                           : selectedItem.mode === 'DIFF_ONLY'
                             ? `Solo cambios (${selectedItem.grades.length})`
                             : `Reflejo total (${selectedItem.grades.length})`
@@ -1834,9 +1845,11 @@
                           plan
                             ? `
                               <div class="stats-row">
-                                <span class="tag tag-teal">Nuevos: ${plan.counts.willSet}</span>
-                                ${plan.counts.willOverwrite > 0 ? `<span class="tag tag-orange">Sobrescribirían: ${plan.counts.willOverwrite}</span>` : ''}
-                                <span class="tag tag-emerald">Ya iguales: ${plan.counts.unchanged}</span>
+                                <span class="tag tag-teal">Escribir: ${plan.counts.willSet}</span>
+                                ${plan.counts.willOverwrite > 0 ? `<span class="tag tag-orange">Actualizar/sobrescr.: ${plan.counts.willOverwrite}</span>` : ''}
+                                ${plan.counts.willClear > 0 ? `<span class="tag tag-orange">Vaciar: ${plan.counts.willClear}</span>` : ''}
+                                <span class="tag tag-emerald">Ya aplicados: ${plan.counts.unchanged}</span>
+                                ${plan.counts.conflicts > 0 ? `<span class="tag tag-red">Conflictos: ${plan.counts.conflicts}</span>` : ''}
                                 ${plan.counts.tooLong > 0 ? `<span class="tag tag-red">Exceden límite: ${plan.counts.tooLong}</span>` : ''}
                                 ${plan.counts.unmatched > 0 ? `<span class="tag tag-red">Sin coincidencia: ${plan.counts.unmatched}</span>` : ''}
                               </div>
@@ -1854,14 +1867,21 @@
                               }
 
                               ${
-                                plan.counts.willOverwrite > 0
+                                plan.counts.conflicts > 0
                                   ? `
                                     <div class="banner banner-warn" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                                      <span>⚠ ${plan.counts.willOverwrite} ${plan.counts.willOverwrite === 1 ? 'alumno ya tiene' : 'alumnos ya tienen'} comentario distinto en Educamos (desmarcados por seguridad).</span>
-                                      <button type="button" class="link-btn" id="btn-check-overwrites" style="color:#92400e;">Marcar sobrescrituras (${plan.counts.willOverwrite})</button>
+                                      <span>⚠ En ${plan.counts.conflicts} ${plan.counts.conflicts === 1 ? 'alumno, lo que hay en Educamos NO coincide' : 'alumnos, lo que hay en Educamos NO coincide'} con lo que había antes del cambio en el Cuaderno (desmarcados por seguridad).</span>
+                                      <button type="button" class="link-btn" id="btn-check-overwrites" style="color:#92400e;">Marcar para sobrescribir</button>
                                     </div>
                                   `
-                                  : ''
+                                  : plan.counts.willOverwrite > 0 && selectedItem.mode !== 'DIFF_ONLY'
+                                    ? `
+                                      <div class="banner banner-warn" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                                        <span>⚠ ${plan.counts.willOverwrite} ${plan.counts.willOverwrite === 1 ? 'alumno ya tiene' : 'alumnos ya tienen'} comentario distinto en Educamos (desmarcados por seguridad).</span>
+                                        <button type="button" class="link-btn" id="btn-check-overwrites" style="color:#92400e;">Marcar sobrescrituras (${plan.counts.willOverwrite})</button>
+                                      </div>
+                                    `
+                                    : ''
                               }
 
                               <div class="preview-wrap">
@@ -1937,9 +1957,11 @@
                                                             : ''
                                                   }
                                                   ${
-                                                    act.status === 'WILL_OVERWRITE' && act.currentText
-                                                      ? `<div class="comment-prev"><strong>Actual en Educamos:</strong> ${escapeHtml(act.currentText.slice(0, 120))}${act.currentText.length > 120 ? '…' : ''}</div>`
-                                                      : ''
+                                                    act.conflictWithEducamos
+                                                      ? `<div class="comment-prev"><strong>⚠ Conflicto con Educamos:</strong> Cuaderno esperaba «${escapeHtml((act.previousComment || '(vacío)').slice(0, 90))}${(act.previousComment || '').length > 90 ? '…' : ''}», pero en Educamos hay «${escapeHtml((act.currentText || '(vacío)').slice(0, 90))}${(act.currentText || '').length > 90 ? '…' : ''}»</div>`
+                                                      : act.status === 'WILL_OVERWRITE' && act.currentText
+                                                        ? `<div class="comment-prev"><strong>Actual en Educamos:</strong> ${escapeHtml(act.currentText.slice(0, 120))}${act.currentText.length > 120 ? '…' : ''}</div>`
+                                                        : ''
                                                   }
                                                   ${
                                                     act.targetText
@@ -1996,7 +2018,7 @@
                                     <div class="banner ${uiState.lastFillReport.failCount === 0 ? 'banner-ok' : 'banner-err'}">
                                       ${
                                         uiState.lastFillReport.failCount === 0
-                                          ? `✅ ${uiState.lastFillReport.okCount} ${uiState.lastFillReport.okCount === 1 ? 'comentario escrito y verificado carácter por carácter' : 'comentarios escritos y verificados carácter por carácter'}. Revisa en Educamos y pulsa <strong>Guardar</strong>.`
+                                          ? `✅ ${uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)} ${(uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)) === 1 ? 'comentario escrito y verificado' : 'comentarios escritos y verificados'}${uiState.lastFillReport.skippedCount ? ` · ${uiState.lastFillReport.skippedCount} ya estaban aplicados` : ''}. Revisa en Educamos y pulsa <strong>Guardar</strong>.`
                                           : `⚠ Detenido por seguridad (${uiState.lastFillReport.okCount} correctos, ${uiState.lastFillReport.failCount} con error): ${escapeHtml(uiState.lastFillReport.failedNames.join('; '))}`
                                       }
                                     </div>
@@ -2004,7 +2026,7 @@
                                       uiState.lastFillReport.okCount > 0 && !uiState.lastFillReport.isTestOnly && uiState.lastFillReport.failCount === 0
                                         ? `
                                           <button type="button" class="btn btn-emerald" id="btn-confirm-sync">
-                                            ✓ Ya guardé en Educamos → Quitar esta clase de la cola
+                                            ✓ Ya guardé en Educamos → Marcar sincronizado en Cuaderno
                                           </button>
                                         `
                                         : ''
@@ -2023,7 +2045,7 @@
                                 plan.counts.tooLong === 0
                                   ? `
                                     <button type="button" class="btn btn-emerald" id="btn-mark-already-synced">
-                                      ✓ Todos los comentarios ya coinciden → Quitar de la cola
+                                      ✓ Todos los comentarios ya coinciden → Marcar sincronizado en Cuaderno
                                     </button>
                                   `
                                   : ''
@@ -2089,7 +2111,7 @@
                         <div class="stats-row">
                           <span class="tag tag-indigo">Escribir: ${plan.counts.willSet}</span>
                           ${plan.counts.willClear > 0 ? `<span class="tag tag-orange">Vaciar: ${plan.counts.willClear}</span>` : ''}
-                          <span class="tag tag-emerald">Ya iguales: ${plan.counts.unchanged}</span>
+                          <span class="tag tag-emerald">Ya aplicados: ${plan.counts.unchanged}</span>
                           ${plan.counts.unmatched > 0 ? `<span class="tag" style="background:#fee2e2;color:#991b1b;">Sin coincidencia: ${plan.counts.unmatched}</span>` : ''}
                         </div>
 
@@ -2201,7 +2223,7 @@
                               <div class="banner ${uiState.lastFillReport.failCount === 0 ? 'banner-ok' : 'banner-err'}">
                                 ${
                                   uiState.lastFillReport.failCount === 0
-                                    ? `✅ ${uiState.lastFillReport.okCount} ${uiState.lastFillReport.okCount === 1 ? 'celda rellenada y verificada' : 'celdas rellenadas y verificadas'}. Revisa las medias en Educamos y pulsa <strong>Guardar</strong>.`
+                                    ? `✅ ${uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)} ${(uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)) === 1 ? 'celda rellenada y verificada' : 'celdas rellenadas y verificadas'}${uiState.lastFillReport.skippedCount ? ` · ${uiState.lastFillReport.skippedCount} ya estaban aplicadas` : ''}. Revisa las medias en Educamos y pulsa <strong>Guardar</strong>.`
                                     : `⚠ ${uiState.lastFillReport.okCount} correctas, ${uiState.lastFillReport.failCount} con error: ${escapeHtml(uiState.lastFillReport.failedNames.join('; '))}`
                                 }
                               </div>
@@ -2253,7 +2275,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.3.3 · Ribarroja &amp; Manises</span>
+          <span>v1.4.0 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -2427,7 +2449,11 @@
       if (!selectedItem || !plan) return;
       const map = getCheckedStateForItem(selectedItem, plan);
       for (const act of plan.actions) {
-        if (act.status === 'WILL_OVERWRITE' && act.educamosRow && act.selectable) {
+        if (
+          (act.status === 'WILL_OVERWRITE' || act.conflictWithEducamos) &&
+          act.educamosRow &&
+          act.selectable
+        ) {
           map[act.studentId] = true;
         }
       }

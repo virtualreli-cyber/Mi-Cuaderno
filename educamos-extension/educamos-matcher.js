@@ -129,10 +129,12 @@
   }
 
   /**
-   * Normalizes free-text comments for exact equality comparison across CRLF/LF and outer whitespace.
+   * Normalizes free-text comments for exact equality comparison across CRLF/LF, HTML breaks/entities, and outer whitespace.
    */
   function normalizeCommentText(str) {
     return String(str ?? '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/&nbsp;/gi, ' ')
       .replace(/\r\n?/g, '\n')
       .replace(/\u00a0/g, ' ')
       .split('\n')
@@ -385,6 +387,7 @@
       willOverwrite: 0,
       willClear: 0,
       unchanged: 0,
+      conflicts: 0,
       unmatched: 0,
       tooLong: 0,
       readOnly: 0,
@@ -394,6 +397,9 @@
       counts.total += 1;
       const targetText = String(entry.comment ?? '').trim();
       const targetNorm = normalizeCommentText(targetText);
+      const hasPrev = entry.previousComment !== undefined;
+      const prevText = hasPrev ? String(entry.previousComment ?? '').trim() : undefined;
+      const prevNorm = hasPrev ? normalizeCommentText(prevText) : null;
 
       const isCollision =
         match.status === 'MATCHED' && match.row && (rowHitCounts.get(match.row.rowIndex) || 0) > 1;
@@ -408,9 +414,11 @@
           educamosStudentId: '',
           currentText: '',
           targetText,
+          previousComment: prevText,
           targetLength: targetText.length,
           maxCommentLength: maxLen,
           status: isCollision ? 'AMBIGUOUS' : match.status,
+          conflictWithEducamos: false,
           defaultChecked: false,
           selectable: false,
         });
@@ -425,6 +433,7 @@
       let status;
       let defaultChecked = false;
       let selectable = true;
+      let conflictWithEducamos = false;
 
       if (isReadOnly) {
         status = 'READ_ONLY';
@@ -435,21 +444,31 @@
         counts.tooLong += 1;
         selectable = false;
       } else if (currentNorm === targetNorm) {
+        // Already applied in Educamos -> automatically detected and skipped!
         status = 'UNCHANGED';
         counts.unchanged += 1;
         defaultChecked = false;
-      } else if (!targetNorm && currentNorm) {
-        status = 'WILL_CLEAR';
-        counts.willClear += 1;
-        defaultChecked = false;
-      } else if (targetNorm && currentNorm) {
-        status = 'WILL_OVERWRITE';
-        counts.willOverwrite += 1;
-        defaultChecked = false;
       } else {
-        status = 'WILL_SET';
-        counts.willSet += 1;
-        defaultChecked = true;
+        if (hasPrev && currentNorm !== prevNorm) {
+          conflictWithEducamos = true;
+          counts.conflicts += 1;
+        }
+
+        if (!targetNorm && currentNorm) {
+          status = 'WILL_CLEAR';
+          counts.willClear += 1;
+          // Auto-check clear ONLY in DIFF_ONLY when Educamos still holds the exact previous Cuaderno comment
+          defaultChecked = item.mode === 'DIFF_ONLY' && hasPrev && !conflictWithEducamos;
+        } else if (targetNorm && currentNorm) {
+          status = 'WILL_OVERWRITE';
+          counts.willOverwrite += 1;
+          // Auto-check overwrite ONLY in DIFF_ONLY when Educamos still holds the exact previous Cuaderno comment (no conflict)
+          defaultChecked = item.mode === 'DIFF_ONLY' && hasPrev && !conflictWithEducamos;
+        } else {
+          status = 'WILL_SET';
+          counts.willSet += 1;
+          defaultChecked = !conflictWithEducamos;
+        }
       }
 
       actions.push({
@@ -461,9 +480,11 @@
         matchTier: match.matchTier,
         currentText,
         targetText,
+        previousComment: prevText,
         targetLength: targetText.length,
         maxCommentLength: maxLen,
         status,
+        conflictWithEducamos,
         defaultChecked,
         selectable,
       });

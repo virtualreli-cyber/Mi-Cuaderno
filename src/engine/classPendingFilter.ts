@@ -1,4 +1,8 @@
-import { getColumnEducamosSummary, isCellOutdatedForEducamos } from './educamos';
+import {
+  getColumnEducamosSummary,
+  isCellOutdatedForEducamos,
+  normalizeEducamosComment,
+} from './educamos';
 import { isAutoEducamosCandidate, isGradableTaskColumn } from './pendingItems';
 import {
   cellKey,
@@ -97,7 +101,7 @@ export function collectClassTabPendingSummary(
   const allStudentSet = new Set<string>();
 
   for (const col of tab.columns ?? []) {
-    if (col.type === 'TEXT') continue;
+    const isTextCol = col.type === 'TEXT';
     const educamosSummary = getColumnEducamosSummary(col, book.students, book.cells);
     const isEducamosPendingCol =
       educamosSummary.state === 'PENDING' && isAutoEducamosCandidate(col);
@@ -105,7 +109,9 @@ export function collectClassTabPendingSummary(
     let gradedCount = 0;
     for (const st of activeStudents) {
       const cell = book.cells[cellKey(st.id, col.id)];
-      if (hasNumericGrade(cell?.grade)) gradedCount += 1;
+      if (isTextCol ? normalizeEducamosComment(cell?.comment).length > 0 : hasNumericGrade(cell?.grade)) {
+        gradedCount += 1;
+      }
     }
 
     const rubric =
@@ -117,13 +123,15 @@ export function collectClassTabPendingSummary(
     for (const st of activeStudents) {
       const key = cellKey(st.id, col.id);
       const cell = book.cells[key];
-      const graded = hasNumericGrade(cell?.grade);
+      const graded = isTextCol
+        ? normalizeEducamosComment(cell?.comment).length > 0
+        : hasNumericGrade(cell?.grade);
 
       const isOutdated = isCellOutdatedForEducamos(col, st.id, cell);
       const isEducamosPending = isEducamosPendingCol && gradedCount > 0 && graded;
 
       let isMissingOrIncomplete = false;
-      if (!col.isLocked && isGradableTaskColumn(col)) {
+      if (!isTextCol && !col.isLocked && isGradableTaskColumn(col)) {
         if (!graded) {
           if (
             col.educamos?.status === 'DONE' &&

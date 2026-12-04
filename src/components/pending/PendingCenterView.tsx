@@ -66,6 +66,7 @@ import type {
 import { StudentTagIcon } from '../common/StudentTagIcon';
 import { LomloeCriteriaPickerPopover } from '../lomloe/LomloeCriteriaPickerPopover';
 import {
+  buildEducamosCommentsTransferItem,
   buildEducamosTransferItem,
   createEducamosTransferBatch,
   sendBatchToEducamosExtension,
@@ -631,9 +632,18 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
   ) => {
     const book = bookMap.get(bookId);
     if (!book) return;
-    const item = buildEducamosTransferItem(book, col, mode);
-    if (item.grades.length === 0) {
-      showToast(`No hay notas para enviar en «${col.title}»`);
+    const item =
+      col.type === 'TEXT'
+        ? buildEducamosCommentsTransferItem(book, col, mode)
+        : buildEducamosTransferItem(book, col, mode);
+    const entryCount =
+      item.itemKind === 'COMMENTS' ? (item.comments?.length ?? 0) : item.grades.length;
+    if (entryCount === 0) {
+      showToast(
+        col.type === 'TEXT'
+          ? `No hay comentarios para enviar en «${col.title}»`
+          : `No hay notas para enviar en «${col.title}»`
+      );
       return;
     }
     const batch = createEducamosTransferBatch({
@@ -668,12 +678,20 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
     for (const item of outdatedItems) {
       const book = bookMap.get(item.bookId);
       if (!book) continue;
-      transferItems.push(buildEducamosTransferItem(book, item.column, 'DIFF_ONLY'));
+      transferItems.push(
+        item.column.type === 'TEXT'
+          ? buildEducamosCommentsTransferItem(book, item.column, 'DIFF_ONLY')
+          : buildEducamosTransferItem(book, item.column, 'DIFF_ONLY')
+      );
     }
     for (const item of pendingItems) {
       const book = bookMap.get(item.bookId);
       if (!book) continue;
-      transferItems.push(buildEducamosTransferItem(book, item.column, 'FULL'));
+      transferItems.push(
+        item.column.type === 'TEXT'
+          ? buildEducamosCommentsTransferItem(book, item.column, 'FULL')
+          : buildEducamosTransferItem(book, item.column, 'FULL')
+      );
     }
     if (transferItems.length === 0) {
       showToast('No hay columnas pendientes para enviar a Educamos');
@@ -854,7 +872,13 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             <span className="text-sm font-bold text-slate-900">{item.column.title}</span>
             <span className="px-2 py-0.5 rounded-full bg-orange-500 text-white text-[10.5px] font-bold tabular-nums">
               {item.dirtyStudents.length}{' '}
-              {item.dirtyStudents.length === 1 ? 'nota cambiada' : 'notas cambiadas'}
+              {item.column.type === 'TEXT'
+                ? item.dirtyStudents.length === 1
+                  ? 'comentario cambiado'
+                  : 'comentarios cambiados'
+                : item.dirtyStudents.length === 1
+                  ? 'nota cambiada'
+                  : 'notas cambiadas'}
             </span>
           </div>
         </div>
@@ -920,11 +944,22 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
       </div>
 
       <div className="divide-y divide-slate-100">
-        {item.dirtyStudents.map(({ student, previousGrade, currentGrade }) => {
-          const prevStr =
-            previousGrade !== null ? formatGrade(previousGrade, item.column.decimals) : '—';
-          const currStr =
-            currentGrade !== null ? formatGrade(currentGrade, item.column.decimals) : '—';
+        {item.dirtyStudents.map(({ student, previousGrade, currentGrade, previousComment, currentComment }) => {
+          const isTextCol = item.column.type === 'TEXT';
+          const prevStr = isTextCol
+            ? previousComment
+              ? `«${previousComment.slice(0, 32)}${previousComment.length > 32 ? '…' : ''}»`
+              : '(vacío)'
+            : previousGrade !== null
+              ? formatGrade(previousGrade, item.column.decimals)
+              : '—';
+          const currStr = isTextCol
+            ? currentComment
+              ? `«${currentComment.slice(0, 32)}${currentComment.length > 32 ? '…' : ''}»`
+              : '(vacío)'
+            : currentGrade !== null
+              ? formatGrade(currentGrade, item.column.decimals)
+              : '—';
           return (
             <div
               key={student.id}
@@ -992,8 +1027,8 @@ export const PendingCenterView: React.FC<PendingCenterViewProps> = ({
             }`}
           >
             {item.isComplete
-              ? `Lista · ${item.gradedCount}/${item.totalStudents}`
-              : `En curso · ${item.gradedCount}/${item.totalStudents}`}
+              ? `Lista · ${item.gradedCount}/${item.totalStudents}${item.column.type === 'TEXT' ? ' com.' : ''}`
+              : `En curso · ${item.gradedCount}/${item.totalStudents}${item.column.type === 'TEXT' ? ' com.' : ''}`}
           </span>
         </div>
       </div>

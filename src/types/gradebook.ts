@@ -173,6 +173,8 @@ export interface EducamosColumnTracking {
   status: 'DONE' | 'PENDING';
   /** Snapshot of non-null student grades (`studentId -> grade`) when passed/updated in Educamos */
   snapshot: Record<string, number>;
+  /** Snapshot of non-empty student comments (`studentId -> comment`) for TEXT columns when passed/updated in Educamos */
+  commentSnapshot?: Record<string, string>;
   updatedAt?: string;
 }
 

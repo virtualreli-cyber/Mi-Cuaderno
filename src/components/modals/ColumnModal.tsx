@@ -393,7 +393,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       rubricId: type === 'RUBRIC' ? rubricId : undefined,
       rubricShowPercentage: type === 'RUBRIC' ? rubricShowPercentage : undefined,
       lomloeCriteriaIds: isTextCol ? [] : lomloeCriteriaIds,
-      excludeFromEducamos: isTextCol ? true : excludeFromEducamos ? true : undefined,
+      excludeFromEducamos: excludeFromEducamos ? true : undefined,
     };
 
     if (editingColumn) {
@@ -1034,8 +1034,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
           );
         })()}
 
-        {/* Educamos inclusion toggle (available when creating AND editing a column) */}
-        {type !== 'TEXT' && (
+        {/* Educamos inclusion toggle (available when creating AND editing any column, including TEXT comments) */}
         <div
           className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5 transition-colors ${
             excludeFromEducamos
@@ -1085,7 +1084,6 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
             )}
           </button>
         </div>
-        )}
 
         {/* Extra controls when editing existing column: lock, reorder, move/copy */}
         {editingColumn && (

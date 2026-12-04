@@ -8,6 +8,8 @@ import {
 } from '../config/firebase';
 import {
   getColumnEducamosSummary,
+  getEducamosSnappedComment,
+  normalizeEducamosComment,
   normalizeEducamosGrade,
 } from '../engine/educamos';
 import {
@@ -43,6 +45,8 @@ export interface EducamosTransferStudentComment {
   fullName: string;
   /** Evaluation comment text for Educamos "Comentarios del profesor" */
   comment: string;
+  /** Previous snapped comment in Educamos (present when column was already synced, for conflict warnings) */
+  previousComment?: string;
 }
 
 export interface EducamosTransferItem {
@@ -295,26 +299,50 @@ export function buildEducamosTransferItem(
 
 /**
  * Builds a transfer item for a TEXT column ("Comentarios del profesor" in Educamos).
+ * Supports both 'FULL' (all active students) and 'DIFF_ONLY' (only comments changed since last Educamos sync).
  * Keeps `grades: []` so legacy numeric grade logic can never misinterpret comments as grades.
  */
 export function buildEducamosCommentsTransferItem(
   book: ClassBook,
-  col: ColumnEntity
+  col: ColumnEntity,
+  mode: 'FULL' | 'DIFF_ONLY' = 'FULL'
 ): EducamosTransferItem {
   const activeStudents = sortStudentsAlphabetically(book.students);
   const classRosterNames = activeStudents.map(formatEducamosStudentName);
   const loc = resolveColumnLocation(book, col.id);
 
-  const comments: EducamosTransferStudentComment[] = activeStudents.map((s) => {
-    const cell = book.cells[cellKey(s.id, col.id)];
-    return {
-      studentId: s.id,
-      lastName: s.lastName,
-      firstName: s.firstName,
-      fullName: formatEducamosStudentName(s),
-      comment: (cell?.comment ?? '').trim(),
-    };
-  });
+  let comments: EducamosTransferStudentComment[];
+
+  if (mode === 'DIFF_ONLY') {
+    const summary = getColumnEducamosSummary(col, book.students, book.cells);
+    const dirtyMap = new Map(summary.dirtyStudents.map((d) => [d.student.id, d]));
+    comments = activeStudents
+      .filter((s) => dirtyMap.has(s.id))
+      .map((s) => {
+        const d = dirtyMap.get(s.id)!;
+        return {
+          studentId: s.id,
+          lastName: s.lastName,
+          firstName: s.firstName,
+          fullName: formatEducamosStudentName(s),
+          comment: d.currentComment ?? '',
+          previousComment: d.previousComment ?? '',
+        };
+      });
+  } else {
+    const hasSnapshot = col.educamos?.status === 'DONE';
+    comments = activeStudents.map((s) => {
+      const cell = book.cells[cellKey(s.id, col.id)];
+      return {
+        studentId: s.id,
+        lastName: s.lastName,
+        firstName: s.firstName,
+        fullName: formatEducamosStudentName(s),
+        comment: normalizeEducamosComment(cell?.comment),
+        ...(hasSnapshot ? { previousComment: getEducamosSnappedComment(col, s.id) } : {}),
+      };
+    });
+  }
 
   return {
     itemKey: `${book.id}::${col.id}`,
@@ -328,7 +356,7 @@ export function buildEducamosCommentsTransferItem(
     columnId: col.id,
     columnTitle: col.title,
     decimals: col.decimals,
-    mode: 'FULL',
+    mode,
     grades: [],
     comments,
     classRosterNames,
