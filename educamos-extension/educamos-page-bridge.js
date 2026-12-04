@@ -228,9 +228,11 @@
     const maxCommentLength =
       Number.isFinite(limiteNum) && limiteNum > 0 ? Math.floor(limiteNum) : null;
 
-    const soloLectura =
-      Boolean(unwrap(subCelda?.soloLectura)) ||
-      (permiso !== undefined && permiso !== null && Number.isFinite(Number(permiso)) && Number(permiso) < 2);
+    // Educamos exposes `subCelda.soloLectura` as the canonical boolean flag.
+    // `permisoObservacionesProfesor` can be boolean `true` or numeric `1`/`2` when editable
+    // (Note: `Number(true)` is `1`, so NEVER use `< 2` — only treat explicit `false` or `0` as denied).
+    const explicitDenied = permiso === false || permiso === 0 || permiso === '0';
+    const soloLectura = unwrap(subCelda?.soloLectura) === true || explicitDenied;
 
     const educamosStudentId = alumno?.id ? String(alumno.id) : '';
     const alumnoModelName = String(
@@ -263,10 +265,20 @@
       (tr) => tr.children.length >= 3
     );
 
-    const rootAllowsObs =
-      typeof freshCtx.root.permiteEditarObservaciones === 'function'
-        ? Boolean(unwrap(freshCtx.root.permiteEditarObservaciones))
-        : true;
+    const rootHasPermiteObs =
+      freshCtx.root && 'permiteEditarObservaciones' in freshCtx.root;
+    const rootPermiteObsVal = rootHasPermiteObs
+      ? unwrap(freshCtx.root.permiteEditarObservaciones)
+      : true;
+    const rootHasPermiteNotas =
+      freshCtx.root && 'permiteEditarPuestaNotas' in freshCtx.root;
+    const rootPermiteNotasVal = rootHasPermiteNotas
+      ? unwrap(freshCtx.root.permiteEditarPuestaNotas)
+      : true;
+    // Only consider root read-only if BOTH obs and notas editing are explicitly false
+    const rootExplicitlyBlocked =
+      rootHasPermiteObs && rootPermiteObsVal === false &&
+      (!rootHasPermiteNotas || rootPermiteNotasVal === false);
 
     let detectedMaxLen = null;
     let anyEditable = false;
@@ -288,7 +300,7 @@
         rowObj.currentComment = info.text;
         rowObj.educamosStudentId = info.educamosStudentId;
         rowObj.alumnoModelName = info.alumnoModelName;
-        rowObj.commentReadOnly = !rootAllowsObs || info.soloLectura;
+        rowObj.commentReadOnly = rootExplicitlyBlocked || info.soloLectura;
       }
     }
 
@@ -299,7 +311,7 @@
       obsColIdx,
       code,
       fullTitle,
-      soloLectura: !rootAllowsObs || !anyEditable,
+      soloLectura: rootExplicitlyBlocked || !anyEditable,
       maxCommentLength: detectedMaxLen,
     };
   }
