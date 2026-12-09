@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -422,27 +422,35 @@ export const CoverDashboardView: React.FC<CoverDashboardViewProps> = ({
   const { workspace, activeBook } = useGradebook();
   const [prefs, setPrefs] = useState<CoverPrefsV2>(() => loadCoverPrefs());
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const scrollRestoredRef = useRef(false);
+  const lastScrollTopRef = useRef<number>(loadCoverScroll());
+  const isRestoringScrollRef = useRef(true);
 
   useLayoutEffect(() => {
     const el = scrollContainerRef.current;
-    if (!el || scrollRestoredRef.current) return;
-    scrollRestoredRef.current = true;
     const saved = loadCoverScroll();
-    if (saved > 0) {
+    lastScrollTopRef.current = saved;
+    isRestoringScrollRef.current = true;
+
+    if (el && saved > 0) {
       el.scrollTop = saved;
-      requestAnimationFrame(() => {
-        if (scrollContainerRef.current) {
+    }
+
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      if (scrollContainerRef.current && saved > 0) {
+        scrollContainerRef.current.scrollTop = saved;
+      }
+      raf2 = requestAnimationFrame(() => {
+        if (scrollContainerRef.current && saved > 0) {
           scrollContainerRef.current.scrollTop = saved;
         }
+        isRestoringScrollRef.current = false;
       });
-    }
-  }, []);
+    });
 
-  useEffect(() => {
-    const el = scrollContainerRef.current;
     return () => {
-      if (el) saveCoverScroll(el.scrollTop);
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
     };
   }, []);
 
@@ -1622,7 +1630,12 @@ export const CoverDashboardView: React.FC<CoverDashboardViewProps> = ({
       {/* Main Scrollable Content */}
       <div
         ref={scrollContainerRef}
-        onScroll={(e) => saveCoverScroll(e.currentTarget.scrollTop)}
+        onScroll={(e) => {
+          if (isRestoringScrollRef.current) return;
+          const top = e.currentTarget.scrollTop;
+          lastScrollTopRef.current = top;
+          saveCoverScroll(top);
+        }}
         className="flex-1 overflow-y-auto px-3 sm:px-5 py-4"
       >
         <div className="max-w-[1440px] mx-auto space-y-5 pb-6">
