@@ -52,30 +52,161 @@
     });
   }
 
-  function isEvaluationColumn(code, fullTitle) {
+  function isEvaluationColumn(code, fullTitle, tipoCabecera) {
+    const rawTitle = String(fullTitle || '').trim();
+    // Activity/instrument columns in Educamos use "Categoría: Actividad" (e.g.
+    // "Pruebas de evaluación: Examen T2", "Proves d'avaluació: Examen T1").
+    // Never misclassify an activity/exam column as a final term evaluation column!
+    if (rawTitle.includes(':')) return false;
+
+    const rawTipo = normalizeText(tipoCabecera || '');
+    if (rawTipo && /\b(ACTIVIDAD|INSTRUMENTO|TAREA|PRUEBA|EXAMEN)\b/.test(rawTipo)) {
+      return false;
+    }
+
     const c = normalizeText(code);
-    const t = normalizeText(fullTitle);
-    if (/^(1EV|2EV|3EV|EV\d|ORD|EXT|FIN|FINAL)$/.test(c)) return true;
-    if (/\b(1A|2A|3A|1ª|2ª|3ª)?\s*EVALUACION\b/.test(t)) return true;
-    if (/\bAVALUACIO\b/.test(t) && !t.includes(':')) return true;
+    const t = normalizeText(rawTitle);
+
+    // Explicit activity/exam keywords in title are never final evaluation columns
+    const looksLikeActivityTitle =
+      /\b(EXAMEN|EXAMENS|PRUEBA|PRUEBAS|PROVA|PROVES|CONTROL|TEST|TAREA|TAREAS|TASCA|TASQUES|TRABAJO|TREBALL|PROYECTO|PROJECTE|ACTIVIDAD|ACTIVITAT|TEMA|UD|PRACTICA|CUADERNO|LLIBRETA|RECUPERACION|RECUPERACIO)\b/.test(
+        t
+      );
+    if (looksLikeActivityTitle) return false;
+
+    if (/^(1EV|2EV|3EV|4EV|1AV|2AV|3AV|ORD|EXT|FIN|FINAL)$/.test(c)) return true;
+    if (/^EV\d$/.test(c) && (!t || /^(?:1A|2A|3A|4A|1|2|3|4)?\s*(?:EVALUACION|AVALUACIO)\b/.test(t))) {
+      return true;
+    }
+    if (
+      /^(?:(?:1A|2A|3A|4A|1|2|3|4|PRIMERA|SEGUNDA|TERCERA|FINAL|ORDINARIA|EXTRAORDINARIA)\s+)?(?:EVALUACION|AVALUACIO)(?:\s+(?:FINAL|ORDINARIA|EXTRAORDINARIA|1A|2A|3A|4A|1|2|3|4))?$/.test(
+        t
+      )
+    ) {
+      return true;
+    }
+    if (/^(?:EVALUACION\s+)?(?:ORDINARIA|EXTRAORDINARIA|FINAL)$/.test(t)) {
+      return true;
+    }
     return false;
   }
 
   /**
-   * Formats a Cuaderno numeric grade (or null) for Educamos input:
-   * - null/undefined -> "" (total mirror: clears the cell in Educamos)
-   * - Evaluation column (1EV, 2EV...) -> integer string ("7", "10")
-   * - Standard activity column -> comma decimal with 2 decimals ("7,60", "0,00", "10,00")
+   * Formats a numeric grade with Spanish comma WITHOUT ANY ROUNDING (for exact display/messages).
    */
-  function formatGradeForEducamos(grade, isEvalCol) {
+  function formatExactGradeForDisplay(grade) {
     if (grade === null || grade === undefined || Number.isNaN(Number(grade))) {
       return '';
     }
     const num = Number(grade);
-    if (isEvalCol) {
-      return String(Math.round(num));
+    if (!Number.isFinite(num)) return '';
+    // Strip binary float noise beyond 6 decimals without rounding real digits (Cuaderno supports up to 3 decimals)
+    const clean = Number(num.toFixed(6));
+    return String(clean).replace('.', ',');
+  }
+
+  /**
+   * Checks whether `num` can be represented EXACTLY with at most `maxDecimals` decimal places
+   * (zero rounding tolerance — only IEEE-754 representation epsilon 1e-6).
+   */
+  function hasExactPrecisionWithin(num, maxDecimals) {
+    if (!Number.isFinite(num)) return false;
+    const dec = Math.max(0, Math.floor(Number(maxDecimals) || 0));
+    const factor = Math.pow(10, dec);
+    const scaled = num * factor;
+    return Math.abs(scaled - Math.round(scaled)) < 1e-6;
+  }
+
+  /**
+   * Resolves the maximum decimal places supported by an Educamos column.
+   * - If the Educamos table already contains decimal values in this column -> 2 decimals.
+   * - If the Educamos Knockout model explicitly exposes integer/decimal count -> use it.
+   * - If it is a real final evaluation column (1EV/2EV/3EV/ORD/EXT/FINAL) -> 0 decimals (integers only).
+   * - Standard Educamos activity columns -> 2 decimals.
+   */
+  function getColumnMaxDecimals(educamosCol) {
+    if (educamosCol && typeof educamosCol === 'object') {
+      if (educamosCol.hasExistingDecimalValues === true) {
+        return typeof educamosCol.detectedDecimals === 'number' && educamosCol.detectedDecimals >= 2
+          ? educamosCol.detectedDecimals
+          : 2;
+      }
+      if (
+        typeof educamosCol.detectedDecimals === 'number' &&
+        Number.isInteger(educamosCol.detectedDecimals) &&
+        educamosCol.detectedDecimals >= 0 &&
+        educamosCol.detectedDecimals <= 4
+      ) {
+        return educamosCol.detectedDecimals;
+      }
+      return educamosCol.isEvalColumn ? 0 : 2;
     }
-    return num.toFixed(2).replace('.', ',');
+    return educamosCol ? 0 : 2;
+  }
+
+  /**
+   * Strictly validates whether a Cuaderno numeric grade (or null) can be replicated
+   * into Educamos with 100% mathematical fidelity — ZERO rounding, ZERO clamping, ZERO approximation.
+   * If not exact, returns `{ ok: false, reasonCode, reason }` so the cell is blocked and reported.
+   */
+  function evaluateGradeForEducamos(grade, educamosColOrIsEval) {
+    if (grade === null || grade === undefined) {
+      return { ok: true, targetNum: null, targetText: '', reasonCode: null, reason: '' };
+    }
+    const num = Number(grade);
+    if (!Number.isFinite(num)) {
+      return {
+        ok: false,
+        targetNum: null,
+        targetText: '',
+        reasonCode: 'INVALID_GRADE',
+        reason: 'Nota no numérica o inválida en el Cuaderno. No se realizará ningún cambio.',
+      };
+    }
+
+    const exactDisp = formatExactGradeForDisplay(num);
+    if (num < 0 || num > 10) {
+      return {
+        ok: false,
+        targetNum: num,
+        targetText: exactDisp,
+        reasonCode: 'OUT_OF_RANGE',
+        reason: `Nota fuera del rango 0–10 de Educamos (${exactDisp}). No se ajustará ni modificará.`,
+      };
+    }
+
+    const maxDecimals = getColumnMaxDecimals(educamosColOrIsEval);
+    if (!hasExactPrecisionWithin(num, maxDecimals)) {
+      return {
+        ok: false,
+        targetNum: num,
+        targetText: exactDisp,
+        reasonCode: 'PRECISION_BLOCKED',
+        reason:
+          maxDecimals === 0
+            ? `Sin redondeo: el Cuaderno tiene ${exactDisp}, pero esta columna de Educamos solo admite notas enteras. No se realizará ningún cambio.`
+            : `Sin redondeo: el Cuaderno tiene ${exactDisp} (más de ${maxDecimals} decimales). Educamos no lo admite exactamente; no se realizará ningún cambio.`,
+      };
+    }
+
+    const targetText =
+      maxDecimals === 0
+        ? String(Math.round(num))
+        : num.toFixed(maxDecimals).replace('.', ',');
+
+    return { ok: true, targetNum: num, targetText, reasonCode: null, reason: '' };
+  }
+
+  /**
+   * Formats a Cuaderno numeric grade (or null) for Educamos input WITHOUT EVER ROUNDING:
+   * - null/undefined -> "" (total mirror: clears the cell in Educamos)
+   * - Exact integer in integer-only column -> integer string ("7", "10")
+   * - Non-integer in integer-only column or >2 decimals in 2-decimal column -> null (BLOCKED! Never rounds!)
+   * - Standard activity column -> comma decimal ("7,50", "0,00", "10,00")
+   */
+  function formatGradeForEducamos(grade, educamosColOrIsEval) {
+    const res = evaluateGradeForEducamos(grade, educamosColOrIsEval);
+    return res.ok ? res.targetText : null;
   }
 
   /**
@@ -88,11 +219,13 @@
     return Number.isFinite(num) ? num : null;
   }
 
-  function gradesAreEqual(a, b, isEvalCol) {
+  /**
+   * Strict exact numeric equality (ZERO rounding tolerance — 7.5 NEVER equals 8).
+   */
+  function gradesAreEqual(a, b) {
     if (a === null && b === null) return true;
     if (a === null || b === null) return false;
-    if (isEvalCol) return Math.round(a) === Math.round(b);
-    return Math.round(a * 100) === Math.round(b * 100);
+    return Math.abs(Number(a) - Number(b)) < 1e-6;
   }
 
   /**
@@ -240,10 +373,11 @@
     const activityCols = educamosColumns.filter((c) => !c.isEvalColumn);
 
     const exact = activityCols.find((c) => {
-      const fullNorm = normalizeText(c.fullTitle);
+      const rawTitle = String(c.fullTitle || '');
+      const fullNorm = normalizeText(rawTitle);
       const codeNorm = normalizeText(c.code);
-      const afterColon = fullNorm.includes(':')
-        ? fullNorm.split(':').slice(1).join(':').trim()
+      const afterColon = rawTitle.includes(':')
+        ? normalizeText(rawTitle.split(':').slice(1).join(':'))
         : fullNorm;
       return fullNorm === itemTitleNorm || afterColon === itemTitleNorm || codeNorm === itemTitleNorm;
     });
@@ -261,11 +395,30 @@
   }
 
   /**
-   * Builds a complete dry-run preview plan for filling a chosen Educamos column.
-   * Respects "total mirror": null in Cuaderno -> WILL_CLEAR ("") in Educamos.
+   * Builds a strict, zero-rounding dry-run preview plan for filling a chosen Educamos column.
+   * Safety invariants:
+   * - Total mirror: null in Cuaderno -> WILL_CLEAR ("") in Educamos.
+   * - ZERO rounding/approximation: any grade that cannot be represented with 100% exact fidelity
+   *   in the target Educamos column is hard-blocked (PRECISION_BLOCKED / OUT_OF_RANGE / INVALID_GRADE).
+   * - Never guesses student matches (UNMATCHED / AMBIGUOUS -> hard blocked).
+   * - Detects 2-to-1 duplicate row collisions -> both entries hard blocked.
    */
   function buildFillPlan(item, educamosCol, educamosRows) {
-    const isEvalCol = Boolean(educamosCol?.isEvalColumn);
+    const entries = Array.isArray(item.grades) ? item.grades : [];
+    const firstPass = entries.map((entry) => ({
+      entry,
+      match: matchStudentName(entry.fullName, educamosRows),
+    }));
+
+    // Detect any 2-to-1 collision on Educamos rowIndex
+    const rowHitCounts = new Map();
+    for (const itemMatch of firstPass) {
+      if (itemMatch.match.status === 'MATCHED' && itemMatch.match.row) {
+        const idx = itemMatch.match.row.rowIndex;
+        rowHitCounts.set(idx, (rowHitCounts.get(idx) || 0) + 1);
+      }
+    }
+
     const actions = [];
     const counts = {
       total: 0,
@@ -274,28 +427,35 @@
       unchanged: 0,
       conflicts: 0,
       unmatched: 0,
+      blocked: 0,
     };
 
-    for (const entry of item.grades || []) {
+    for (const { entry, match } of firstPass) {
       counts.total += 1;
-      const targetNum = entry.grade === null || entry.grade === undefined ? null : Number(entry.grade);
-      const targetText = formatGradeForEducamos(targetNum, isEvalCol);
-      const match = matchStudentName(entry.fullName, educamosRows);
+      const rawGrade = entry.grade === null || entry.grade === undefined ? null : entry.grade;
+      const compat = evaluateGradeForEducamos(rawGrade, educamosCol);
+      const targetNum = compat.targetNum;
+      const targetText = compat.targetText;
+      const isCollision =
+        match.status === 'MATCHED' && match.row && (rowHitCounts.get(match.row.rowIndex) || 0) > 1;
 
-      if (match.status !== 'MATCHED') {
+      if (match.status !== 'MATCHED' || isCollision) {
         counts.unmatched += 1;
         actions.push({
           studentId: entry.studentId,
           fullName: entry.fullName,
           educamosRow: null,
+          educamosName: '',
           currentText: '',
           currentNum: null,
           targetText,
           targetNum,
           previousGrade: entry.previousGrade,
-          status: match.status, // 'UNMATCHED' | 'AMBIGUOUS'
+          status: isCollision ? 'AMBIGUOUS' : match.status, // 'UNMATCHED' | 'AMBIGUOUS'
+          blockReason: '',
           conflictWithEducamos: false,
           defaultChecked: false,
+          selectable: false,
         });
         continue;
       }
@@ -304,7 +464,51 @@
       const cellInfo = educamosCol ? row.cellsByBodyIdx[educamosCol.bodyColIdx] : null;
       const currentText = cellInfo ? String(cellInfo.text || '').trim() : '';
       const currentNum = parseEducamosGradeText(currentText);
-      const equal = gradesAreEqual(currentNum, targetNum, isEvalCol);
+      const equal = compat.ok ? gradesAreEqual(currentNum, targetNum) : false;
+
+      if (!compat.ok) {
+        // Even if Educamos somehow already holds the exact same number, never silently round
+        if (targetNum !== null && gradesAreEqual(currentNum, targetNum)) {
+          counts.unchanged += 1;
+          actions.push({
+            studentId: entry.studentId,
+            fullName: entry.fullName,
+            educamosRow: row,
+            educamosName: row.fullName,
+            matchTier: match.matchTier,
+            currentText,
+            currentNum,
+            targetText,
+            targetNum,
+            previousGrade: entry.previousGrade,
+            status: 'UNCHANGED',
+            blockReason: '',
+            conflictWithEducamos: false,
+            defaultChecked: false,
+            selectable: false,
+          });
+          continue;
+        }
+        counts.blocked += 1;
+        actions.push({
+          studentId: entry.studentId,
+          fullName: entry.fullName,
+          educamosRow: row,
+          educamosName: row.fullName,
+          matchTier: match.matchTier,
+          currentText,
+          currentNum,
+          targetText,
+          targetNum,
+          previousGrade: entry.previousGrade,
+          status: compat.reasonCode, // 'PRECISION_BLOCKED' | 'OUT_OF_RANGE' | 'INVALID_GRADE'
+          blockReason: compat.reason,
+          conflictWithEducamos: false,
+          defaultChecked: false,
+          selectable: false,
+        });
+        continue;
+      }
 
       // In DIFF_ONLY mode, warn if Educamos currently holds a different grade than Cuaderno's snapshot
       let conflictWithEducamos = false;
@@ -312,7 +516,7 @@
         !equal &&
         item.mode === 'DIFF_ONLY' &&
         entry.previousGrade !== undefined &&
-        !gradesAreEqual(currentNum, entry.previousGrade, isEvalCol)
+        !gradesAreEqual(currentNum, entry.previousGrade)
       ) {
         conflictWithEducamos = true;
         counts.conflicts += 1;
@@ -334,14 +538,18 @@
         studentId: entry.studentId,
         fullName: entry.fullName,
         educamosRow: row,
+        educamosName: row.fullName,
+        matchTier: match.matchTier,
         currentText,
         currentNum,
         targetText,
         targetNum,
         previousGrade: entry.previousGrade,
         status,
+        blockReason: '',
         conflictWithEducamos,
         defaultChecked: status === 'WILL_SET' || status === 'WILL_CLEAR',
+        selectable: true,
       });
     }
 
@@ -500,6 +708,10 @@
     normalizeCommentText,
     isIgnoredEducamosStudent,
     isEvaluationColumn,
+    formatExactGradeForDisplay,
+    hasExactPrecisionWithin,
+    getColumnMaxDecimals,
+    evaluateGradeForEducamos,
     formatGradeForEducamos,
     parseEducamosGradeText,
     gradesAreEqual,

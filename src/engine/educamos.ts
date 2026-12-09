@@ -31,7 +31,11 @@ export function normalizeEducamosGrade(
   if (grade === null || grade === undefined || Number.isNaN(grade)) {
     return null;
   }
-  return roundTo(grade, decimals);
+  const safeDecimals =
+    typeof decimals === 'number' && Number.isFinite(decimals)
+      ? Math.max(0, Math.min(3, Math.floor(decimals)))
+      : 2;
+  return roundTo(grade, safeDecimals);
 }
 
 export function normalizeEducamosComment(text: string | null | undefined): string {

@@ -261,13 +261,63 @@ describe('educamos-extension matcher logic', () => {
     expect(matcher.isIgnoredEducamosStudent('ZAMORA RUIZ, ANA', ['ZZ,'])).toBe(false);
   });
 
-  it('formats activity grades with comma and 2 decimals, eval grades as integers, and null as empty string', () => {
+  it('NEVER rounds grades: formats exact values only and blocks any grade that requires rounding or clamping', () => {
+    expect(matcher.formatGradeForEducamos(7.5, false)).toBe('7,50');
     expect(matcher.formatGradeForEducamos(7.6, false)).toBe('7,60');
     expect(matcher.formatGradeForEducamos(0, false)).toBe('0,00');
     expect(matcher.formatGradeForEducamos(10, false)).toBe('10,00');
     expect(matcher.formatGradeForEducamos(null, false)).toBe('');
-    expect(matcher.formatGradeForEducamos(7.6, true)).toBe('8');
+
+    // Integer-only evaluation column: exact integers pass, ANY decimal is BLOCKED (never rounded to 8!)
+    expect(matcher.formatGradeForEducamos(8, true)).toBe('8');
+    expect(matcher.formatGradeForEducamos(7.5, true)).toBeNull();
+    expect(matcher.formatGradeForEducamos(7.6, true)).toBeNull();
     expect(matcher.formatGradeForEducamos(null, true)).toBe('');
+    expect(matcher.evaluateGradeForEducamos(7.5, { isEvalColumn: true })).toMatchObject({
+      ok: false,
+      reasonCode: 'PRECISION_BLOCKED',
+    });
+
+    // Activity column (2 decimals): 3-decimal grade is BLOCKED (never rounded to 7,53!)
+    expect(matcher.formatGradeForEducamos(7.525, false)).toBeNull();
+    expect(matcher.evaluateGradeForEducamos(7.525, { isEvalColumn: false })).toMatchObject({
+      ok: false,
+      reasonCode: 'PRECISION_BLOCKED',
+    });
+
+    // Out-of-range grades are BLOCKED (never clamped!)
+    expect(matcher.formatGradeForEducamos(10.5, false)).toBeNull();
+    expect(matcher.formatGradeForEducamos(-1, false)).toBeNull();
+    expect(matcher.evaluateGradeForEducamos(10.5, { isEvalColumn: false })).toMatchObject({
+      ok: false,
+      reasonCode: 'OUT_OF_RANGE',
+    });
+
+    // Exact equality NEVER treats 7.5 and 8 as equal (even if isEvalCol=true is passed)
+    expect(matcher.gradesAreEqual(7.5, 8, true)).toBe(false);
+    expect(matcher.gradesAreEqual(7.5, 8, false)).toBe(false);
+    expect(matcher.gradesAreEqual(7.525, 7.53, false)).toBe(false);
+    expect(matcher.gradesAreEqual(7.5, 7.5, true)).toBe(true);
+    expect(matcher.gradesAreEqual(7, 7.0, true)).toBe(true);
+  });
+
+  it('never misclassifies exam or activity columns containing "Evaluación"/"Avaluació" as integer-only eval columns', () => {
+    // True official term evaluation columns
+    expect(matcher.isEvaluationColumn('1EV', '1ª EVALUACIÓN')).toBe(true);
+    expect(matcher.isEvaluationColumn('2EV', '2ª Evaluación')).toBe(true);
+    expect(matcher.isEvaluationColumn('3EV', '3a Avaluació')).toBe(true);
+    expect(matcher.isEvaluationColumn('ORD', 'Evaluación Ordinaria')).toBe(true);
+    expect(matcher.isEvaluationColumn('EXT', 'Evaluación Extraordinaria')).toBe(true);
+    expect(matcher.isEvaluationColumn('FIN', 'Evaluación Final')).toBe(true);
+
+    // Exam / activity columns that previously triggered false positives and caused 7,5 -> 8 rounding!
+    expect(matcher.isEvaluationColumn('EX1', 'Pruebas de evaluación: Examen Tema 1')).toBe(false);
+    expect(matcher.isEvaluationColumn('EX1', "Proves d'avaluació: Examen Tema 1")).toBe(false);
+    expect(matcher.isEvaluationColumn('EV1', 'Exámenes: 1ª Evaluación')).toBe(false);
+    expect(matcher.isEvaluationColumn('EX1', 'Examen 1ª Evaluación')).toBe(false);
+    expect(matcher.isEvaluationColumn('PR1', 'Prueba de evaluación escrita')).toBe(false);
+    expect(matcher.isEvaluationColumn('T2', 'Evaluación Tema 2')).toBe(false);
+    expect(matcher.isEvaluationColumn('PR2', 'Projectes: Pena de mort')).toBe(false);
   });
 
   it('matches students accurately ignoring accents/case, handles token swap safely, and blocks ambiguous or missing rows', () => {
@@ -388,6 +438,7 @@ describe('educamos-extension matcher logic', () => {
       unchanged: 1,
       conflicts: 1,
       unmatched: 0,
+      blocked: 0,
     });
     expect(plan.actions[0]).toMatchObject({ status: 'WILL_CLEAR', targetText: '', defaultChecked: true });
     expect(plan.actions[1]).toMatchObject({
@@ -397,6 +448,68 @@ describe('educamos-extension matcher logic', () => {
       defaultChecked: true,
     });
     expect(plan.actions[2]).toMatchObject({ status: 'UNCHANGED', defaultChecked: false });
+
+    // Verify after-colon auto-suggestion works for exam columns with "evaluación" in category
+    const examCols = [
+      {
+        bodyColIdx: 4,
+        code: 'EX1',
+        fullTitle: 'Pruebas de evaluación: Examen Tema 2',
+        isEvalColumn: matcher.isEvaluationColumn('EX1', 'Pruebas de evaluación: Examen Tema 2'),
+      },
+      { bodyColIdx: 9, code: '1EV', fullTitle: '1ª EVALUACIÓN', isEvalColumn: true },
+    ];
+    expect(examCols[0].isEvalColumn).toBe(false);
+    expect(
+      matcher.suggestEducamosColumn({ columnTitle: 'Examen Tema 2' }, examCols, null)?.code
+    ).toBe('EX1');
+
+    // Verify 7.5 on exam column writes exact "7,50", while 7.5 on 1EV is HARD-BLOCKED (never rounded to 8!)
+    const examItem = {
+      mode: 'FULL',
+      grades: [
+        { studentId: 's1', fullName: 'Álvarez Ruiz, Ana', grade: 7.5 },
+        { studentId: 's2', fullName: 'Pérez Gómez, Luis', grade: 8 },
+      ],
+    };
+    const examPlan = matcher.buildFillPlan(examItem, examCols[0], educamosRows);
+    expect(examPlan.actions[0]).toMatchObject({
+      status: 'WILL_SET',
+      targetText: '7,50',
+      selectable: true,
+      defaultChecked: true,
+    });
+
+    const evalPlan = matcher.buildFillPlan(examItem, examCols[1], educamosRows);
+    expect(evalPlan.counts).toMatchObject({ blocked: 1, willSet: 1 });
+    expect(evalPlan.actions[0]).toMatchObject({
+      status: 'PRECISION_BLOCKED',
+      targetText: '7,5',
+      selectable: false,
+      defaultChecked: false,
+    });
+    expect(evalPlan.actions[1]).toMatchObject({
+      status: 'WILL_SET',
+      targetText: '8',
+      selectable: true,
+      defaultChecked: true,
+    });
+
+    // Verify 2-to-1 duplicate row collision blocks both grade entries
+    const gradeCollisionPlan = matcher.buildFillPlan(
+      {
+        mode: 'FULL',
+        grades: [
+          { studentId: 'a1', fullName: 'Álvarez Ruiz, Ana', grade: 7.5 },
+          { studentId: 'a2', fullName: 'ALVAREZ, RUIZ ANA', grade: 9 },
+        ],
+      },
+      examCols[0],
+      educamosRows
+    );
+    expect(gradeCollisionPlan.counts.unmatched).toBe(2);
+    expect(gradeCollisionPlan.actions[0]).toMatchObject({ status: 'AMBIGUOUS', selectable: false });
+    expect(gradeCollisionPlan.actions[1]).toMatchObject({ status: 'AMBIGUOUS', selectable: false });
   });
 
   it('builds a strict zero-error comments fill plan blocking overwrites/clears by default, length overflows, and collisions', () => {

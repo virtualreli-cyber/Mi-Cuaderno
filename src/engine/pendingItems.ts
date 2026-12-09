@@ -3,6 +3,7 @@ import {
   normalizeEducamosComment,
   type EducamosDirtyStudent,
 } from './educamos';
+import { formatGrade } from './gradeMath';
 import { resolveBookCurriculum } from './lomloe';
 import {
   cellKey,
@@ -1076,7 +1077,7 @@ export function buildColumnAlphabeticalCopyText(book: ClassBook, col: ColumnEnti
       if (cell?.grade === null || cell?.grade === undefined || Number.isNaN(cell.grade)) {
         return '';
       }
-      return cell.grade.toFixed(col.decimals).replace('.', ',');
+      return formatGrade(cell.grade, col.decimals).replace('.', ',');
     })
     .join('\n');
 }

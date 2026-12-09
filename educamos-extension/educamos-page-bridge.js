@@ -324,11 +324,28 @@
     };
   }
 
-  function gradesEqual(a, b, isEvalCol) {
+  /**
+   * Strict exact numeric equality — ZERO rounding tolerance (7.5 NEVER equals 8).
+   */
+  function gradesEqualExact(a, b) {
     if (a === null && b === null) return true;
     if (a === null || b === null) return false;
-    if (isEvalCol) return Math.round(a) === Math.round(b);
-    return Math.round(a * 100) === Math.round(b * 100);
+    return Math.abs(Number(a) - Number(b)) < 1e-6;
+  }
+
+  function readExplicitDecimals(cab, sampleSub) {
+    const candidates = [
+      cab && 'numeroDecimales' in cab ? unwrap(cab.numeroDecimales) : undefined,
+      cab && 'decimales' in cab ? unwrap(cab.decimales) : undefined,
+      sampleSub && 'numeroDecimales' in sampleSub ? unwrap(sampleSub.numeroDecimales) : undefined,
+      sampleSub && 'decimales' in sampleSub ? unwrap(sampleSub.decimales) : undefined,
+    ];
+    for (const v of candidates) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 4) {
+        return v;
+      }
+    }
+    return null;
   }
 
   function getSliderState(root) {
@@ -480,15 +497,19 @@
         return;
       }
 
-      if (!columnsByGlobalIdx.has(globalColIdx)) {
+      let colMeta = columnsByGlobalIdx.get(globalColIdx);
+      if (!colMeta) {
         const code = String(unwrap(cab.texto) || '').trim();
         const fullTitle = String(unwrap(cab.title) || code).trim();
-        columnsByGlobalIdx.set(globalColIdx, {
+        colMeta = {
           globalColIdx,
           code,
           fullTitle,
           tipoCabecera: String(cab.tipoCabecera || ''),
-        });
+          detectedDecimals: readExplicitDecimals(cab, sampleSub),
+          hasExistingDecimalValues: false,
+        };
+        columnsByGlobalIdx.set(globalColIdx, colMeta);
       }
 
       for (let r = 0; r < celdas.length; r += 1) {
@@ -496,6 +517,9 @@
         if (!rowObj) continue;
         const sub = celdas[r]?.[visIdx]?.subCeldas?.[0];
         const txt = sub ? String(unwrap(sub.texto) ?? '').trim() : '';
+        if (txt && /[.,]\d+/.test(txt)) {
+          colMeta.hasExistingDecimalValues = true;
+        }
         rowObj.cellsByColKey[globalColIdx] = { text: txt };
       }
     });
@@ -584,83 +608,43 @@
     };
   }
 
-  async function ensureColumnVisible(ctx, targetGlobalColIdx) {
-    const findVisIdx = () => {
-      const contenido = unwrap(ctx.root.contenido);
-      const cabeceras = Array.isArray(contenido?.cabeceras) ? contenido.cabeceras : [];
-      return cabeceras.findIndex((c, i) => {
-        const g = typeof c.indiceColumnaSobreTotal === 'number' ? c.indiceColumnaSobreTotal : i;
-        return g === targetGlobalColIdx;
-      });
-    };
-
-    let visIdx = findVisIdx();
-    if (visIdx >= 0) return visIdx;
-
-    const { slider, visibleCols, maxSlider } = getSliderState(ctx.root);
-    if (!slider) return -1;
-
-    const desiredStart = Math.max(
-      0,
-      Math.min(maxSlider, targetGlobalColIdx - Math.floor(Math.max(1, visibleCols) / 3))
-    );
-    await moveSliderTo(ctx.root, desiredStart);
-    visIdx = findVisIdx();
-    if (visIdx >= 0) return visIdx;
-
-    await moveSliderTo(ctx.root, Math.min(maxSlider, targetGlobalColIdx));
-    return findVisIdx();
+  function findVisibleColumnIndex(ctx, targetGlobalColIdx) {
+    const live = getEducamosContext() || ctx;
+    const contenido = unwrap(live?.root?.contenido);
+    const cabeceras = Array.isArray(contenido?.cabeceras) ? contenido.cabeceras : [];
+    return cabeceras.findIndex((c, i) => {
+      const g = typeof c.indiceColumnaSobreTotal === 'number' ? c.indiceColumnaSobreTotal : i;
+      return g === targetGlobalColIdx;
+    });
   }
 
-  async function ensureCommentsColumnVisible(ctx) {
-    const isVisibleNow = () => {
-      const live = getEducamosContext() || ctx;
-      const contenido = unwrap(live.root.contenido);
-      const obsColIdx = findCommentsColumnIndex(contenido);
-      if (obsColIdx < 0) return { ok: false, obsColIdx: -1, ctx: live };
-      const firstTr = [...live.bodyTable.querySelectorAll('tbody tr')].find(
-        (tr) => tr.children.length >= 3
-      );
-      const hasTd = Boolean(findCommentsTdInRow(firstTr));
-      return { ok: hasTd, obsColIdx, ctx: live };
-    };
-
-    let state = isVisibleNow();
-    if (state.ok) return state;
-
-    const { slider, maxSlider } = getSliderState(ctx.root);
-    if (slider && maxSlider > 0) {
-      await moveSliderTo(ctx.root, maxSlider);
-      for (let i = 0; i < 25; i += 1) {
-        state = isVisibleNow();
-        if (state.ok) return state;
-        await sleep(30);
-      }
-    }
-
-    return isVisibleNow();
+  function checkCommentsColumnVisible(ctx) {
+    const live = getEducamosContext() || ctx;
+    const contenido = unwrap(live?.root?.contenido);
+    const obsColIdx = findCommentsColumnIndex(contenido);
+    if (obsColIdx < 0) return { ok: false, obsColIdx: -1, ctx: live };
+    const firstTr = [...live.bodyTable.querySelectorAll('tbody tr')].find(
+      (tr) => tr.children.length >= 3
+    );
+    const hasTd = Boolean(findCommentsTdInRow(firstTr));
+    return { ok: hasTd, obsColIdx, ctx: live };
   }
 
   /**
-   * Slides to the far right (if needed) so "Comentarios del profesor" is rendered in the DOM,
-   * then returns the full table + live comments metadata & student UUIDs.
+   * Reads only the currently visible columns & comments metadata (NEVER moves kendoSlider).
    */
   async function readCommentsTable() {
-    const ctx = getEducamosContext();
-    if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
-
-    await ensureCommentsColumnVisible(ctx);
     return readCurrentTable();
   }
+
   async function focusColumn(targetGlobalColIdx) {
     const ctx = getEducamosContext();
     if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
 
-    const visIdx = await ensureColumnVisible(ctx, targetGlobalColIdx);
-    if (visIdx < 0) return { ok: false, reason: 'COLUMN_NOT_FOUND' };
+    const visIdx = findVisibleColumnIndex(ctx, targetGlobalColIdx);
+    if (visIdx < 0) return { ok: false, reason: 'COLUMN_NOT_VISIBLE' };
 
-    const fresh = getEducamosContext() || ctx;
-    const domCols = getVisibleDomColumnMeta(fresh.headerTable, fresh.bodyTable);
+    const domCols = getVisibleDomColumnMeta(ctx.headerTable, ctx.bodyTable);
     const domMeta = domCols[visIdx];
     return {
       ok: true,
@@ -696,17 +680,92 @@
   }
 
   /**
-   * Edits a single live Educamos cell using native click to open #editor
-   * and BOTH Educamos's MAIN-world jQuery + native Enter/blur/outside-click to commit cleanly.
-   * Re-queries live DOM rows by (rowIndex, visIdx) on every step so Knockout row/cell
-   * re-renders never leave stale detached references.
+   * Cleanly closes ANY open `#editor` input anywhere in the Educamos table WITHOUT pressing Enter
+   * (since Enter advances `#editor` into the next row and causes multi-student lockups).
    */
-  async function writeCellViaMainEditor(rowIndex, visIdx, initialBodyColIdx, targetText, isEvalCol) {
+  async function closeAnyOpenEditor(preferredRowTr = null) {
     const $ = window.jQuery || window.$ || null;
+    const clickNeutral = () => {
+      const neutral =
+        preferredRowTr?.querySelector('td.indice') ||
+        document.querySelector('table.table tbody tr td.indice') ||
+        document.querySelector('table.table thead th') ||
+        document.body;
+      if (neutral && neutral !== document.body) {
+        const hadTab = neutral.hasAttribute('tabindex');
+        if (!hadTab) neutral.setAttribute('tabindex', '-1');
+        try {
+          neutral.focus({ preventScroll: true });
+        } catch {
+          // ignore
+        }
+        dispatchNativeClick(neutral);
+        if (!hadTab) neutral.removeAttribute('tabindex');
+      } else {
+        dispatchNativeClick(document.body);
+      }
+    };
+
+    let ed = document.querySelector('input#editor');
+    if (!ed) return true;
+
+    // 1) Escape cancels an unmodified auto-opened editor without moving to another row
+    ed.dispatchEvent(createNativeKeyEvent('keydown', 'Escape', 'Escape', 27));
+    ed.dispatchEvent(createNativeKeyEvent('keyup', 'Escape', 'Escape', 27));
+    for (let i = 0; i < 8; i += 1) {
+      if (!document.querySelector('input#editor')) return true;
+      await sleep(15);
+    }
+
+    // 2) Native blur + focusout + neutral outside click
+    ed = document.querySelector('input#editor');
+    if (ed) {
+      ed.blur();
+      ed.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      if ($) {
+        $(ed).trigger('blur').trigger('focusout');
+      }
+      clickNeutral();
+      for (let i = 0; i < 16; i += 1) {
+        if (!document.querySelector('input#editor')) return true;
+        await sleep(15);
+      }
+    }
+
+    return !document.querySelector('input#editor');
+  }
+
+  /**
+   * Edits a single live Educamos grade cell with ZERO-ROUNDING / ZERO-CORRUPTION guarantees:
+   *  1) Closes any lingering `#editor` globally before inspecting or editing the cell.
+   *  2) Just-in-Time Student Identity Lock (DOM name + Knockout titulos name must strictly match).
+   *  3) Pre-write payload integrity check (`targetText` must parse to exact `expectedGrade`).
+   *  4) Clean blur-first commit (avoids Enter jumping `#editor` to row+1), with single-Enter fallback
+   *     and immediate global `#editor` cleanup so bulk edits across 2..N students never lock up.
+   *  5) Exact readback verification + Automatic Rollback & fatal abort if Educamos alters/rounds.
+   */
+  async function writeCellViaMainEditor(rowIndex, visIdx, initialBodyColIdx, target, batchState = null) {
+    const $ = window.jQuery || window.$ || null;
+    const targetText = String(target.targetText ?? '');
+    const targetFullName = String(target.fullName ?? '');
+    const expectedNum =
+      target.expectedGrade === null || target.expectedGrade === undefined
+        ? parseNumeric(targetText)
+        : Number(target.expectedGrade);
 
     const getLiveNodes = () => {
       const liveCtx = getEducamosContext();
-      if (!liveCtx) return { tr: null, td: null, div: null, subCelda: null, bodyColIdx: initialBodyColIdx };
+      if (!liveCtx) {
+        return {
+          tr: null,
+          td: null,
+          div: null,
+          subCelda: null,
+          domName: '',
+          titName: '',
+          bodyColIdx: initialBodyColIdx,
+        };
+      }
 
       const domCols = getVisibleDomColumnMeta(liveCtx.headerTable, liveCtx.bodyTable);
       const liveBodyColIdx = domCols[visIdx] ? domCols[visIdx].bodyColIdx : initialBodyColIdx;
@@ -718,10 +777,28 @@
       const td = tr ? tr.children[liveBodyColIdx] || null : null;
       const div = td ? td.querySelector('[id*="-celda-"], .elemento') || td : null;
 
+      const nameTd = tr ? tr.querySelector('td[id*="-alumno-"]') || tr.children[1] : null;
+      const domName = (nameTd?.getAttribute('title') || nameTd?.innerText || '').trim();
+
       const contenido = unwrap(liveCtx.root?.contenido);
+      const tit = contenido?.titulos?.[rowIndex];
+      const titName = String(
+        unwrap(tit?.subTitulos?.[0]?.nombre) || unwrap(tit?.subTitulos?.[0]?.texto) || ''
+      ).trim();
       const subCelda = contenido?.celdas?.[rowIndex]?.[visIdx]?.subCeldas?.[0] || null;
 
-      return { tr, td, div, subCelda, bodyColIdx: liveBodyColIdx };
+      return { tr, td, div, subCelda, domName, titName, bodyColIdx: liveBodyColIdx };
+    };
+
+    const paintCell = (td, cls) => {
+      ensureHighlightStyles();
+      if (!td) return;
+      td.classList.remove(
+        'cuaderno-ext-updated-cell',
+        'cuaderno-ext-cleared-cell',
+        'cuaderno-ext-error-cell'
+      );
+      if (cls) td.classList.add(cls);
     };
 
     const findCellInput = () => {
@@ -736,14 +813,50 @@
       return null;
     };
 
+    // Always ensure NO stray #editor is open anywhere BEFORE reading preDomTxt
+    await closeAnyOpenEditor();
+
     const initial = getLiveNodes();
     if (!initial.td || !initial.div) {
-      return { ok: false, actualText: '', reason: 'Celda no encontrada en la tabla' };
+      return { ok: false, fatal: true, actualText: '', reason: 'Celda no encontrada en la tabla' };
     }
 
-    const expectedNum = parseNumeric(targetText);
+    // 1) JUST-IN-TIME STUDENT IDENTITY LOCK
+    if (targetFullName && initial.domName && !namesMatchStrictly(initial.domName, targetFullName)) {
+      paintCell(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: '',
+        reason: `BLOQUEO DE SEGURIDAD (DOM): fila ${rowIndex + 1} muestra «${initial.domName}», se esperaba «${targetFullName}». No se realizó ningún cambio.`,
+      };
+    }
+    if (targetFullName && initial.titName && !namesMatchStrictly(initial.titName, targetFullName)) {
+      paintCell(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: '',
+        reason: `BLOQUEO DE SEGURIDAD (Modelo): fila ${rowIndex + 1} corresponde a «${initial.titName}», se esperaba «${targetFullName}». No se realizó ningún cambio.`,
+      };
+    }
 
-    // Already-applied guard: if Educamos ALREADY holds the exact target grade (or is already empty), skip cleanly!
+    // 2) PRE-WRITE PAYLOAD INTEGRITY CHECK (guarantee targetText === exact expectedGrade)
+    const parsedTargetText = parseNumeric(targetText);
+    if (
+      (expectedNum !== null && !Number.isFinite(expectedNum)) ||
+      !gradesEqualExact(parsedTargetText, expectedNum)
+    ) {
+      paintCell(initial.td, 'cuaderno-ext-error-cell');
+      return {
+        ok: false,
+        fatal: true,
+        actualText: '',
+        reason: `BLOQUEO ANTI-REDONDEO: el texto a escribir («${targetText}») no coincide exactamente con la nota del Cuaderno (${expectedNum}). No se realizó ningún cambio.`,
+      };
+    }
+
+    // Capture original value BEFORE touching the cell so we can roll back if Educamos alters it
     const preDomTxt = (
       initial.div?.innerText ||
       initial.div?.textContent ||
@@ -752,50 +865,43 @@
       ''
     ).trim();
     const preKoTxt = initial.subCelda ? String(unwrap(initial.subCelda.texto) ?? '').trim() : '';
-    const alreadyMatchesDom = gradesEqual(parseNumeric(preDomTxt), expectedNum, Boolean(isEvalCol));
-    const alreadyMatchesKo =
-      !initial.subCelda || gradesEqual(parseNumeric(preKoTxt), expectedNum, Boolean(isEvalCol));
-    if (alreadyMatchesDom && alreadyMatchesKo) {
-      ensureHighlightStyles();
-      initial.td.classList.remove(
-        'cuaderno-ext-updated-cell',
-        'cuaderno-ext-cleared-cell',
-        'cuaderno-ext-error-cell'
-      );
-      initial.td.classList.add(
+    const originalText = preDomTxt || preKoTxt;
+    const originalNum = parseNumeric(originalText);
+
+    // Already-applied guard (STRICT exact equality on visible DOM — NEVER rounds!)
+    if (gradesEqualExact(parseNumeric(preDomTxt), expectedNum)) {
+      paintCell(
+        initial.td,
         expectedNum === null ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell'
       );
-      return { ok: true, skippedAlreadyEqual: true, actualText: preDomTxt || preKoTxt };
+      return { ok: true, fatal: false, skippedAlreadyEqual: true, actualText: preDomTxt };
     }
 
-    const performSingleEditAttempt = async (commitMode) => {
-      // Close any stray #editor open in another cell first
+    const performSingleEditAttempt = async (commitMode, writeText, writeExpectedNum, prevValNum) => {
+      await closeAnyOpenEditor();
+
       const liveStart = getLiveNodes();
       if (!liveStart.td || !liveStart.div) {
-        return { ok: false, actualText: '', editorRemainedOpen: false, reason: 'Celda no encontrada en la tabla' };
+        return {
+          ok: false,
+          actualText: '',
+          editorRemainedOpen: false,
+          usedEnterFallback: false,
+          reason: 'Celda no encontrada en la tabla',
+        };
       }
 
-      const stray = document.querySelector('input#editor');
-      if (stray && !liveStart.td.contains(stray)) {
-        if ($) {
-          $(stray).trigger($.Event('keydown', { key: 'Enter', keyCode: 13, which: 13 }));
-          $(stray).trigger('blur').trigger('focusout');
-        }
-        stray.blur();
-        dispatchNativeClick(liveStart.tr?.querySelector('td.indice') || document.body);
-        for (let i = 0; i < 15; i += 1) {
-          if (!document.querySelector('input#editor')) break;
-          await sleep(15);
-        }
-      }
+      liveStart.div.scrollIntoView({ block: 'center', inline: 'nearest' });
+      await sleep(30);
 
-      liveStart.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-
-      // 1) Open #editor inside this cell using native MouseEvents
+      // 1) Open #editor inside this cell (re-querying fresh DOM nodes on every retry)
       let input = findCellInput();
       if (!input) {
-        liveStart.div.focus();
-        dispatchNativeClick(liveStart.div);
+        const fresh1 = getLiveNodes();
+        if (fresh1.div) {
+          fresh1.div.focus();
+          dispatchNativeClick(fresh1.div);
+        }
         for (let i = 0; i < 20; i += 1) {
           input = findCellInput();
           if (input) break;
@@ -804,12 +910,28 @@
       }
 
       if (!input) {
-        const retryNodes = getLiveNodes();
-        if (retryNodes.td && retryNodes.div) {
-          dispatchNativeClick(retryNodes.td);
-          retryNodes.div.dispatchEvent(
+        const fresh2 = getLiveNodes();
+        if (fresh2.div && typeof fresh2.div.click === 'function') {
+          fresh2.div.focus();
+          fresh2.div.click();
+        }
+        for (let i = 0; i < 20; i += 1) {
+          input = findCellInput();
+          if (input) break;
+          await sleep(15);
+        }
+      }
+
+      if (!input) {
+        const fresh3 = getLiveNodes();
+        if (fresh3.td && fresh3.div) {
+          dispatchNativeClick(fresh3.td);
+          fresh3.div.dispatchEvent(
             new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window })
           );
+          if ($) {
+            $(fresh3.div).trigger('click');
+          }
         }
         for (let i = 0; i < 20; i += 1) {
           input = findCellInput();
@@ -819,33 +941,34 @@
       }
 
       if (!input) {
-        return { ok: false, actualText: '', editorRemainedOpen: false, reason: 'No se abrió el editor (#editor) en Educamos' };
+        return {
+          ok: false,
+          actualText: '',
+          editorRemainedOpen: false,
+          usedEnterFallback: false,
+          reason: 'No se abrió el editor (#editor) en Educamos',
+        };
       }
 
-      // 2) Set or clear the value cleanly
+      // 2) Set or clear the value cleanly (avoid double-firing jQuery + native input events)
       input.focus();
-      await sleep(10);
+      await sleep(15);
       const nativeSetter = Object.getOwnPropertyDescriptor(
         window.HTMLInputElement.prototype,
         'value'
       )?.set;
 
-      if (expectedNum === null) {
-        // Dedicated blank-cell clear path: select all + Backspace/Delete + execCommand('delete') + empty setter + Kendo null
+      if (writeExpectedNum === null) {
         try {
           input.select();
         } catch {
           // ignore
         }
-        if ($) {
-          $(input).trigger($.Event('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8 }));
-          $(input).trigger($.Event('keydown', { key: 'Delete', code: 'Delete', keyCode: 46, which: 46 }));
-        }
         input.dispatchEvent(createNativeKeyEvent('keydown', 'Backspace', 'Backspace', 8));
         try {
           document.execCommand('delete');
         } catch {
-          // ignore if deprecated/unavailable
+          // ignore
         }
         if (nativeSetter) {
           nativeSetter.call(input, '');
@@ -853,7 +976,6 @@
           input.value = '';
         }
         if ($) {
-          $(input).val('');
           const kendoNum = $(input).data('kendoNumericTextBox');
           if (kendoNum && typeof kendoNum.value === 'function') {
             kendoNum.value(null);
@@ -863,26 +985,17 @@
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(createNativeKeyEvent('keyup', 'Backspace', 'Backspace', 8));
         input.dispatchEvent(new Event('change', { bubbles: true }));
-        if ($) {
-          $(input).trigger('input').trigger('change');
-        }
       } else {
         if (nativeSetter) {
-          nativeSetter.call(input, targetText);
+          nativeSetter.call(input, writeText);
         } else {
-          input.value = targetText;
-        }
-        if ($) {
-          $(input).val(targetText);
+          input.value = writeText;
         }
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
-        if ($) {
-          $(input).trigger('input');
-        }
       }
 
-      const waitClosed = async (ticks) => {
+      const waitClosedInThisCell = async (ticks) => {
         for (let i = 0; i < ticks; i += 1) {
           if (!input.isConnected && !findCellInput()) return true;
           await sleep(15);
@@ -890,31 +1003,9 @@
         return !input.isConnected && !findCellInput();
       };
 
-      // 3) Commit
-      let closed = false;
-      if (commitMode !== 'BLUR_ONLY') {
-        if ($) {
-          $(input).trigger($.Event('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-          $(input).trigger($.Event('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-          $(input).trigger($.Event('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
-        }
-        input.dispatchEvent(createNativeKeyEvent('keydown', 'Enter', 'Enter', 13));
-        input.dispatchEvent(createNativeKeyEvent('keyup', 'Enter', 'Enter', 13));
-        closed = await waitClosed(10);
-      }
-
-      if (!closed) {
-        if ($) {
-          $(input).trigger('change');
-          $(input).trigger('blur');
-          $(input).trigger('focusout');
-        }
+      const commitViaNeutralBlur = async () => {
         input.blur();
         input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-        closed = await waitClosed(12);
-      }
-
-      if (!closed) {
         const liveForBlur = getLiveNodes();
         const outside =
           liveForBlur.tr?.querySelector('td.indice') ||
@@ -923,22 +1014,61 @@
         if (outside && outside !== document.body) {
           const hadTab = outside.hasAttribute('tabindex');
           if (!hadTab) outside.setAttribute('tabindex', '-1');
-          outside.focus({ preventScroll: true });
+          try {
+            outside.focus({ preventScroll: true });
+          } catch {
+            // ignore
+          }
           dispatchNativeClick(outside);
           if (!hadTab) outside.removeAttribute('tabindex');
         } else {
           dispatchNativeClick(document.body);
         }
-        if ($) {
-          $(input).trigger($.Event('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, which: 9 }));
+        return waitClosedInThisCell(14);
+      };
+
+      const commitViaSingleEnter = async () => {
+        // Fire ONE single Enter sequence (native only — native bubbles to jQuery handlers too;
+        // never fire both $(input).trigger(Enter) AND dispatchEvent(Enter)!)
+        input.dispatchEvent(createNativeKeyEvent('keydown', 'Enter', 'Enter', 13));
+        input.dispatchEvent(createNativeKeyEvent('keypress', 'Enter', 'Enter', 13));
+        input.dispatchEvent(createNativeKeyEvent('keyup', 'Enter', 'Enter', 13));
+        let okClosed = await waitClosedInThisCell(14);
+        if (!okClosed && $ && input.isConnected) {
+          $(input).trigger($.Event('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13 }));
+          okClosed = await waitClosedInThisCell(12);
         }
-        closed = await waitClosed(18);
+        // CRITICAL: If Enter moved #editor into row+1, close that auto-opened #editor cleanly via Escape/blur!
+        await closeAnyOpenEditor(liveStart.tr);
+        return okClosed;
+      };
+
+      // 3) Commit cleanly
+      let closed = false;
+      let usedEnterFallback = false;
+
+      if (commitMode === 'SINGLE_ENTER') {
+        closed = await commitViaSingleEnter();
+        if (!closed) {
+          closed = await commitViaNeutralBlur();
+        }
+      } else {
+        // BLUR_FIRST: commits cleanly WITHOUT moving #editor to the next row
+        closed = await commitViaNeutralBlur();
+        if (!closed && commitMode !== 'BLUR_ONLY') {
+          usedEnterFallback = true;
+          closed = await commitViaSingleEnter();
+        }
       }
 
-      // 4) Poll FRESH live DOM nodes + Knockout model until Educamos finishes any re-render
+      // Guarantee NO #editor remains open in another cell before polling DOM
+      await closeAnyOpenEditor(liveStart.tr);
+
+      // 4) Poll FRESH live DOM nodes with STRICT EXACT EQUALITY
       let actualText = '';
       let verified = false;
       let editorRemainedOpen = false;
+      let stableAlteredTicks = 0;
 
       for (let tick = 0; tick < 48; tick += 1) {
         const { td, div, subCelda } = getLiveNodes();
@@ -948,56 +1078,100 @@
         editorRemainedOpen = stillHasInput;
 
         if (!stillHasInput) {
-          const domTxt = (div?.innerText || div?.textContent || td?.innerText || td?.textContent || '').trim();
+          const domTxt = (
+            div?.innerText ||
+            div?.textContent ||
+            td?.innerText ||
+            td?.textContent ||
+            ''
+          ).trim();
           const koTxt = subCelda ? String(unwrap(subCelda.texto) ?? '').trim() : '';
-          actualText = domTxt || koTxt;
+          actualText = domTxt;
 
-          if (expectedNum === null) {
-            // For clearing a cell to empty, require visible DOM text to be genuinely empty (null)
-            if (parseNumeric(domTxt) === null) {
+          const domNum = parseNumeric(domTxt);
+          const koNum = subCelda ? parseNumeric(koTxt) : null;
+          const koChanged = Boolean(subCelda && koTxt !== preKoTxt);
+
+          if (writeExpectedNum === null) {
+            const koClearOk = !koChanged || koNum === null;
+            if (domNum === null && koClearOk) {
               verified = true;
               break;
             }
-          } else if (
-            gradesEqual(parseNumeric(domTxt), expectedNum, Boolean(isEvalCol)) ||
-            (subCelda && gradesEqual(parseNumeric(koTxt), expectedNum, Boolean(isEvalCol)))
-          ) {
-            verified = true;
-            break;
+          } else {
+            const domExact = gradesEqualExact(domNum, writeExpectedNum);
+            // Only validate koTxt if Educamos actually updates subCelda.texto live;
+            // if subCelda.texto stays static at preKoTxt, trust the live rendered DOM value.
+            const koExact = !koChanged || koTxt === '' || gradesEqualExact(koNum, writeExpectedNum);
+            if (domExact && koExact) {
+              verified = true;
+              break;
+            }
+            // If Educamos clearly settled on a DIFFERENT value than both original & expected
+            // (e.g. Educamos rounded 7,50 -> 8), detect early after ~250ms so we can roll back fast
+            if (domNum !== null && !gradesEqualExact(domNum, prevValNum)) {
+              stableAlteredTicks += 1;
+              if (stableAlteredTicks >= 10) {
+                break;
+              }
+            } else {
+              stableAlteredTicks = 0;
+            }
           }
         }
         await sleep(25);
       }
 
-      return { ok: verified, actualText, editorRemainedOpen };
+      return { ok: verified, actualText, editorRemainedOpen, usedEnterFallback };
     };
 
-    let attemptRes = await performSingleEditAttempt('ENTER_THEN_BLUR');
-
-    // If clearing to empty failed on Enter-first, retry with pure blur commit AND direct Delete key on focused cell
-    if (!attemptRes.ok && expectedNum === null) {
-      await sleep(40);
-      attemptRes = await performSingleEditAttempt('BLUR_ONLY');
-    }
-    if (!attemptRes.ok && expectedNum === null) {
-      const liveForDel = getLiveNodes();
-      if (liveForDel.div) {
-        liveForDel.div.focus();
-        if ($) {
-          $(liveForDel.div).trigger($.Event('keydown', { key: 'Delete', code: 'Delete', keyCode: 46, which: 46 }));
-          $(liveForDel.div).trigger($.Event('keyup', { key: 'Delete', code: 'Delete', keyCode: 46, which: 46 }));
-          $(liveForDel.div).trigger($.Event('keydown', { key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8 }));
-        }
-        liveForDel.div.dispatchEvent(createNativeKeyEvent('keydown', 'Delete', 'Delete', 46));
-        liveForDel.div.dispatchEvent(createNativeKeyEvent('keyup', 'Delete', 'Delete', 46));
-        for (let tick = 0; tick < 25; tick += 1) {
-          await sleep(25);
-          const check = getLiveNodes();
-          const domTxt = (check.div?.innerText || check.td?.innerText || '').trim();
-          if (parseNumeric(domTxt) === null) {
-            attemptRes = { ok: true, actualText: '', editorRemainedOpen: false };
-            break;
+    const runClearRetries = async (prevValNum) => {
+      let res = await performSingleEditAttempt('BLUR_FIRST', '', null, prevValNum);
+      if (!res.ok) {
+        await sleep(50);
+        res = await performSingleEditAttempt('SINGLE_ENTER', '', null, prevValNum);
+      }
+      if (!res.ok) {
+        await closeAnyOpenEditor();
+        const liveForDel = getLiveNodes();
+        if (liveForDel.div) {
+          liveForDel.div.focus();
+          liveForDel.div.dispatchEvent(createNativeKeyEvent('keydown', 'Delete', 'Delete', 46));
+          liveForDel.div.dispatchEvent(createNativeKeyEvent('keyup', 'Delete', 'Delete', 46));
+          for (let tick = 0; tick < 25; tick += 1) {
+            await sleep(25);
+            const check = getLiveNodes();
+            const domTxt = (check.div?.innerText || check.td?.innerText || '').trim();
+            if (parseNumeric(domTxt) === null) {
+              res = { ok: true, actualText: '', editorRemainedOpen: false };
+              break;
+            }
           }
+        }
+      }
+      return res;
+    };
+
+    const primaryMode = batchState?.preferredCommitMode || 'BLUR_FIRST';
+    let attemptRes;
+    if (expectedNum === null) {
+      attemptRes = await runClearRetries(originalNum);
+    } else {
+      attemptRes = await performSingleEditAttempt(primaryMode, targetText, expectedNum, originalNum);
+      if (attemptRes.ok && attemptRes.usedEnterFallback && batchState) {
+        batchState.preferredCommitMode = 'SINGLE_ENTER';
+      }
+      // If blur closed the editor WITHOUT committing (DOM stayed at originalNum), retry once with SINGLE_ENTER
+      if (
+        !attemptRes.ok &&
+        primaryMode === 'BLUR_FIRST' &&
+        !attemptRes.usedEnterFallback &&
+        gradesEqualExact(parseNumeric(attemptRes.actualText), originalNum)
+      ) {
+        await sleep(50);
+        attemptRes = await performSingleEditAttempt('SINGLE_ENTER', targetText, expectedNum, originalNum);
+        if (attemptRes.ok && batchState) {
+          batchState.preferredCommitMode = 'SINGLE_ENTER';
         }
       }
     }
@@ -1006,8 +1180,8 @@
     let actualText = attemptRes.actualText;
     const editorRemainedOpen = attemptRes.editorRemainedOpen;
 
-    // Small settle wait so if Knockout just replaced the <tr>, the final DOM cell is ready for highlight
-    await sleep(20);
+    // Small settle wait so if Knockout just replaced the <tr>, the final DOM cell is ready
+    await sleep(25);
     const finalNodes = getLiveNodes();
     if (!verified) {
       const domTxt = (
@@ -1017,52 +1191,79 @@
         finalNodes.td?.textContent ||
         ''
       ).trim();
-      const koTxt = finalNodes.subCelda
-        ? String(unwrap(finalNodes.subCelda.texto) ?? '').trim()
-        : '';
-      actualText = domTxt || koTxt;
-    }
+      actualText = domTxt;
 
-    ensureHighlightStyles();
-    if (finalNodes.td) {
-      finalNodes.td.classList.remove(
-        'cuaderno-ext-updated-cell',
-        'cuaderno-ext-cleared-cell',
-        'cuaderno-ext-error-cell'
-      );
-      if (verified) {
-        finalNodes.td.classList.add(
-          expectedNum === null ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell'
-        );
-      } else {
-        finalNodes.td.classList.add('cuaderno-ext-error-cell');
+      // CRITICAL ZERO-ROUNDING SAFETY: If Educamos altered/rounded the cell to anything other
+      // than the exact Cuaderno grade AND different from the original cell value, IMMEDIATELY ROLL BACK!
+      const afterFailNum = parseNumeric(actualText);
+      const cellWasAltered = !gradesEqualExact(afterFailNum, originalNum);
+
+      if (cellWasAltered) {
+        const rbRes =
+          originalNum === null
+            ? await runClearRetries(afterFailNum)
+            : await performSingleEditAttempt(
+                batchState?.preferredCommitMode || 'BLUR_FIRST',
+                originalText,
+                originalNum,
+                afterFailNum
+              );
+        await sleep(25);
+        const postRbNodes = getLiveNodes();
+        const postRbDom = (
+          postRbNodes.div?.innerText ||
+          postRbNodes.div?.textContent ||
+          postRbNodes.td?.innerText ||
+          postRbNodes.td?.textContent ||
+          ''
+        ).trim();
+        paintCell(postRbNodes.td || finalNodes.td, 'cuaderno-ext-error-cell');
+        const rollbackOk = rbRes.ok || gradesEqualExact(parseNumeric(postRbDom), originalNum);
+        return {
+          ok: false,
+          fatal: true,
+          rolledBack: rollbackOk,
+          actualText: postRbDom,
+          reason: rollbackOk
+            ? `Educamos alteró o redondeó la nota: se envió «${targetText || '(vacío)'}» y Educamos puso «${actualText || '(vacío)'}». Se revirtió automáticamente a «${originalText || '(vacío)'}» y se detuvo el volcado sin aplicar redondeos.`
+            : `¡ATENCIÓN! Educamos alteró «${targetText || '(vacío)'}» a «${actualText || '(vacío)'}» y no se pudo revertir automáticamente a «${originalText || '(vacío)'}». Revisa esta celda en Educamos antes de guardar.`,
+        };
       }
-    }
 
-    if (!verified) {
+      paintCell(finalNodes.td, 'cuaderno-ext-error-cell');
       return {
         ok: false,
+        fatal: true,
+        rolledBack: true,
         actualText,
         reason: editorRemainedOpen
-          ? `El editor (#editor) no se cerró (valor escrito: «${targetText || '(vacío)'}»)`
-          : `Esperado «${targetText || '(vacío)'}», quedó «${actualText || '(vacío)'}»`,
+          ? `El editor (#editor) no se cerró (valor enviado: «${targetText || '(vacío)'}»). Volcado detenido.`
+          : `Educamos no aceptó el valor exacto «${targetText || '(vacío)'}» (quedó «${actualText || '(vacío)'}»). No se aplicó ningún cambio y se detuvo el volcado.`,
       };
     }
 
-    return { ok: true, actualText };
+    paintCell(
+      finalNodes.td,
+      expectedNum === null ? 'cuaderno-ext-cleared-cell' : 'cuaderno-ext-updated-cell'
+    );
+    return { ok: true, fatal: false, actualText };
   }
 
-  async function fillColumnCells({ globalColIdx, isEvalCol, targets }) {
+  async function fillColumnCells({ globalColIdx, targets }) {
     const ctx = getEducamosContext();
     if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
 
-    const visIdx = await ensureColumnVisible(ctx, globalColIdx);
+    // NEVER move kendoSlider automatically — column must be currently visible on screen
+    const visIdx = findVisibleColumnIndex(ctx, globalColIdx);
     if (visIdx < 0) {
-      return { ok: false, reason: 'No se pudo posicionar Educamos en la columna elegida' };
+      return {
+        ok: false,
+        reason:
+          'La columna elegida ya no está visible en pantalla. Desplaza la tabla hasta ella y pulsa «↻ Releer pantalla».',
+      };
     }
 
-    const freshCtx = getEducamosContext() || ctx;
-    const domCols = getVisibleDomColumnMeta(freshCtx.headerTable, freshCtx.bodyTable);
+    const domCols = getVisibleDomColumnMeta(ctx.headerTable, ctx.bodyTable);
     const domMeta = domCols[visIdx];
     if (!domMeta) {
       return { ok: false, reason: 'No se encontró la columna visible en la tabla de Educamos' };
@@ -1070,25 +1271,42 @@
 
     ensureHighlightStyles();
     const results = [];
+    let abortedReason = '';
+    const batchState = { preferredCommitMode: 'BLUR_FIRST' };
 
-    for (const target of targets || []) {
-      const { rowIndex, studentId, fullName, targetText } = target;
+    for (let idx = 0; idx < (targets || []).length; idx += 1) {
+      const target = targets[idx];
+      const { rowIndex, studentId, fullName } = target;
       const res = await writeCellViaMainEditor(
         rowIndex,
         visIdx,
         domMeta.bodyColIdx,
-        targetText,
-        isEvalCol
+        target,
+        batchState
       );
       results.push({
         rowIndex,
         studentId,
         fullName,
         ok: res.ok,
+        fatal: Boolean(res.fatal),
+        rolledBack: Boolean(res.rolledBack),
         skippedAlreadyEqual: Boolean(res.skippedAlreadyEqual),
         actualText: res.actualText,
         reason: res.reason,
       });
+
+      // ZERO-ERROR / ZERO-ROUNDING POLICY: halt immediately on ANY mismatch or safety error
+      if (!res.ok && res.fatal) {
+        abortedReason = res.reason || 'Error de verificación exacta';
+        break;
+      }
+
+      // Cleanly settle between students so Educamos finishes any Knockout re-render & average recalc
+      if (idx + 1 < targets.length) {
+        await closeAnyOpenEditor();
+        await sleep(110);
+      }
     }
 
     // Re-apply highlights across all freshly rendered cells at the end so a row re-render
@@ -1122,6 +1340,8 @@
 
     return {
       ok: true,
+      aborted: Boolean(abortedReason),
+      abortedReason,
       visIdx,
       bodyColIdx: domMeta.bodyColIdx,
       results,
@@ -1466,16 +1686,29 @@
 
     if (modalTa) {
       // 3A) MODAL PATH (#editorBancoObservaciones)
-      // Verify MODAL IDENTITY LOCK right before typing!
-      const taCtx = window.ko?.contextFor ? window.ko.contextFor(modalTa) : null;
-      const modalVm = taCtx?.$data || null;
-      const selAlumno = modalVm?.selectorAlumnos?.alumnoSeleccionado
-        ? unwrap(modalVm.selectorAlumnos.alumnoSeleccionado)
-        : null;
-      const selName = selAlumno
-        ? String(unwrap(selAlumno.nombreCompleto) || unwrap(selAlumno.nombre) || '').trim()
-        : '';
-      const selId = selAlumno?.id ? String(selAlumno.id) : '';
+      // Wait cleanly for Educamos's reused jQuery UI dialog / Knockout binding to switch
+      // selectorAlumnos.alumnoSeleccionado() from the previous student to THIS student!
+      const readModalIdentity = () => {
+        const taCtx = window.ko?.contextFor ? window.ko.contextFor(modalTa) : null;
+        const modalVm = taCtx?.$data || null;
+        const selAlumno = modalVm?.selectorAlumnos?.alumnoSeleccionado
+          ? unwrap(modalVm.selectorAlumnos.alumnoSeleccionado)
+          : null;
+        const selName = selAlumno
+          ? String(unwrap(selAlumno.nombreCompleto) || unwrap(selAlumno.nombre) || '').trim()
+          : '';
+        const selId = selAlumno?.id ? String(selAlumno.id) : '';
+        return { selName, selId };
+      };
+
+      let { selName, selId } = readModalIdentity();
+      for (let waitIdx = 0; waitIdx < 60; waitIdx += 1) {
+        const nameOk = !selName || namesMatchStrictly(selName, target.fullName);
+        const idOk = !target.educamosStudentId || !selId || selId === target.educamosStudentId;
+        if (nameOk && idOk) break;
+        await sleep(30);
+        ({ selName, selId } = readModalIdentity());
+      }
 
       if (selName && !namesMatchStrictly(selName, target.fullName)) {
         await closeModalWithoutSaving(modalTa);
@@ -1497,6 +1730,9 @@
           reason: `BLOQUEO DE SEGURIDAD (Modal ID): el alumno del modal no coincide con «${target.fullName}»`,
         };
       }
+
+      // Brief settle so modalTa.value finishes hydrating for the newly selected student
+      await sleep(50);
 
       if (modalTa.readOnly || modalTa.disabled) {
         await closeModalWithoutSaving(modalTa);
@@ -1744,16 +1980,22 @@
     const ctx = getEducamosContext();
     if (!ctx) return { ok: false, reason: 'NO_KO_CONTEXT' };
 
-    const vis = await ensureCommentsColumnVisible(ctx);
+    // NEVER move kendoSlider automatically — Comments column must be visible on screen
+    const vis = checkCommentsColumnVisible(ctx);
     if (!vis.ok || vis.obsColIdx < 0) {
-      return { ok: false, reason: 'No se encontró la columna «Comentarios del profesor» en Educamos (ni tras desplazar la tabla a la derecha)' };
+      return {
+        ok: false,
+        reason:
+          'La columna «Comentarios del profesor» no está visible en pantalla. Desplaza la tabla hasta ella y pulsa «↻ Releer pantalla».',
+      };
     }
 
     ensureHighlightStyles();
     const results = [];
     let abortedReason = '';
 
-    for (const target of targets || []) {
+    for (let idx = 0; idx < (targets || []).length; idx += 1) {
+      const target = targets[idx];
       const res = await writeCommentCellSafely(target.rowIndex, target, maxCommentLength);
       results.push({
         rowIndex: target.rowIndex,
@@ -1771,8 +2013,18 @@
         break;
       }
 
-      // Brief settle between students so Educamos finishes destroying the jQuery UI dialog cleanly
-      await sleep(120);
+      // Wait for jQuery UI dialog + overlay teardown to finish completely before the next student
+      if (idx + 1 < targets.length) {
+        for (let i = 0; i < 25; i += 1) {
+          const modalStillVis = isElementVisible(document.getElementById('editorBancoObservaciones'));
+          const overlayStillVis = [...document.querySelectorAll('.ui-widget-overlay')].some((el) =>
+            isElementVisible(el)
+          );
+          if (!modalStillVis && !overlayStillVis) break;
+          await sleep(30);
+        }
+        await sleep(220);
+      }
     }
 
     // Re-apply green/amber/red highlights across all processed comment cells
@@ -1823,7 +2075,7 @@
         } else if (action === 'READ_COMMENTS_TABLE') {
           response = await readCommentsTable();
         } else if (action === 'SCAN_ALL_COLUMNS') {
-          response = await scanAllColumns();
+          response = readCurrentTable();
         } else if (action === 'FOCUS_COLUMN') {
           response = await focusColumn(payload?.globalColIdx);
         } else if (action === 'FILL_COLUMN_CELLS') {

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowUpRight,
   Building2,
   Check,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   Search,
   Sparkles,
   Undo2,
+  User,
   UserCheck,
   Users,
   WifiOff,
@@ -29,7 +31,11 @@ import {
 } from 'lucide-react';
 import { blendWithWhite, SCHOOL_DEFAULT_COLORS } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
-import { getEffectiveBookGroups, getStudentActiveGroup } from '../../engine/gradeMath';
+import {
+  getEffectiveBookGroups,
+  getStudentActiveGroup,
+  organizeStudentsForGrid,
+} from '../../engine/gradeMath';
 import { drawNextFromCycle } from '../../engine/randomPicker';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
@@ -125,6 +131,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const {
     workspace,
     activeBook,
+    activeTab,
     isTemplateMode,
     updateSettings,
     selectClass,
@@ -162,7 +169,10 @@ export const TopBar: React.FC<TopBarProps> = ({
       return next;
     });
   };
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [localSearchOpen, setLocalSearchOpen] = useState(false);
+  const [localSearchHighlightIdx, setLocalSearchHighlightIdx] = useState(0);
+  const localSearchInputRef = useRef<HTMLInputElement>(null);
+  const localSearchListRef = useRef<HTMLDivElement>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [randomModal, setRandomModal] = useState<
     | {
@@ -350,7 +360,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const updateMenuPosition = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const menuWidth = 310;
+    const menuWidth = Math.min(310, window.innerWidth - 16);
     const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.left));
     const top = Math.min(window.innerHeight - 160, rect.bottom + 6);
     setMenuPos({ top, left });
@@ -405,21 +415,172 @@ export const TopBar: React.FC<TopBarProps> = ({
     items[next]?.focus({ preventScroll: true });
   };
 
+  const isCompactToolbar = device.isMobile || device.isTabletPortrait;
+  const compactBtnSize = device.isMobile ? 'w-9 h-9' : 'w-10 h-10';
   const iconBtnSize = device.isTouch ? 'w-10 h-10' : 'w-8 h-8';
+  const searchBtnSize = isCompactToolbar ? compactBtnSize : iconBtnSize;
+  const hasLocalSearch = searchQuery.trim().length > 0;
   const syncHasAlert = syncConflicts.length > 0 || !isOnline || (hasPendingSync && Boolean(user));
+
+  const localSearchTotalCount = useMemo(() => {
+    if (!activeBook) return 0;
+    return activeBook.students.filter((s) => !s.isHidden).length;
+  }, [activeBook]);
+
+  const localSearchMatches = useMemo(() => {
+    if (!activeBook || !localSearchOpen) return [];
+    return organizeStudentsForGrid(activeBook, activeTab, searchQuery).visibleStudents;
+  }, [activeBook, activeTab, searchQuery, localSearchOpen]);
+
+  useEffect(() => {
+    if (!localSearchOpen) return;
+    setLocalSearchHighlightIdx(0);
+    if (!device.isTouch) {
+      requestAnimationFrame(() => {
+        localSearchInputRef.current?.focus();
+      });
+    }
+  }, [localSearchOpen, device.isTouch]);
+
+  useEffect(() => {
+    setLocalSearchHighlightIdx(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!localSearchOpen || localSearchMatches.length === 0) return;
+    const rowEl = localSearchListRef.current?.querySelector<HTMLElement>(
+      `[data-local-search-idx="${localSearchHighlightIdx}"]`
+    );
+    rowEl?.scrollIntoView({ block: 'nearest' });
+  }, [localSearchHighlightIdx, localSearchOpen, localSearchMatches.length]);
+
+  const handleJumpToLocalStudent = (studentId: string) => {
+    if (showPendingView) onClosePendingView();
+    setLocalSearchOpen(false);
+    requestAnimationFrame(() => {
+      window.dispatchEvent(
+        new CustomEvent('cuaderno:highlight-student', { detail: { studentId } })
+      );
+    });
+  };
+
+  const renderSearchButtons = () => (
+    <div role="group" aria-label="Buscar" className="shrink-0 flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => setLocalSearchOpen(true)}
+        disabled={!activeBook}
+        data-local-search-btn="topbar"
+        title={
+          hasLocalSearch
+            ? `Buscar en esta clase · Filtro activo: «${searchQuery.trim()}»`
+            : 'Buscar alumno en esta clase'
+        }
+        aria-label={
+          hasLocalSearch
+            ? `Buscar en esta clase (filtro activo: ${searchQuery.trim()})`
+            : 'Buscar alumno en esta clase'
+        }
+        aria-pressed={localSearchOpen || hasLocalSearch}
+        className={`relative ${searchBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors disabled:opacity-35 ${
+          localSearchOpen || hasLocalSearch
+            ? 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100'
+            : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+        }`}
+      >
+        <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
+        {hasLocalSearch && (
+          <span
+            aria-hidden="true"
+            className="absolute top-1 right-1 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white"
+          />
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={onOpenGlobalSearch}
+        data-global-search-btn="topbar"
+        title="Buscar alumnos, tareas o carpetas en todas las clases (Ctrl/⌘ + K)"
+        aria-label="Buscar en todas las clases"
+        className={`${searchBtnSize} shrink-0 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 hover:border-blue-300 text-blue-700 flex items-center justify-center transition-colors`}
+      >
+        <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+          <Search className="w-4 h-4 shrink-0" />
+          <Globe className="w-2.5 h-2.5 absolute -bottom-1 -right-1 text-blue-700 bg-blue-50 rounded-full" />
+        </span>
+      </button>
+    </div>
+  );
+
+  const renderSyncButton = (sizeClass: string) => (
+    <button
+      type="button"
+      onClick={onOpenAuth}
+      aria-label={
+        !isOnline
+          ? 'Sin conexión: cambios guardados en el dispositivo'
+          : syncConflicts.length > 0
+            ? `${syncConflicts.length} conflicto(s) de sincronización por revisar`
+            : user && isFirebaseConfigured
+              ? `Cuenta conectada: ${user.displayName ?? user.email ?? 'Firebase'}`
+              : isFirebaseConfigured
+                ? 'Iniciar sesión o sincronizar con Firebase'
+                : 'Modo local (sin Firebase configurado)'
+      }
+      title={
+        !isOnline
+          ? 'Sin conexión · Los cambios se guardan en el dispositivo y se sincronizarán al recuperar Wi-Fi'
+          : syncConflicts.length > 0
+            ? `${syncConflicts.length} celda(s) editadas en dos dispositivos — pulsa para revisar`
+            : user && isFirebaseConfigured
+              ? `Conectado (${syncStatus === 'syncing' ? 'Guardando...' : hasPendingSync ? 'Pendiente de subir' : user.email ?? 'Firebase'})`
+              : isFirebaseConfigured
+                ? 'Entrar / Sincronizar con Firebase'
+                : 'Modo Local · Estado de sincronización'
+      }
+      className={`relative ${sizeClass} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+        !isOnline
+          ? 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+          : syncConflicts.length > 0
+            ? 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100'
+            : user && isFirebaseConfigured
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+              : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/70'
+      }`}
+    >
+      {!isOnline ? (
+        <WifiOff className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+      ) : user && isFirebaseConfigured ? (
+        <Cloud className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+      ) : isFirebaseConfigured ? (
+        <UserCheck className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+      ) : (
+        <CloudOff className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+      )}
+      {syncHasAlert && (
+        <span
+          aria-hidden="true"
+          className={`absolute top-1 right-1 w-2 h-2 rounded-full ${
+            syncConflicts.length > 0 ? 'bg-rose-500' : 'bg-amber-500'
+          }`}
+        />
+      )}
+    </button>
+  );
 
   return (
     <>
     <header
       style={{
         paddingTop: 'var(--safe-top)',
-        paddingLeft: 'max(0.75rem, var(--safe-left))',
-        paddingRight: 'max(0.75rem, var(--safe-right))',
+        paddingLeft: 'max(0.5rem, var(--safe-left))',
+        paddingRight: 'max(0.5rem, var(--safe-right))',
       }}
-      className="min-h-14 w-full shrink-0 bg-white border-b border-slate-200 flex items-center justify-between gap-2 sm:gap-3 flex-nowrap overflow-hidden select-none z-40 relative"
+      className="min-h-14 w-full shrink-0 bg-white border-b border-slate-200 flex items-center justify-between gap-1.5 sm:gap-2.5 flex-nowrap overflow-hidden select-none z-40 relative"
     >
-      {/* Left zone: fixed sidebar toggle + flexible truncating class/template title */}
-      <div className="flex-1 min-w-0 flex items-center gap-2 sm:gap-2.5 overflow-hidden">
+      {/* Left zone: fixed sidebar toggle + generous truncating class/template selector */}
+      <div className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2.5 overflow-hidden">
         <button
           type="button"
           onClick={() => {
@@ -432,7 +593,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           title={sidebarOpen ? 'Ocultar menú lateral' : 'Mostrar menú lateral'}
           aria-label={sidebarOpen ? 'Ocultar menú lateral' : 'Mostrar menú lateral'}
           aria-pressed={sidebarOpen}
-          className={`${iconBtnSize} shrink-0 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center transition-colors`}
+          className={`${isCompactToolbar ? compactBtnSize : iconBtnSize} shrink-0 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center transition-colors`}
         >
           {sidebarOpen ? (
             <PanelLeftClose className="w-4 h-4" aria-hidden="true" />
@@ -441,7 +602,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </button>
 
-        <div className="w-px h-6 bg-slate-200 shrink-0" aria-hidden="true" />
+        <div className="hidden sm:block w-px h-6 bg-slate-200 shrink-0" aria-hidden="true" />
 
         {activeBook ? (
           <div className="flex-1 min-w-0 flex items-center overflow-hidden">
@@ -468,17 +629,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                 }
               }}
               title="Cambiar de clase o plantilla"
-              className={`min-w-0 max-w-full flex items-center gap-2 px-2 py-1 rounded-xl text-left transition-colors overflow-hidden ${
+              className={`min-w-0 max-w-full flex items-center gap-1.5 sm:gap-2 px-1.5 sm:px-2.5 py-1 min-h-[40px] rounded-xl text-left transition-colors overflow-hidden ${
                 classMenuOpen ? 'bg-slate-100 ring-1 ring-slate-200' : 'hover:bg-slate-100/80'
               }`}
             >
               <span
-                className="w-3 h-3 rounded-full shrink-0 border border-black/10"
+                className="w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full shrink-0 border border-black/10"
                 style={{ backgroundColor: activeBook.color }}
               />
               <div className="min-w-0 flex-1 overflow-hidden">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <h1 className="text-sm font-bold text-slate-900 truncate leading-tight min-w-0">
+                <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
+                  <h1 className="text-[13px] sm:text-sm font-bold text-slate-900 truncate leading-tight min-w-0">
                     {activeBook.name}
                   </h1>
                   <ChevronDown
@@ -489,7 +650,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   />
                   {!isTemplateMode && activeBook.school && (
                     <span
-                      className={`hidden xl:inline-block px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide shrink-0 border ${
+                      className={`hidden md:inline-block px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide shrink-0 border ${
                         activeBook.school === 'Ribarroja'
                           ? 'bg-rose-50 text-rose-800 border-rose-200'
                           : activeBook.school === 'Manises'
@@ -501,12 +662,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </span>
                   )}
                   {isTemplateMode && (
-                    <span className="hidden xl:inline-block px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wide shrink-0">
+                    <span className="hidden md:inline-block px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wide shrink-0">
                       Plantilla
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500 truncate leading-tight">
+                <p className="text-[10.5px] sm:text-[11px] text-slate-500 truncate leading-tight">
                   {activeBook.subject || '\u00A0'}
                   {activeBook.year ? ` · ${activeBook.year}` : ''}
                 </p>
@@ -522,7 +683,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   aria-label="Cambiar de clase o plantilla"
                   onKeyDown={handleMenuKeyDown}
                   style={{ top: menuPos.top, left: menuPos.left }}
-                  className="fixed z-50 w-[310px] max-h-[min(72vh,540px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl p-2 space-y-2.5 text-xs select-none"
+                  className="fixed z-50 w-[min(310px,calc(100vw-16px))] max-h-[min(72vh,540px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl p-2 space-y-2.5 text-xs select-none"
                 >
                   {groupedClasses.map((grp) => {
                     const accentHex = SCHOOL_DEFAULT_COLORS[grp.key] ?? '#CBD5E1';
@@ -689,54 +850,15 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Center zone: student search + global search button (inline on Desktop/Tablet) */}
-      {!device.isMobile && (
-        <div className="shrink-0 flex items-center gap-1.5">
-          <div className="relative w-32 sm:w-44 lg:w-52 shrink-0">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => onChangeSearch(e.target.value)}
-              placeholder="Buscar alumno..."
-              aria-label="Buscar alumno en esta clase"
-              className={`${device.isTouch ? 'h-10 text-sm' : 'h-8 text-xs'} w-full pl-8 pr-7 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400`}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onChangeSearch('')}
-                aria-label="Limpiar búsqueda"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onOpenGlobalSearch}
-            data-global-search-btn="topbar"
-            title="Buscar alumnos, tareas o carpetas en todas las clases (Ctrl/⌘ + K)"
-            aria-label="Buscar en todas las clases"
-            className={`${
-              device.isTouch ? 'h-10 px-3 text-xs' : 'h-8 px-2.5 text-xs'
-            } shrink-0 rounded-xl border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-700 font-semibold flex items-center gap-1.5 transition-colors`}
-          >
-            <Globe className="w-3.5 h-3.5 shrink-0 text-blue-600" aria-hidden="true" />
-            <span className="hidden sm:inline lg:hidden">Todas</span>
-            <span className="hidden lg:inline">Todas las clases</span>
-          </button>
-        </div>
-      )}
-
-      {/* Right zone: Desktop/Tablet compact icon toolbar OR Mobile streamlined toolbar + overflow menu */}
-      {device.isMobile ? (
+      {/* Right zone: Compact toolbar with overflow menu (Mobile & Tablet Portrait) OR Full icon toolbar (Tablet Landscape & Desktop) */}
+      {isCompactToolbar ? (
         <div
           role="toolbar"
           aria-label="Acciones del cuaderno"
           className="shrink-0 flex items-center gap-1"
         >
+          {renderSearchButtons()}
+
           <button
             type="button"
             onClick={onTogglePendingView}
@@ -749,7 +871,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             }
             aria-pressed={showPendingView}
             data-pending-btn="topbar-mobile"
-            className={`relative w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+            className={`relative ${compactBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
               showPendingView
                 ? 'bg-amber-600 border-amber-600 text-white'
                 : pendingImmediateCount > 0
@@ -773,40 +895,17 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             type="button"
-            onClick={onOpenGlobalSearch}
-            data-global-search-btn="topbar-mobile"
-            title="Buscar en todas las clases"
-            aria-label="Buscar en todas las clases"
-            className="w-10 h-10 shrink-0 rounded-xl border border-blue-200 bg-blue-50 text-blue-700 flex items-center justify-center transition-colors"
-          >
-            <Globe className="w-4 h-4" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMobileSearchOpen((v) => !v)}
-            aria-label="Buscar alumno"
-            aria-pressed={mobileSearchOpen || Boolean(searchQuery)}
-            className={`w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
-              mobileSearchOpen || searchQuery
-                ? 'bg-blue-50 border-blue-300 text-blue-700'
-                : 'border-slate-200 bg-white text-slate-700'
-            }`}
-          >
-            <Search className="w-4 h-4" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
             onClick={undo}
             disabled={!canUndo}
             title="Deshacer último cambio de datos"
             aria-label="Deshacer último cambio de datos"
             data-data-undo-btn="topbar"
-            className="w-10 h-10 shrink-0 rounded-xl border border-slate-200 bg-white disabled:opacity-35 text-slate-700 flex items-center justify-center"
+            className={`${compactBtnSize} shrink-0 rounded-xl border border-slate-200 bg-white disabled:opacity-35 text-slate-700 flex items-center justify-center`}
           >
             <Undo2 className="w-4 h-4" aria-hidden="true" />
           </button>
+
+          {device.isTabletPortrait && renderSyncButton(compactBtnSize)}
 
           <button
             type="button"
@@ -815,75 +914,26 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-expanded={mobileMoreOpen}
             aria-haspopup="menu"
             data-mobile-overflow-btn="true"
-            className={`relative w-10 h-10 shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+            className={`relative ${compactBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
               mobileMoreOpen
                 ? 'bg-slate-100 border-slate-300 text-slate-900'
                 : 'border-slate-200 bg-white text-slate-700'
             }`}
           >
             <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-            {syncHasAlert && (
+            {((device.isMobile && syncHasAlert) || pwaUpdate.updateAvailable) && (
               <span
                 aria-hidden="true"
                 className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
-                  syncConflicts.length > 0 ? 'bg-rose-500' : 'bg-amber-500'
+                  syncConflicts.length > 0
+                    ? 'bg-rose-500'
+                    : pwaUpdate.updateAvailable
+                      ? 'bg-indigo-600'
+                      : 'bg-amber-500'
                 }`}
               />
             )}
           </button>
-
-          {mobileSearchOpen &&
-            createPortal(
-              <div
-                style={{ top: 'calc(3.5rem + var(--safe-top))' }}
-                className="fixed left-0 right-0 z-50 bg-white border-b border-slate-200 shadow-lg px-3 py-2 flex items-center gap-2"
-              >
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-                  <input
-                    type="search"
-                    autoFocus={!device.isTouch}
-                    value={searchQuery}
-                    onChange={(e) => onChangeSearch(e.target.value)}
-                    placeholder="Buscar alumno..."
-                    aria-label="Buscar alumno"
-                    className="h-11 w-full pl-9 pr-9 text-sm rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => onChangeSearch('')}
-                      aria-label="Limpiar búsqueda"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400"
-                    >
-                      <X className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileSearchOpen(false);
-                    onOpenGlobalSearch();
-                  }}
-                  title="Buscar en todas las clases"
-                  aria-label="Buscar en todas las clases"
-                  data-global-search-btn="topbar-mobile-bar"
-                  className="h-11 px-2.5 rounded-xl border border-blue-200 bg-blue-50 text-xs font-bold text-blue-700 flex items-center gap-1 shrink-0"
-                >
-                  <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Todas</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMobileSearchOpen(false)}
-                  className="h-11 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700"
-                >
-                  Cerrar
-                </button>
-              </div>,
-              document.body
-            )}
 
           {mobileMoreOpen &&
             createPortal(
@@ -894,19 +944,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                 style={{ top: 'calc(3.6rem + var(--safe-top))', right: 'max(0.75rem, var(--safe-right))' }}
                 className="fixed z-[80] w-64 rounded-2xl border border-slate-200 bg-white shadow-2xl py-1.5 text-sm font-medium text-slate-800"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-global-search-btn="topbar-mobile-menu"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    onOpenGlobalSearch();
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
-                >
-                  <Globe className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
-                  <span>Buscar en todas las clases</span>
-                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -999,31 +1036,48 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span>Instalar app</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    onOpenAuth();
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 text-left"
-                >
-                  <span className="flex items-center gap-3">
-                    {!isOnline ? (
-                      <WifiOff className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
-                    ) : user && isFirebaseConfigured ? (
-                      <Cloud className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <UserCheck className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>Cuenta y sincronización</span>
-                  </span>
-                  {syncHasAlert && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                      {syncConflicts.length > 0 ? `${syncConflicts.length}` : 'Offline'}
+                {pwaUpdate.updateAvailable && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={pwaUpdate.updating}
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      void pwaUpdate.applyUpdateNow();
+                    }}
+                    className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-indigo-50 text-indigo-700 font-semibold text-left"
+                  >
+                    <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{pwaUpdate.updating ? 'Actualizando...' : 'Actualizar app'}</span>
+                  </button>
+                )}
+                {device.isMobile && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      onOpenAuth();
+                    }}
+                    className="w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 text-left"
+                  >
+                    <span className="flex items-center gap-3">
+                      {!isOnline ? (
+                        <WifiOff className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+                      ) : user && isFirebaseConfigured ? (
+                        <Cloud className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <UserCheck className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>Cuenta y sincronización</span>
                     </span>
-                  )}
-                </button>
+                    {syncHasAlert && (
+                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                        {syncConflicts.length > 0 ? `${syncConflicts.length}` : 'Offline'}
+                      </span>
+                    )}
+                  </button>
+                )}
                 <div className="my-1 border-t border-slate-100" />
                 <button
                   type="button"
@@ -1049,6 +1103,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-label="Acciones del cuaderno"
           className="shrink-0 flex items-center gap-1"
         >
+          {renderSearchButtons()}
+
+          <span
+            role="separator"
+            aria-orientation="vertical"
+            className="w-px h-5 bg-slate-200 mx-0.5 shrink-0"
+          />
+
           <button
             type="button"
             onClick={onTogglePendingView}
@@ -1086,7 +1148,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               }`}
               aria-hidden="true"
             />
-            <span className="hidden lg:inline">Pendientes</span>
+            <span className="hidden xl:inline">Pendientes</span>
             {pendingEducamosCount > 0 ? (
               <span
                 className={`px-1.5 py-0.2 rounded-full text-[10.5px] font-extrabold tabular-nums ${
@@ -1248,62 +1310,176 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onOpenAuth}
-            aria-label={
-              !isOnline
-                ? 'Sin conexión: cambios guardados en el dispositivo'
-                : syncConflicts.length > 0
-                  ? `${syncConflicts.length} conflicto(s) de sincronización por revisar`
-                  : user && isFirebaseConfigured
-                    ? `Cuenta conectada: ${user.displayName ?? user.email ?? 'Firebase'}`
-                    : isFirebaseConfigured
-                      ? 'Iniciar sesión o sincronizar con Firebase'
-                      : 'Modo local (sin Firebase configurado)'
-            }
-            title={
-              !isOnline
-                ? 'Sin conexión · Los cambios se guardan en el dispositivo y se sincronizarán al recuperar Wi-Fi'
-                : syncConflicts.length > 0
-                  ? `${syncConflicts.length} celda(s) editadas en dos dispositivos — pulsa para revisar`
-                  : user && isFirebaseConfigured
-                    ? `Conectado (${syncStatus === 'syncing' ? 'Guardando...' : hasPendingSync ? 'Pendiente de subir' : user.email ?? 'Firebase'})`
-                    : isFirebaseConfigured
-                      ? 'Entrar / Sincronizar con Firebase'
-                      : 'Modo Local · Estado de sincronización'
-            }
-            className={`relative ${iconBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
-              !isOnline
-                ? 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
-                : syncConflicts.length > 0
-                  ? 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100'
-                  : user && isFirebaseConfigured
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
-                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/70'
-            }`}
-          >
-            {!isOnline ? (
-              <WifiOff className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
-            ) : user && isFirebaseConfigured ? (
-              <Cloud className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-            ) : isFirebaseConfigured ? (
-              <UserCheck className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
-            ) : (
-              <CloudOff className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
-            )}
-            {syncHasAlert && (
-              <span
-                aria-hidden="true"
-                className={`absolute top-1 right-1 w-2 h-2 rounded-full ${
-                  syncConflicts.length > 0 ? 'bg-rose-500' : 'bg-amber-500'
-                }`}
-              />
-            )}
-          </button>
+          {renderSyncButton(iconBtnSize)}
         </div>
       )}
     </header>
+
+    <Modal
+      open={localSearchOpen}
+      onClose={() => setLocalSearchOpen(false)}
+      closedBy="any"
+      title={activeBook ? `Buscar en ${activeBook.name}` : 'Buscar en esta clase'}
+      subtitle={
+        activeBook
+          ? hasLocalSearch
+            ? `${localSearchMatches.length} de ${localSearchTotalCount} ${
+                localSearchTotalCount === 1 ? 'alumno' : 'alumnos'
+              }`
+            : `${localSearchTotalCount} ${localSearchTotalCount === 1 ? 'alumno' : 'alumnos'} en este cuaderno`
+          : undefined
+      }
+      maxWidthClass="w-[min(560px,95vw)]"
+    >
+      <div
+        className="flex flex-col max-h-[72vh]"
+        onKeyDown={(e) => {
+          if (localSearchMatches.length === 0) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setLocalSearchHighlightIdx((prev) => (prev + 1) % localSearchMatches.length);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setLocalSearchHighlightIdx(
+              (prev) => (prev - 1 + localSearchMatches.length) % localSearchMatches.length
+            );
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            const picked = localSearchMatches[localSearchHighlightIdx] ?? localSearchMatches[0];
+            if (picked) handleJumpToLocalStudent(picked.id);
+          }
+        }}
+      >
+        <div className="p-3.5 sm:p-4 border-b border-slate-200 bg-slate-50/70 shrink-0">
+          <div className="relative">
+            <Search
+              className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              ref={localSearchInputRef}
+              type="search"
+              autoFocus={!device.isTouch}
+              value={searchQuery}
+              onChange={(e) => onChangeSearch(e.target.value)}
+              placeholder="Nombre, apellidos, grupo o etiqueta..."
+              aria-label="Buscar alumno en esta clase"
+              data-local-search-input="true"
+              className="h-11 w-full pl-10 pr-10 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeSearch('');
+                  localSearchInputRef.current?.focus();
+                }}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div
+          ref={localSearchListRef}
+          role="listbox"
+          aria-label="Alumnos encontrados en esta clase"
+          className="flex-1 overflow-y-auto divide-y divide-slate-100 min-h-[180px]"
+        >
+          {!activeBook ? (
+            <div className="py-10 px-4 text-center text-sm text-slate-500">
+              No hay ningún cuaderno seleccionado.
+            </div>
+          ) : localSearchMatches.length === 0 ? (
+            <div className="py-10 px-4 text-center space-y-1.5">
+              <p className="text-sm font-semibold text-slate-700">
+                No hay alumnos que coincidan con «{searchQuery.trim()}»
+              </p>
+              <p className="text-xs text-slate-500">
+                Puedes buscar por nombre, apellidos, grupo o etiqueta.
+              </p>
+            </div>
+          ) : (
+            localSearchMatches.map((st, idx) => {
+              const label =
+                workspace.settings.nameFormat === 'FIRST_LAST'
+                  ? `${st.firstName} ${st.lastName}`
+                  : `${st.lastName}, ${st.firstName}`;
+              const grp = getStudentActiveGroup(st, activeBook);
+              const isHighlighted = idx === localSearchHighlightIdx;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isHighlighted}
+                  data-local-search-idx={idx}
+                  onMouseEnter={() => setLocalSearchHighlightIdx(idx)}
+                  onClick={() => handleJumpToLocalStudent(st.id)}
+                  className={`w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                    isHighlighted ? 'bg-blue-50/85' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-8 h-8 rounded-xl border border-slate-200 bg-white flex items-center justify-center shrink-0">
+                      <User className="w-4 h-4 text-blue-600" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-slate-900 truncate">{label}</div>
+                      {(grp || st.tags.length > 0) && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                          {grp && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                              {grp}
+                            </span>
+                          )}
+                          {st.tags.length > 0 && (
+                            <span className="truncate">{st.tags.join(' · ')}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 text-xs font-semibold text-blue-600 shrink-0">
+                    <span className="hidden sm:inline">Ir</span>
+                    <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+          {hasLocalSearch ? (
+            <button
+              type="button"
+              onClick={() => {
+                onChangeSearch('');
+                setLocalSearchOpen(false);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700"
+            >
+              Limpiar filtro
+            </button>
+          ) : (
+            <span className="text-[11px] text-slate-500">
+              Pulsa en un alumno para ir directo a su fila
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setLocalSearchOpen(false)}
+            className="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+          >
+            {hasLocalSearch ? 'Mantener filtro' : 'Cerrar'}
+          </button>
+        </div>
+      </div>
+    </Modal>
 
     <Modal
       open={Boolean(randomModal)}

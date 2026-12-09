@@ -166,6 +166,9 @@
           bodyColIdx,
           code,
           fullTitle,
+          tipoCabecera: '',
+          detectedDecimals: null,
+          hasExistingDecimalValues: false,
           isEvalColumn: M.isEvaluationColumn(code, fullTitle),
           thEl: th,
         });
@@ -219,6 +222,9 @@
         if (!td) continue;
         const div = td.querySelector('[id*="-celda-"], .elemento') || td;
         const text = (div.innerText || td.innerText || '').trim();
+        if (text && /[.,]\d+/.test(text)) {
+          col.hasExistingDecimalValues = true;
+        }
         cellsByBodyIdx[col.bodyColIdx] = { td, div, text };
       }
 
@@ -289,21 +295,15 @@
   }
 
   /**
-   * Reads Educamos columns via the MAIN-world Knockout bridge:
-   * - scanAll=false (default on open): instant read of visible columns (ZERO slider movement!).
-   * - scanAll=true (on explicit user click): sweeps kendoSlider cleanly to catalog ALL columns.
-   * Always falls back to DOM reading if KO context isn't available or yields 0 columns.
+   * Reads ONLY the columns currently visible on screen via the MAIN-world Knockout bridge.
+   * NEVER moves Educamos's horizontal kendoSlider automatically — the teacher scrolls manually
+   * and presses «↻ Releer pantalla» whenever needed.
    */
-  async function readEducamosTableAsync(scanAll = false, ensureCommentsVisible = false) {
+  async function readEducamosTableAsync() {
     if (uiState.isScanning) return uiState.tableSnapshot;
     uiState.isScanning = true;
     try {
-      const action = scanAll
-        ? 'SCAN_ALL_COLUMNS'
-        : ensureCommentsVisible
-          ? 'READ_COMMENTS_TABLE'
-          : 'READ_CURRENT_TABLE';
-      const resp = await callPageBridge(action, {}, scanAll ? 12000 : 5000);
+      const resp = await callPageBridge('READ_CURRENT_TABLE', {}, 5000);
       if (
         resp?.ok &&
         Array.isArray(resp.columns) &&
@@ -316,7 +316,10 @@
           globalColIdx: c.globalColIdx,
           code: c.code,
           fullTitle: c.fullTitle,
-          isEvalColumn: M.isEvaluationColumn(c.code, c.fullTitle),
+          tipoCabecera: c.tipoCabecera || '',
+          detectedDecimals: typeof c.detectedDecimals === 'number' ? c.detectedDecimals : null,
+          hasExistingDecimalValues: Boolean(c.hasExistingDecimalValues),
+          isEvalColumn: M.isEvaluationColumn(c.code, c.fullTitle, c.tipoCabecera),
           thEl: null,
         }));
 
@@ -356,7 +359,7 @@
 
         return {
           source: 'KO',
-          scannedAll: Boolean(resp.scannedAll),
+          scannedAll: false,
           totalColumnsInEducamos: resp.totalColumnsInEducamos || columns.length,
           columns,
           commentsColumn: resp.commentsColumn || null,
@@ -379,14 +382,7 @@
       clearHeaderHighlight();
       return;
     }
-    if (uiState.tableSnapshot?.source === 'KO' && typeof col.globalColIdx === 'number') {
-      uiState.isScanning = true;
-      try {
-        await callPageBridge('FOCUS_COLUMN', { globalColIdx: col.globalColIdx }, 3000);
-      } finally {
-        uiState.isScanning = false;
-      }
-    }
+    // Only highlight if currently visible in the DOM — NEVER move Educamos's slider
     const th = col.thEl?.isConnected ? col.thEl : findHeaderThForColumn(col.code, col.fullTitle);
     if (th) highlightHeaderColumn(th);
     else clearHeaderHighlight();
@@ -411,9 +407,10 @@
   }
 
   /**
-   * Writes a single grade into Educamos via its real #editor input and verifies DOM readback.
+   * Writes a single grade into Educamos via its real #editor input (DOM fallback)
+   * with strict exact readback verification (ZERO rounding) and automatic rollback on alteration.
    */
-  async function writeEducamosCell(cellInfo, targetText, isEvalCol, rowTr, bodyColIdx) {
+  async function writeEducamosCell(cellInfo, targetText, expectedGrade, expectedFullName, rowTr, bodyColIdx) {
     const getLiveNodes = () => {
       const liveTd =
         (rowTr && rowTr.isConnected && rowTr.children[bodyColIdx]) || cellInfo?.td || null;
@@ -426,155 +423,203 @@
 
     const initial = getLiveNodes();
     if (!initial.div || !initial.div.isConnected) {
-      return { ok: false, reason: 'Celda no conectada al DOM' };
+      return { ok: false, fatal: true, reason: 'Celda no conectada al DOM' };
     }
 
-    initial.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-
-    const findEditorInput = () => {
-      const { td, div } = getLiveNodes();
-      const inside = div?.querySelector('input#editor, input[type="text"], input');
-      if (inside) return inside;
-      const tdInside = td?.querySelector('input#editor, input');
-      if (tdInside) return tdInside;
-      const globalEd = document.querySelector('input#editor');
-      if (globalEd && ((div && div.contains(globalEd)) || (td && td.contains(globalEd)))) {
-        return globalEd;
-      }
-      return null;
-    };
-
-    // If some OTHER cell still has #editor open, close it cleanly first
-    const strayEditor = document.querySelector('input#editor');
-    if (strayEditor && !initial.td.contains(strayEditor)) {
-      strayEditor.blur();
-      strayEditor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      for (let i = 0; i < 15; i += 1) {
-        if (!document.querySelector('input#editor')) break;
-        await sleep(15);
+    // Student Identity Lock on DOM row
+    if (expectedFullName && rowTr) {
+      const nameTd = rowTr.querySelector('td[id*="-alumno-"]') || rowTr.children[1];
+      const liveName = (nameTd?.getAttribute('title') || nameTd?.innerText || '').trim();
+      if (liveName && M.matchStudentName(expectedFullName, [{ fullName: liveName }]).status !== 'MATCHED') {
+        return {
+          ok: false,
+          fatal: true,
+          reason: `BLOQUEO DE SEGURIDAD (DOM): fila muestra «${liveName}», se esperaba «${expectedFullName}». No se realizó ningún cambio.`,
+        };
       }
     }
 
-    let input = findEditorInput();
+    const expectedNum =
+      expectedGrade === null || expectedGrade === undefined
+        ? M.parseEducamosGradeText(targetText)
+        : Number(expectedGrade);
+    if (!M.gradesAreEqual(M.parseEducamosGradeText(targetText), expectedNum)) {
+      return {
+        ok: false,
+        fatal: true,
+        reason: `BLOQUEO ANTI-REDONDEO: «${targetText}» no coincide exactamente con ${expectedNum}. No se realizó ningún cambio.`,
+      };
+    }
 
-    if (!input) {
-      const { div } = getLiveNodes();
-      div.focus();
-      const mouseOpts = { bubbles: true, cancelable: true, view: window };
-      div.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
-      div.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
-      div.dispatchEvent(new MouseEvent('click', mouseOpts));
+    const originalText = (initial.div.innerText || initial.td?.innerText || '').trim();
+    const originalNum = M.parseEducamosGradeText(originalText);
 
-      for (let i = 0; i < 20; i += 1) {
-        input = findEditorInput();
-        if (input) break;
-        await sleep(15);
+    const applyRawText = async (textToWrite, checkExpectedNum) => {
+      const cur = getLiveNodes();
+      if (!cur.div || !cur.div.isConnected) {
+        return { ok: false, actualText: '', reason: 'Celda no conectada al DOM' };
       }
-    }
+      cur.div.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-    if (!input) {
-      const { div } = getLiveNodes();
-      div.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
-      for (let i = 0; i < 20; i += 1) {
-        input = findEditorInput();
-        if (input) break;
-        await sleep(15);
-      }
-    }
+      const findEditorInput = () => {
+        const { td, div } = getLiveNodes();
+        const inside = div?.querySelector('input#editor, input[type="text"], input');
+        if (inside) return inside;
+        const tdInside = td?.querySelector('input#editor, input');
+        if (tdInside) return tdInside;
+        const globalEd = document.querySelector('input#editor');
+        if (globalEd && ((div && div.contains(globalEd)) || (td && td.contains(globalEd)))) {
+          return globalEd;
+        }
+        return null;
+      };
 
-    if (!input) {
-      return { ok: false, reason: 'No se abrió el editor (#editor)' };
-    }
-
-    input.focus();
-    await sleep(10);
-
-    const nativeSetter = Object.getOwnPropertyDescriptor(
-      window.HTMLInputElement.prototype,
-      'value'
-    )?.set;
-    if (nativeSetter) {
-      nativeSetter.call(input, targetText);
-    } else {
-      input.value = targetText;
-    }
-
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-
-    // 1) Try Enter with genuine keyCode/which = 13 (required by legacy jQuery/Educamos handlers)
-    input.dispatchEvent(createKeyEventWithCode('keydown', 'Enter', 'Enter', 13));
-    input.dispatchEvent(createKeyEventWithCode('keypress', 'Enter', 'Enter', 13));
-    input.dispatchEvent(createKeyEventWithCode('keyup', 'Enter', 'Enter', 13));
-
-    const waitEditorClosed = async (maxTicks) => {
-      for (let i = 0; i < maxTicks; i += 1) {
-        if (!input.isConnected && !findEditorInput()) return true;
-        await sleep(15);
-      }
-      return !input.isConnected && !findEditorInput();
-    };
-
-    let closed = await waitEditorClosed(10);
-
-    // 2) If still open, perform a genuine native focus transfer to a neutral cell (triggers real blur/focusout)
-    if (!closed) {
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      input.blur();
-      input.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
-      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-
-      const neutral = rowTr?.querySelector('td.indice') || document.body;
-      if (neutral && neutral !== document.body) {
-        const hadTabIndex = neutral.hasAttribute('tabindex');
-        if (!hadTabIndex) neutral.setAttribute('tabindex', '-1');
-        neutral.focus({ preventScroll: true });
-        neutral.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-        neutral.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-        neutral.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        if (!hadTabIndex) neutral.removeAttribute('tabindex');
-      }
-      closed = await waitEditorClosed(18);
-    }
-
-    // 3) Final fallback: Tab key (keyCode 9) if still open
-    if (!closed && input.isConnected) {
-      input.dispatchEvent(createKeyEventWithCode('keydown', 'Tab', 'Tab', 9));
-      input.dispatchEvent(createKeyEventWithCode('keyup', 'Tab', 'Tab', 9));
-      input.blur();
-      closed = await waitEditorClosed(15);
-    }
-
-    // Poll live DOM text until Educamos commits the value & recalculates averages (up to 700ms)
-    const expectedNum = M.parseEducamosGradeText(targetText);
-    let actualText = '';
-    let verified = false;
-
-    for (let tick = 0; tick < 28; tick += 1) {
-      const { td, div } = getLiveNodes();
-      const editorStillInside = Boolean(
-        div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
-      );
-      if (!editorStillInside) {
-        actualText = (div?.innerText || td?.innerText || '').trim();
-        const actualNum = M.parseEducamosGradeText(actualText);
-        if (M.gradesAreEqual(actualNum, expectedNum, isEvalCol)) {
-          verified = true;
-          break;
+      const strayEditor = document.querySelector('input#editor');
+      if (strayEditor && !cur.td.contains(strayEditor)) {
+        strayEditor.blur();
+        strayEditor.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        for (let i = 0; i < 15; i += 1) {
+          if (!document.querySelector('input#editor')) break;
+          await sleep(15);
         }
       }
-      await sleep(25);
+
+      let input = findEditorInput();
+      if (!input) {
+        const { div } = getLiveNodes();
+        div.focus();
+        const mouseOpts = { bubbles: true, cancelable: true, view: window };
+        div.dispatchEvent(new MouseEvent('mousedown', mouseOpts));
+        div.dispatchEvent(new MouseEvent('mouseup', mouseOpts));
+        div.dispatchEvent(new MouseEvent('click', mouseOpts));
+        for (let i = 0; i < 20; i += 1) {
+          input = findEditorInput();
+          if (input) break;
+          await sleep(15);
+        }
+      }
+      if (!input) {
+        const { div } = getLiveNodes();
+        div.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+        for (let i = 0; i < 20; i += 1) {
+          input = findEditorInput();
+          if (input) break;
+          await sleep(15);
+        }
+      }
+      if (!input) {
+        return { ok: false, actualText: originalText, reason: 'No se abrió el editor (#editor)' };
+      }
+
+      input.focus();
+      await sleep(10);
+
+      const nativeSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      if (nativeSetter) {
+        nativeSetter.call(input, textToWrite);
+      } else {
+        input.value = textToWrite;
+      }
+
+      const waitEditorClosed = async (maxTicks) => {
+        for (let i = 0; i < maxTicks; i += 1) {
+          if (!input.isConnected && !findEditorInput()) return true;
+          await sleep(15);
+        }
+        return !input.isConnected && !findEditorInput();
+      };
+
+      const clickNeutralCell = () => {
+        const neutral = rowTr?.querySelector('td.indice') || document.body;
+        if (neutral && neutral !== document.body) {
+          const hadTabIndex = neutral.hasAttribute('tabindex');
+          if (!hadTabIndex) neutral.setAttribute('tabindex', '-1');
+          neutral.focus({ preventScroll: true });
+          neutral.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+          neutral.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+          neutral.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+          if (!hadTabIndex) neutral.removeAttribute('tabindex');
+        } else {
+          document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+        }
+      };
+
+      // Commit via blur + neutral click FIRST so Educamos doesn't jump #editor into row+1
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.blur();
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      clickNeutralCell();
+
+      let closed = await waitEditorClosed(14);
+      if (!closed && input.isConnected) {
+        input.dispatchEvent(createKeyEventWithCode('keydown', 'Enter', 'Enter', 13));
+        input.dispatchEvent(createKeyEventWithCode('keypress', 'Enter', 'Enter', 13));
+        input.dispatchEvent(createKeyEventWithCode('keyup', 'Enter', 'Enter', 13));
+        closed = await waitEditorClosed(14);
+      }
+      // Close any #editor that Enter may have auto-opened on row+1 using Escape + neutral click (never Enter!)
+      const nextStray = document.querySelector('input#editor');
+      if (nextStray) {
+        nextStray.dispatchEvent(createKeyEventWithCode('keydown', 'Escape', 'Escape', 27));
+        nextStray.blur();
+        clickNeutralCell();
+        for (let i = 0; i < 12; i += 1) {
+          if (!document.querySelector('input#editor')) break;
+          await sleep(15);
+        }
+      }
+
+      let actualText = '';
+      let verified = false;
+      for (let tick = 0; tick < 28; tick += 1) {
+        const { td, div } = getLiveNodes();
+        const editorStillInside = Boolean(
+          div?.querySelector('input#editor, input') || td?.querySelector('input#editor, input')
+        );
+        if (!editorStillInside) {
+          actualText = (div?.innerText || td?.innerText || '').trim();
+          const actualNum = M.parseEducamosGradeText(actualText);
+          if (M.gradesAreEqual(actualNum, checkExpectedNum)) {
+            verified = true;
+            break;
+          }
+        }
+        await sleep(25);
+      }
+      if (!verified) {
+        const latest = getLiveNodes();
+        actualText = (latest.div?.innerText || latest.td?.innerText || '').trim();
+      }
+      return { ok: verified, actualText };
+    };
+
+    const writeRes = await applyRawText(targetText, expectedNum);
+    let finalText = writeRes.actualText;
+    let failureReason = '';
+
+    if (!writeRes.ok) {
+      const afterFailNum = M.parseEducamosGradeText(finalText);
+      const cellWasAltered = !M.gradesAreEqual(afterFailNum, originalNum);
+      if (cellWasAltered) {
+        const rbRes = await applyRawText(originalText, originalNum);
+        finalText = rbRes.actualText;
+        failureReason = rbRes.ok
+          ? `Educamos alteró o redondeó «${targetText || '(vacío)'}» a «${writeRes.actualText || '(vacío)'}». Se revirtió automáticamente a «${originalText || '(vacío)'}» y se detuvo el volcado.`
+          : `¡ATENCIÓN! Educamos alteró «${targetText || '(vacío)'}» a «${writeRes.actualText || '(vacío)'}» y no se pudo revertir automáticamente a «${originalText || '(vacío)'}». Revisa la celda manualmente.`;
+      } else {
+        failureReason = `Educamos no aceptó el valor exacto «${targetText || '(vacío)'}» (quedó «${finalText || '(vacío)'}»). Volcado detenido sin cambios.`;
+      }
     }
 
     const finalNodes = getLiveNodes();
-    if (!verified) {
-      actualText = (finalNodes.div?.innerText || finalNodes.td?.innerText || '').trim();
-    }
-
     await new Promise((resolve) =>
       requestAnimationFrame(() => {
         if (finalNodes.td) {
-          if (verified) {
+          if (writeRes.ok) {
             finalNodes.td.style.outline = '2px solid #10b981';
             finalNodes.td.style.outlineOffset = '-2px';
             finalNodes.td.style.backgroundColor = 'rgba(16, 185, 129, 0.14)';
@@ -588,17 +633,18 @@
       })
     );
 
-    cellInfo.text = actualText;
+    cellInfo.text = finalText;
 
-    if (!verified) {
+    if (!writeRes.ok) {
       return {
         ok: false,
-        actualText,
-        reason: `Esperado «${targetText || '(vacío)'}», quedó «${actualText || '(vacío)'}»`,
+        fatal: true,
+        actualText: finalText,
+        reason: failureReason,
       };
     }
 
-    return { ok: true, actualText };
+    return { ok: true, fatal: false, actualText: finalText };
   }
 
   // =========================================================================
@@ -1146,11 +1192,11 @@
   async function executeFill(item, educamosCol, plan, testOneOnly) {
     const checkedMap = getCheckedStateForItem(item, plan);
     let targets = plan.actions.filter(
-      (a) => a.educamosRow && checkedMap[a.studentId]
+      (a) => a.educamosRow && a.selectable !== false && checkedMap[a.studentId]
     );
 
     if (targets.length === 0) {
-      uiState.bannerMsg = { tone: 'warn', text: 'No hay ninguna celda marcada para rellenar.' };
+      uiState.bannerMsg = { tone: 'warn', text: 'No hay ninguna celda válida marcada para rellenar.' };
       render();
       return;
     }
@@ -1167,15 +1213,18 @@
     let okCount = 0;
     let skippedCount = 0;
     let failCount = 0;
+    let aborted = false;
+    let abortedReason = '';
     const syncedStudentIds = [];
     const failedNames = [];
+    const verifiedTextByRow = new Map();
 
     try {
       const useKoBridge =
         uiState.tableSnapshot?.source === 'KO' && typeof educamosCol.globalColIdx === 'number';
 
       if (useKoBridge) {
-        uiState.fillProgress = `Rellenando ${targets.length} ${
+        uiState.fillProgress = `Rellenando y verificando con exactitud ${targets.length} ${
           targets.length === 1 ? 'celda' : 'celdas'
         } en Educamos...`;
         const progressEl = shadow.getElementById('fill-progress-banner');
@@ -1187,12 +1236,12 @@
           'FILL_COLUMN_CELLS',
           {
             globalColIdx: educamosCol.globalColIdx,
-            isEvalCol: educamosCol.isEvalColumn,
             targets: targets.map((act) => ({
               rowIndex: act.educamosRow.rowIndex,
               studentId: act.studentId,
               fullName: act.fullName,
               targetText: act.targetText,
+              expectedGrade: act.targetNum,
             })),
           },
           90000
@@ -1202,7 +1251,13 @@
           throw new Error(bridgeResp?.reason || 'No se pudo escribir en Educamos');
         }
 
+        aborted = Boolean(bridgeResp.aborted);
+        abortedReason = String(bridgeResp.abortedReason || '');
+
         for (const r of bridgeResp.results) {
+          if (typeof r.actualText === 'string') {
+            verifiedTextByRow.set(r.rowIndex, r.actualText);
+          }
           if (r.ok) {
             okCount += 1;
             if (r.skippedAlreadyEqual) skippedCount += 1;
@@ -1225,17 +1280,29 @@
           const res = await writeEducamosCell(
             cellInfo,
             act.targetText,
-            educamosCol.isEvalColumn,
+            act.targetNum,
+            act.fullName,
             act.educamosRow.tr,
             educamosCol.bodyColIdx
           );
 
+          if (typeof res.actualText === 'string') {
+            verifiedTextByRow.set(act.educamosRow.rowIndex, res.actualText);
+          }
           if (res.ok) {
             okCount += 1;
             syncedStudentIds.push(act.studentId);
           } else {
             failCount += 1;
             failedNames.push(`${act.fullName} (${res.reason})`);
+            if (res.fatal) {
+              aborted = true;
+              abortedReason = res.reason || 'Error de verificación exacta';
+              break;
+            }
+          }
+          if (i + 1 < targets.length) {
+            await sleep(110);
           }
         }
       }
@@ -1249,7 +1316,9 @@
       const allStudentsSynced =
         !testOneOnly &&
         failCount === 0 &&
+        !aborted &&
         plan.counts.unmatched === 0 &&
+        (plan.counts.blocked || 0) === 0 &&
         item.mode === 'FULL' &&
         allSyncedIds.length === plan.actions.length;
 
@@ -1264,24 +1333,20 @@
         okCount,
         skippedCount,
         failCount,
+        aborted,
+        abortedReason,
         syncedStudentIds: testOneOnly ? syncedStudentIds : allSyncedIds,
         allStudentsSynced,
         isTestOnly: testOneOnly,
         failedNames,
       };
 
-      // Update cached snapshot values directly (and keep Educamos positioned on the filled column!)
+      // Update cached snapshot values strictly with real readback values from Educamos
       if (useKoBridge && uiState.tableSnapshot?.rows) {
-        const updatedByStudentRow = new Map();
-        for (const act of targets) {
-          if (syncedStudentIds.includes(act.studentId)) {
-            updatedByStudentRow.set(act.educamosRow.rowIndex, act.targetText);
-          }
-        }
         for (const row of uiState.tableSnapshot.rows) {
-          if (updatedByStudentRow.has(row.rowIndex)) {
+          if (verifiedTextByRow.has(row.rowIndex)) {
             row.cellsByBodyIdx[educamosCol.bodyColIdx] = {
-              text: updatedByStudentRow.get(row.rowIndex),
+              text: verifiedTextByRow.get(row.rowIndex),
             };
           }
         }
@@ -1346,7 +1411,7 @@
     try {
       // Always ensure fresh KO context before writing comments so UUID + model identity lock is active
       if (uiState.tableSnapshot?.source !== 'KO') {
-        uiState.tableSnapshot = await readEducamosTableAsync(false);
+        uiState.tableSnapshot = await readEducamosTableAsync();
       }
 
       const bridgeResp = await callPageBridge(
@@ -1416,8 +1481,8 @@
         failedNames,
       };
 
-      // Re-read real Educamos state so the preview reflects actual live saved/modified comments
-      uiState.tableSnapshot = await readEducamosTableAsync(false, true);
+      // Re-read real Educamos state in current view (ZERO slider movement)
+      uiState.tableSnapshot = await readEducamosTableAsync();
       delete uiState.checkedMapByItem[item.itemKey];
     } catch (err) {
       uiState.bannerMsg = {
@@ -1554,10 +1619,7 @@
       `;
       shadow.getElementById('open-panel-btn')?.addEventListener('click', async () => {
         await refreshExtensionState();
-        const hasQueuedComments = Object.values(uiState.queueItems || {}).some(
-          (it) => it?.itemKind === 'COMMENTS'
-        );
-        uiState.tableSnapshot = await readEducamosTableAsync(false, hasQueuedComments);
+        uiState.tableSnapshot = await readEducamosTableAsync();
         uiState.open = true;
         render();
       });
@@ -1595,9 +1657,14 @@
     const checkedMap = selectedItem && plan ? getCheckedStateForItem(selectedItem, plan) : {};
     const checkedCount = plan
       ? plan.actions.filter(
-          (a) => a.educamosRow && (!isCommentsItem || a.selectable) && checkedMap[a.studentId]
+          (a) => a.educamosRow && a.selectable !== false && checkedMap[a.studentId]
         ).length
       : 0;
+    const gradesSafetyBlocked = Boolean(
+      !isCommentsItem &&
+        selectedScore &&
+        (!selectedScore.schoolMatches || !selectedScore.isClassMatch)
+    );
     const commentsSafetyBlocked = Boolean(
       isCommentsItem &&
         ((selectedScore && (!selectedScore.schoolMatches || !selectedScore.isClassMatch)) ||
@@ -1806,13 +1873,13 @@
 
                   ${
                     selectedScore && !selectedScore.schoolMatches
-                      ? `<div class="banner banner-err">⚠ Atención: esta columna es de <strong>${escapeHtml(selectedItem.school)}</strong>, pero estás en Educamos de <strong>${escapeHtml(pageSchool)}</strong>.${isCommentsItem ? ' Botones bloqueados por seguridad.' : ''}</div>`
+                      ? `<div class="banner banner-err">⚠ Atención: esta columna es de <strong>${escapeHtml(selectedItem.school)}</strong>, pero estás en Educamos de <strong>${escapeHtml(pageSchool)}</strong>. Botones bloqueados por seguridad.</div>`
                       : ''
                   }
 
                   ${
                     selectedScore && selectedScore.schoolMatches && !selectedScore.isClassMatch
-                      ? `<div class="banner banner-err">⚠ Los alumnos de <strong>${escapeHtml(selectedItem.bookName)}</strong> apenas coinciden con esta tabla (${selectedScore.matchedRosterCount}/${selectedScore.rosterCount}). Comprueba que estás en el curso correcto.${isCommentsItem ? ' Botones bloqueados por seguridad.' : ''}</div>`
+                      ? `<div class="banner banner-err">⚠ Los alumnos de <strong>${escapeHtml(selectedItem.bookName)}</strong> apenas coinciden con esta tabla (${selectedScore.matchedRosterCount}/${selectedScore.rosterCount}). Comprueba que estás en el curso correcto. Botones bloqueados por seguridad.</div>`
                       : ''
                   }
 
@@ -1836,8 +1903,8 @@
                             : commentsCol && commentsCol.soloLectura
                               ? `<div class="banner banner-err">⚠ La columna «Comentarios del profesor» está en modo solo lectura en esta página de Educamos.</div>`
                               : `<div class="banner banner-err" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                                  <span>⚠ La columna «Comentarios del profesor» está fuera de pantalla (a la derecha de la tabla).</span>
-                                  <button type="button" class="link-btn" id="btn-locate-comments" style="color:#991b1b;">Desplazar a Comentarios ↦</button>
+                                  <span>⚠ «Comentarios del profesor» no está en pantalla. Desplaza la tabla hasta la derecha y pulsa releer.</span>
+                                  <button type="button" class="link-btn" id="btn-locate-comments" style="color:#991b1b;">↻ Releer pantalla</button>
                                 </div>`
                         }
 
@@ -2058,23 +2125,17 @@
                   <div>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;">
                       <label class="field-label" for="educamos-col-select" style="margin-bottom:0;">
-                        Columna destino en Educamos
+                        Columna en pantalla (${snapshot.columns.length})
                       </label>
-                      ${
-                        snapshot.source === 'KO' && !snapshot.scannedAll
-                          ? `<button type="button" class="link-btn" id="btn-scan-all-cols" title="Explora todas las columnas fuera de pantalla sin tener que hacer scroll manual">
-                              ⇄ Cargar todas (${snapshot.totalColumnsInEducamos || 'todas'})
-                            </button>`
-                          : snapshot.source === 'KO' && snapshot.scannedAll && snapshot.totalColumnsInEducamos > 7
-                            ? `<span style="font-size:10.5px;font-weight:700;color:#059669;">✓ Todas cargadas (${activityCols.length})</span>`
-                            : ''
-                      }
+                      <button type="button" class="link-btn" id="btn-reread-visible" title="Relee las columnas visibles actualmente en pantalla tras desplazarte manualmente">
+                        ↻ Releer pantalla
+                      </button>
                     </div>
                     <select id="educamos-col-select">
                       <option value="-1">— Selecciona la columna de Educamos —</option>
                       ${
                         activityCols.length > 0
-                          ? `<optgroup label="Actividades (coma y 2 decimales, ej. 7,60)">
+                          ? `<optgroup label="Actividades (exacto hasta 2 decimales, sin redondeos)">
                               ${activityCols
                                 .map(
                                   (c) => `
@@ -2089,7 +2150,7 @@
                       }
                       ${
                         evalCols.length > 0
-                          ? `<optgroup label="Evaluación (cálculo automático en Educamos · enteros)">
+                          ? `<optgroup label="Evaluación (solo enteros · bloquea decimales sin redondear)">
                               ${evalCols
                                 .map(
                                   (c) => `
@@ -2112,8 +2173,15 @@
                           <span class="tag tag-indigo">Escribir: ${plan.counts.willSet}</span>
                           ${plan.counts.willClear > 0 ? `<span class="tag tag-orange">Vaciar: ${plan.counts.willClear}</span>` : ''}
                           <span class="tag tag-emerald">Ya aplicados: ${plan.counts.unchanged}</span>
+                          ${(plan.counts.blocked || 0) > 0 ? `<span class="tag tag-red">Bloqueadas (sin redondeo): ${plan.counts.blocked}</span>` : ''}
                           ${plan.counts.unmatched > 0 ? `<span class="tag" style="background:#fee2e2;color:#991b1b;">Sin coincidencia: ${plan.counts.unmatched}</span>` : ''}
                         </div>
+
+                        ${
+                          (plan.counts.blocked || 0) > 0
+                            ? `<div class="banner banner-err">⚠ ${plan.counts.blocked} ${plan.counts.blocked === 1 ? 'nota está bloqueada' : 'notas están bloqueadas'} porque NO se puede replicar exactamente en esta columna de Educamos sin redondear ni aproximar. No se aplicará ningún cambio en esas celdas.</div>`
+                            : ''
+                        }
 
                         ${
                           plan.counts.unmatched > 0
@@ -2141,8 +2209,14 @@
                                 ? `<div class="empty-state" style="padding:14px;">✅ Todas las notas ya coinciden exactamente con Educamos.</div>`
                                 : visibleActions
                                     .map((act) => {
+                                      const isBlockedStatus =
+                                        act.status === 'PRECISION_BLOCKED' ||
+                                        act.status === 'OUT_OF_RANGE' ||
+                                        act.status === 'INVALID_GRADE';
                                       const rowCls =
-                                        act.status === 'UNMATCHED' || act.status === 'AMBIGUOUS'
+                                        act.status === 'UNMATCHED' ||
+                                        act.status === 'AMBIGUOUS' ||
+                                        isBlockedStatus
                                           ? 'is-unmatched'
                                           : act.conflictWithEducamos
                                             ? 'is-conflict'
@@ -2153,7 +2227,9 @@
                                                 : '';
                                       const oldDisp = act.currentText || '(vacío)';
                                       const newDisp = act.targetText || '(vacío)';
-                                      const isChecked = Boolean(act.educamosRow && checkedMap[act.studentId]);
+                                      const isChecked = Boolean(
+                                        act.educamosRow && act.selectable !== false && checkedMap[act.studentId]
+                                      );
 
                                       return `
                                         <div class="preview-row ${rowCls}">
@@ -2161,7 +2237,7 @@
                                             type="checkbox"
                                             data-st-check="${escapeHtml(act.studentId)}"
                                             ${isChecked ? 'checked' : ''}
-                                            ${!act.educamosRow || uiState.isFilling ? 'disabled' : ''}
+                                            ${!act.educamosRow || act.selectable === false || uiState.isFilling ? 'disabled' : ''}
                                             style="width:auto;"
                                           />
                                           <div style="min-width:0;">
@@ -2170,17 +2246,21 @@
                                               act.status === 'UNMATCHED'
                                                 ? '<div class="st-err">No encontrado en esta tabla de Educamos</div>'
                                                 : act.status === 'AMBIGUOUS'
-                                                  ? '<div class="st-err">Nombre ambiguo en Educamos</div>'
-                                                  : act.conflictWithEducamos
-                                                    ? `<div class="st-note">Cuaderno esperaba ${act.previousGrade === null || act.previousGrade === undefined ? '(vacío)' : M.formatGradeForEducamos(act.previousGrade, selectedCol.isEvalColumn)}</div>`
-                                                    : ''
+                                                  ? '<div class="st-err">Nombre ambiguo o duplicado en Educamos</div>'
+                                                  : isBlockedStatus
+                                                    ? `<div class="st-err">${escapeHtml(act.blockReason || 'Bloqueada para evitar redondeo')}</div>`
+                                                    : act.conflictWithEducamos
+                                                      ? `<div class="st-note">Cuaderno esperaba ${act.previousGrade === null || act.previousGrade === undefined ? '(vacío)' : M.formatExactGradeForDisplay(act.previousGrade)}</div>`
+                                                      : ''
                                             }
                                           </div>
                                           <div class="grade-diff">
                                             ${
-                                              act.status === 'UNCHANGED'
-                                                ? `<span class="g-same">${escapeHtml(newDisp)} ✓</span>`
-                                                : `<span class="g-old">${escapeHtml(oldDisp)}</span><span class="g-arrow">→</span><span class="${act.status === 'WILL_CLEAR' ? 'g-clear' : 'g-new'}">${escapeHtml(newDisp)}</span>`
+                                              isBlockedStatus
+                                                ? `<span class="tag tag-red">BLOQ. (${escapeHtml(newDisp)})</span>`
+                                                : act.status === 'UNCHANGED'
+                                                  ? `<span class="g-same">${escapeHtml(newDisp)} ✓</span>`
+                                                  : `<span class="g-old">${escapeHtml(oldDisp)}</span><span class="g-arrow">→</span><span class="${act.status === 'WILL_CLEAR' ? 'g-clear' : 'g-new'}">${escapeHtml(newDisp)}</span>`
                                             }
                                           </div>
                                         </div>
@@ -2202,7 +2282,7 @@
                             type="button"
                             class="btn btn-primary"
                             id="btn-fill-all"
-                            ${uiState.isFilling || checkedCount === 0 ? 'disabled' : ''}
+                            ${uiState.isFilling || checkedCount === 0 || gradesSafetyBlocked ? 'disabled' : ''}
                           >
                             Rellenar en Educamos (${checkedCount})
                           </button>
@@ -2210,8 +2290,8 @@
                             type="button"
                             class="btn btn-secondary"
                             id="btn-test-one"
-                            ${uiState.isFilling || checkedCount === 0 ? 'disabled' : ''}
-                            title="Rellena únicamente el primer alumno marcado para comprobar que Educamos lo acepta y recalcula medias"
+                            ${uiState.isFilling || checkedCount === 0 || gradesSafetyBlocked ? 'disabled' : ''}
+                            title="Rellena únicamente el primer alumno marcado para comprobar que Educamos lo acepta exactamente sin redondeos"
                           >
                             Probar 1ª
                           </button>
@@ -2220,15 +2300,18 @@
                         ${
                           reportMatchesCurrent
                             ? `
-                              <div class="banner ${uiState.lastFillReport.failCount === 0 ? 'banner-ok' : 'banner-err'}">
+                              <div class="banner ${uiState.lastFillReport.failCount === 0 && !uiState.lastFillReport.aborted ? 'banner-ok' : 'banner-err'}">
                                 ${
-                                  uiState.lastFillReport.failCount === 0
-                                    ? `✅ ${uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)} ${(uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)) === 1 ? 'celda rellenada y verificada' : 'celdas rellenadas y verificadas'}${uiState.lastFillReport.skippedCount ? ` · ${uiState.lastFillReport.skippedCount} ya estaban aplicadas` : ''}. Revisa las medias en Educamos y pulsa <strong>Guardar</strong>.`
-                                    : `⚠ ${uiState.lastFillReport.okCount} correctas, ${uiState.lastFillReport.failCount} con error: ${escapeHtml(uiState.lastFillReport.failedNames.join('; '))}`
+                                  uiState.lastFillReport.failCount === 0 && !uiState.lastFillReport.aborted
+                                    ? `✅ ${uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)} ${(uiState.lastFillReport.okCount - (uiState.lastFillReport.skippedCount || 0)) === 1 ? 'celda rellenada y verificada con exactitud' : 'celdas rellenadas y verificadas con exactitud'}${uiState.lastFillReport.skippedCount ? ` · ${uiState.lastFillReport.skippedCount} ya estaban aplicadas` : ''}. Revisa las medias en Educamos y pulsa <strong>Guardar</strong>.`
+                                    : `⚠ Detenido por seguridad (${uiState.lastFillReport.okCount} exactas, ${uiState.lastFillReport.failCount} con error): ${escapeHtml(uiState.lastFillReport.failedNames.join('; '))}`
                                 }
                               </div>
                               ${
-                                uiState.lastFillReport.okCount > 0 && !uiState.lastFillReport.isTestOnly
+                                uiState.lastFillReport.okCount > 0 &&
+                                !uiState.lastFillReport.isTestOnly &&
+                                uiState.lastFillReport.failCount === 0 &&
+                                !uiState.lastFillReport.aborted
                                   ? `
                                     <button type="button" class="btn btn-emerald" id="btn-confirm-sync">
                                       ✓ Ya guardé en Educamos → Marcar sincronizado en Cuaderno
@@ -2241,7 +2324,12 @@
                         }
 
                         ${
-                          !reportMatchesCurrent && plan.counts.willSet === 0 && plan.counts.willClear === 0 && plan.counts.unmatched === 0
+                          !reportMatchesCurrent &&
+                          !gradesSafetyBlocked &&
+                          plan.counts.willSet === 0 &&
+                          plan.counts.willClear === 0 &&
+                          plan.counts.unmatched === 0 &&
+                          (plan.counts.blocked || 0) === 0
                             ? `
                               <button type="button" class="btn btn-emerald" id="btn-mark-already-synced">
                                 ✓ Todo coincide → Marcar sincronizado en Cuaderno
@@ -2275,7 +2363,7 @@
 
         <div class="footer">
           <span>Nunca pulsa Guardar por ti</span>
-          <span>v1.4.0 · Ribarroja &amp; Manises</span>
+          <span>v1.5.1 · Ribarroja &amp; Manises</span>
         </div>
       </aside>
     `;
@@ -2287,46 +2375,25 @@
       render();
     });
 
-    shadow.getElementById('btn-refresh')?.addEventListener('click', async () => {
+    const handleRereadVisibleScreen = async () => {
       await refreshExtensionState();
-      const keepAll = Boolean(uiState.tableSnapshot?.scannedAll);
-      uiState.tableSnapshot = await readEducamosTableAsync(keepAll, isCommentsItem);
+      uiState.tableSnapshot = await readEducamosTableAsync();
       uiState.bannerMsg = {
         tone: 'ok',
         text: isCommentsItem
           ? uiState.tableSnapshot?.commentsColumn
-            ? 'Columna «Comentarios del profesor» cargada y lista.'
-            : 'No se encontró la columna «Comentarios del profesor» en esta vista.'
+            ? 'Columna «Comentarios del profesor» detectada en pantalla y lista.'
+            : 'No se ve «Comentarios del profesor» en pantalla. Desplaza la tabla hasta ella y vuelve a pulsar ↻.'
           : uiState.tableSnapshot
-            ? `Leídas ${uiState.tableSnapshot.columns.length} columnas editables.`
+            ? `Leídas ${uiState.tableSnapshot.columns.length} columnas editables en pantalla.`
             : 'Tabla de Educamos releída.',
       };
       render();
-    });
+    };
 
-    shadow.getElementById('btn-locate-comments')?.addEventListener('click', async () => {
-      uiState.tableSnapshot = await readEducamosTableAsync(false, true);
-      uiState.bannerMsg = uiState.tableSnapshot?.commentsColumn
-        ? { tone: 'ok', text: 'Columna «Comentarios del profesor» localizada.' }
-        : { tone: 'err', text: 'No se encontró «Comentarios del profesor» en esta página.' };
-      render();
-    });
-
-    shadow.getElementById('btn-scan-all-cols')?.addEventListener('click', async () => {
-      uiState.bannerMsg = {
-        tone: 'warn',
-        text: 'Cargando todas las columnas de Educamos (un segundo)...',
-      };
-      render();
-      uiState.tableSnapshot = await readEducamosTableAsync(true);
-      uiState.bannerMsg = {
-        tone: 'ok',
-        text: uiState.tableSnapshot
-          ? `Listo: ${uiState.tableSnapshot.columns.length} columnas editables disponibles en el desplegable.`
-          : 'No se pudieron leer las columnas.',
-      };
-      render();
-    });
+    shadow.getElementById('btn-refresh')?.addEventListener('click', handleRereadVisibleScreen);
+    shadow.getElementById('btn-reread-visible')?.addEventListener('click', handleRereadVisibleScreen);
+    shadow.getElementById('btn-locate-comments')?.addEventListener('click', handleRereadVisibleScreen);
 
     shadow.getElementById('btn-paste-toggle')?.addEventListener('click', async () => {
       if (uiState.showPasteBox) {
@@ -2369,7 +2436,7 @@
       });
       if (resp?.ok) {
         uiState.ignoredPrefixes = resp.ignoredPrefixes;
-        uiState.tableSnapshot = await readEducamosTableAsync(Boolean(uiState.tableSnapshot?.scannedAll));
+        uiState.tableSnapshot = await readEducamosTableAsync();
         uiState.showSettings = false;
         uiState.bannerMsg = { tone: 'ok', text: 'Regla de alumnos ignorados guardada.' };
         render();
@@ -2397,10 +2464,6 @@
       btn.addEventListener('click', async () => {
         uiState.selectedItemKey = btn.getAttribute('data-pick-item');
         uiState.bannerMsg = null;
-        const picked = uiState.queueItems[uiState.selectedItemKey];
-        if (picked?.itemKind === 'COMMENTS' && !uiState.tableSnapshot?.commentsColumn) {
-          uiState.tableSnapshot = await readEducamosTableAsync(false, true);
-        }
         render();
       });
     });
@@ -2467,7 +2530,7 @@
         await executeCommentsFill(selectedItem, commentsCol, plan, true);
         return;
       }
-      if (!selectedCol) return;
+      if (gradesSafetyBlocked || !selectedCol) return;
       await executeFill(selectedItem, selectedCol, plan, true);
     });
 
@@ -2478,7 +2541,7 @@
         await executeCommentsFill(selectedItem, commentsCol, plan, false);
         return;
       }
-      if (!selectedCol) return;
+      if (gradesSafetyBlocked || !selectedCol) return;
       await executeFill(selectedItem, selectedCol, plan, false);
     });
 
@@ -2488,7 +2551,10 @@
 
     shadow.getElementById('btn-mark-already-synced')?.addEventListener('click', async () => {
       if (!selectedItem || !plan) return;
-      const matchedIds = plan.actions.filter((a) => a.educamosRow).map((a) => a.studentId);
+      if (!isCommentsItem && (gradesSafetyBlocked || (plan.counts.blocked || 0) > 0)) return;
+      const matchedIds = plan.actions
+        .filter((a) => a.educamosRow && a.status === 'UNCHANGED')
+        .map((a) => a.studentId);
       uiState.lastFillReport = {
         itemKey: selectedItem.itemKey,
         itemKind: isCommentsItem ? 'COMMENTS' : 'GRADES',
@@ -2500,7 +2566,10 @@
         okCount: matchedIds.length,
         failCount: 0,
         syncedStudentIds: matchedIds,
-        allStudentsSynced: selectedItem.mode === 'FULL' && plan.counts.unmatched === 0,
+        allStudentsSynced:
+          selectedItem.mode === 'FULL' &&
+          plan.counts.unmatched === 0 &&
+          (plan.counts.blocked || 0) === 0,
         isTestOnly: false,
         failedNames: [],
       };
@@ -2558,10 +2627,7 @@
       }
 
       if (prevClass !== nextClass) {
-        const hasQueuedComments = Object.values(uiState.queueItems || {}).some(
-          (it) => it?.itemKind === 'COMMENTS'
-        );
-        uiState.tableSnapshot = await readEducamosTableAsync(false, hasQueuedComments);
+        uiState.tableSnapshot = await readEducamosTableAsync();
         uiState.checkedMapByItem = {};
         uiState.lastFillReport = null;
         render();
