@@ -158,9 +158,66 @@ export interface ClassStudentRowSummary {
   commentsCount: number;
 }
 
+export interface ClassCourseMeta {
+  stage: 'INF' | 'PRI' | 'ESO' | 'BAC' | 'FP' | 'OTHER';
+  levelKey: string;
+  levelLabel: string;
+  levelShortLabel: string;
+  levelOrder: number;
+  /** Normalized section/line key: 'A', 'B', 'C'..., or 'NONE' if no group letter */
+  sectionKey: string;
+  sectionLabel: string;
+  sectionShortLabel: string;
+  groupLetter: string | null;
+}
+
+export interface ClassCollectionSummary {
+  key: string;
+  label: string;
+  shortLabel: string;
+  order: number;
+  classes: ClassAnalytics[];
+  totalClasses: number;
+  totalStudents: number;
+  totalGroups: number;
+  stats: NumericSummaryStats;
+  overallStats: NumericSummaryStats;
+  termEvolution: Array<{
+    termKey: string;
+    label: string;
+    shortLabel: string;
+    mean: number | null;
+    passRate: number | null;
+    count: number;
+  }>;
+  keyCompetences: KeyCompetenceStat[];
+  participationRate: number | null;
+}
+
+export interface CoverCrossFilters {
+  /** Empty = all schools */
+  schools: string[];
+  /** Empty = all levels (e.g. '1_ESO', '2_ESO', '1_BAC') */
+  levels: string[];
+  /** Empty = all sections/lines (e.g. 'A', 'B', 'NONE') */
+  sections: string[];
+  /** Optional quick text filter on class name / subject / tutor / school */
+  search?: string;
+}
+
+export interface FilteredAnalyticsSlice {
+  isFiltered: boolean;
+  filteredClasses: ClassAnalytics[];
+  summary: ClassCollectionSummary;
+  schools: SchoolAnalytics[];
+  levels: ClassCollectionSummary[];
+  sections: ClassCollectionSummary[];
+}
+
 export interface ClassAnalytics {
   book: ClassBook;
   school: string;
+  courseMeta: ClassCourseMeta;
   activeStudentsCount: number;
   hiddenStudentsCount: number;
   groupsCount: number;
@@ -182,6 +239,7 @@ export interface ClassAnalytics {
 export interface SchoolAnalytics {
   school: string;
   classes: ClassAnalytics[];
+  levels: ClassCollectionSummary[];
   totalClasses: number;
   totalStudents: number;
   totalGroups: number;
@@ -203,8 +261,12 @@ export interface GlobalAnalytics {
   selectedTermKey: string;
   schoolFilter: string; // 'ALL' or school name
   availableSchools: string[];
+  availableLevels: Array<{ key: string; label: string; shortLabel: string; order: number }>;
+  availableSections: Array<{ key: string; label: string; shortLabel: string }>;
   availableTerms: TermOption[];
   schools: SchoolAnalytics[];
+  levels: ClassCollectionSummary[];
+  sections: ClassCollectionSummary[];
   classes: ClassAnalytics[];
   totalSchools: number;
   totalClasses: number;
@@ -324,6 +386,130 @@ export function normalizeTextForMatch(raw?: string | null): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+/**
+ * Extracts academic level (e.g. 1.º ESO, 2.º ESO, 1.º Bachillerato) and class group/line letter
+ * (A, B, C...) from a class book title, avoiding false matches with school suffixes like "- M - Ed" or "- R - Ed".
+ */
+export function parseClassCourseMeta(bookName?: string | null): ClassCourseMeta {
+  const raw = (bookName ?? '').trim();
+  const norm = normalizeTextForMatch(raw);
+
+  const extractGroupLetter = (tail: string): string | null => {
+    const cleanTail = tail.trim();
+    if (!cleanTail) return null;
+    // Match optional separator (-, –, ·, /, space) followed by a single group letter A-H
+    // Not followed by another letter (so "Ed" or "Manises" won't match)
+    const m = /^(?:[-–·/,:\s]+)?(?:grupo\s+)?([a-h])(?:\b|[\s\-–·/,.)]|$)/i.exec(cleanTail);
+    return m ? m[1].toUpperCase() : null;
+  };
+
+  const makeSection = (letter: string | null) =>
+    letter
+      ? {
+          sectionKey: letter,
+          sectionLabel: `Grupo ${letter}`,
+          sectionShortLabel: letter,
+          groupLetter: letter,
+        }
+      : {
+          sectionKey: 'NONE',
+          sectionLabel: 'Sin letra',
+          sectionShortLabel: 'Único',
+          groupLetter: null,
+        };
+
+  // 1. ESO (1º - 4º ESO)
+  const esoMatch = /\b([1-4])(?:\.?[ºoaª°])?\s*(?:de\s*)?eso\b(.*)$/i.exec(norm);
+  if (esoMatch) {
+    const gradeNum = Number(esoMatch[1]);
+    const letter = extractGroupLetter(esoMatch[2] ?? '');
+    return {
+      stage: 'ESO',
+      levelKey: `${gradeNum}_ESO`,
+      levelLabel: `${gradeNum}.º ESO`,
+      levelShortLabel: `${gradeNum}º ESO`,
+      levelOrder: 300 + gradeNum * 10,
+      ...makeSection(letter),
+    };
+  }
+
+  // 2. Bachillerato (1º - 2º BAC / BACH / BTO / BACHILLERATO)
+  const bacMatch = /\b([1-2])(?:\.?[ºoaª°])?\s*(?:de\s*)?(?:bachillerato|bach|bac|bto)\b(.*)$/i.exec(
+    norm
+  );
+  if (bacMatch) {
+    const gradeNum = Number(bacMatch[1]);
+    const letter = extractGroupLetter(bacMatch[2] ?? '');
+    return {
+      stage: 'BAC',
+      levelKey: `${gradeNum}_BAC`,
+      levelLabel: `${gradeNum}.º Bachillerato`,
+      levelShortLabel: `${gradeNum}º BAC`,
+      levelOrder: 400 + gradeNum * 10,
+      ...makeSection(letter),
+    };
+  }
+
+  // 3. Primaria (1º - 6º Primaria / EP)
+  const priMatch = /\b([1-6])(?:\.?[ºoaª°])?\s*(?:de\s*)?(?:primaria|ep)\b(.*)$/i.exec(norm);
+  if (priMatch) {
+    const gradeNum = Number(priMatch[1]);
+    const letter = extractGroupLetter(priMatch[2] ?? '');
+    return {
+      stage: 'PRI',
+      levelKey: `${gradeNum}_PRI`,
+      levelLabel: `${gradeNum}.º Primaria`,
+      levelShortLabel: `${gradeNum}º PRI`,
+      levelOrder: 200 + gradeNum * 10,
+      ...makeSection(letter),
+    };
+  }
+
+  // 4. Infantil (3-5 años / 1º-3º Infantil / EI)
+  const infMatch = /\b([1-5])(?:\.?[ºoaª°])?\s*(?:anos\s*)?(?:de\s*)?(?:infantil|ei)\b(.*)$/i.exec(
+    norm
+  );
+  if (infMatch) {
+    const gradeNum = Number(infMatch[1]);
+    const letter = extractGroupLetter(infMatch[2] ?? '');
+    return {
+      stage: 'INF',
+      levelKey: `${gradeNum}_INF`,
+      levelLabel: `${gradeNum}.º Infantil`,
+      levelShortLabel: `${gradeNum}º INF`,
+      levelOrder: 100 + gradeNum * 10,
+      ...makeSection(letter),
+    };
+  }
+
+  // 5. FP / Ciclos
+  const fpMatch = /\b([1-2])(?:\.?[ºoaª°])?\s*(?:fp|cfgm|cfgs|fpb|ciclo)\b(.*)$/i.exec(norm);
+  if (fpMatch) {
+    const gradeNum = Number(fpMatch[1]);
+    const letter = extractGroupLetter(fpMatch[2] ?? '');
+    return {
+      stage: 'FP',
+      levelKey: `${gradeNum}_FP`,
+      levelLabel: `${gradeNum}.º FP`,
+      levelShortLabel: `${gradeNum}º FP`,
+      levelOrder: 500 + gradeNum * 10,
+      ...makeSection(letter),
+    };
+  }
+
+  // Fallback: detect standalone trailing letter A-H if present
+  const fallbackLetterMatch = /(?:\s|[-–·/])([a-h])$/i.exec(norm);
+  const fallbackLetter = fallbackLetterMatch ? fallbackLetterMatch[1].toUpperCase() : null;
+  return {
+    stage: 'OTHER',
+    levelKey: 'OTHER',
+    levelLabel: 'Otros niveles',
+    levelShortLabel: 'Otros',
+    levelOrder: 900,
+    ...makeSection(fallbackLetter),
+  };
 }
 
 export function normalizeTermMeta(tabTitle: string): TermOption {
@@ -1099,6 +1285,7 @@ export function computeClassAnalytics(
   return {
     book,
     school: getBookSchoolLabel(book),
+    courseMeta: parseClassCourseMeta(book.name),
     activeStudentsCount: activeStudents.length,
     hiddenStudentsCount,
     groupsCount: groupStats.length,
@@ -1215,6 +1402,208 @@ function aggregateParticipationRate(classes: ClassAnalytics[]): number | null {
   return expected > 0 ? roundTo((completed / expected) * 100, 1) : null;
 }
 
+export function summarizeClassCollection(
+  key: string,
+  label: string,
+  shortLabel: string,
+  order: number,
+  classes: ClassAnalytics[],
+  availableTerms: TermOption[],
+  kcCatalog: LomloeKeyCompetenceDef[]
+): ClassCollectionSummary {
+  return {
+    key,
+    label,
+    shortLabel,
+    order,
+    classes,
+    totalClasses: classes.length,
+    totalStudents: classes.reduce((sum, c) => sum + c.activeStudentsCount, 0),
+    totalGroups: classes.reduce((sum, c) => sum + c.groupsCount, 0),
+    stats: aggregateClassesGrades(classes),
+    overallStats: aggregateClassesGrades(classes, true),
+    termEvolution: aggregateTermEvolution(classes, availableTerms),
+    keyCompetences: aggregateKeyCompetences(classes, kcCatalog),
+    participationRate: aggregateParticipationRate(classes),
+  };
+}
+
+export function groupClassesByLevel(
+  classes: ClassAnalytics[],
+  availableTerms: TermOption[],
+  kcCatalog: LomloeKeyCompetenceDef[]
+): ClassCollectionSummary[] {
+  const byLevel = new Map<
+    string,
+    { label: string; shortLabel: string; order: number; list: ClassAnalytics[] }
+  >();
+  for (const ca of classes) {
+    const meta = ca.courseMeta;
+    const existing = byLevel.get(meta.levelKey);
+    if (existing) {
+      existing.list.push(ca);
+    } else {
+      byLevel.set(meta.levelKey, {
+        label: meta.levelLabel,
+        shortLabel: meta.levelShortLabel,
+        order: meta.levelOrder,
+        list: [ca],
+      });
+    }
+  }
+  return [...byLevel.entries()]
+    .sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label, 'es'))
+    .map(([key, info]) =>
+      summarizeClassCollection(
+        key,
+        info.label,
+        info.shortLabel,
+        info.order,
+        info.list,
+        availableTerms,
+        kcCatalog
+      )
+    );
+}
+
+export function groupClassesBySection(
+  classes: ClassAnalytics[],
+  availableTerms: TermOption[],
+  kcCatalog: LomloeKeyCompetenceDef[]
+): ClassCollectionSummary[] {
+  const bySection = new Map<
+    string,
+    { label: string; shortLabel: string; order: number; list: ClassAnalytics[] }
+  >();
+  for (const ca of classes) {
+    const meta = ca.courseMeta;
+    const order =
+      meta.sectionKey === 'NONE' ? 999 : meta.sectionKey.charCodeAt(0) - 64;
+    const existing = bySection.get(meta.sectionKey);
+    if (existing) {
+      existing.list.push(ca);
+    } else {
+      bySection.set(meta.sectionKey, {
+        label: meta.sectionLabel,
+        shortLabel: meta.sectionShortLabel,
+        order,
+        list: [ca],
+      });
+    }
+  }
+  return [...bySection.entries()]
+    .sort((a, b) => a[1].order - b[1].order || a[1].label.localeCompare(b[1].label, 'es'))
+    .map(([key, info]) =>
+      summarizeClassCollection(
+        key,
+        info.label,
+        info.shortLabel,
+        info.order,
+        info.list,
+        availableTerms,
+        kcCatalog
+      )
+    );
+}
+
+export function groupClassesBySchool(
+  classes: ClassAnalytics[],
+  availableTerms: TermOption[],
+  kcCatalog: LomloeKeyCompetenceDef[]
+): SchoolAnalytics[] {
+  const bySchool = new Map<string, ClassAnalytics[]>();
+  for (const ca of classes) {
+    const arr = bySchool.get(ca.school) ?? [];
+    arr.push(ca);
+    bySchool.set(ca.school, arr);
+  }
+  const orderedSchools = sortSchoolNames([...bySchool.keys()]);
+  return orderedSchools.map((school) => {
+    const list = bySchool.get(school) ?? [];
+    return {
+      school,
+      classes: list,
+      levels: groupClassesByLevel(list, availableTerms, kcCatalog),
+      totalClasses: list.length,
+      totalStudents: list.reduce((sum, c) => sum + c.activeStudentsCount, 0),
+      totalGroups: list.reduce((sum, c) => sum + c.groupsCount, 0),
+      stats: aggregateClassesGrades(list),
+      overallStats: aggregateClassesGrades(list, true),
+      termEvolution: aggregateTermEvolution(list, availableTerms),
+      keyCompetences: aggregateKeyCompetences(list, kcCatalog),
+      participationRate: aggregateParticipationRate(list),
+    };
+  });
+}
+
+/**
+ * Pure, read-only cross-filter aggregator over already-computed GlobalAnalytics.
+ * Supports arbitrary multi-select combinations of Schools × Levels × Group Lines (A/B/...) × Search.
+ */
+export function computeFilteredAnalyticsSlice(
+  allAnalytics: GlobalAnalytics,
+  filters: CoverCrossFilters,
+  workspace: GradebookWorkspace
+): FilteredAnalyticsSlice {
+  const kcCatalog = getKeyCompetencesCatalog(workspace);
+  const schoolSet = new Set(filters.schools);
+  const levelSet = new Set(filters.levels);
+  const sectionSet = new Set(filters.sections);
+  const query = normalizeTextForMatch(filters.search);
+
+  const isFiltered =
+    schoolSet.size > 0 || levelSet.size > 0 || sectionSet.size > 0 || query.length > 0;
+
+  const filteredClasses = !isFiltered
+    ? allAnalytics.classes
+    : allAnalytics.classes.filter((ca) => {
+        if (schoolSet.size > 0 && !schoolSet.has(ca.school)) return false;
+        if (levelSet.size > 0 && !levelSet.has(ca.courseMeta.levelKey)) return false;
+        if (sectionSet.size > 0 && !sectionSet.has(ca.courseMeta.sectionKey)) return false;
+        if (query) {
+          const hay = normalizeTextForMatch(
+            `${ca.book.name} ${ca.book.subject} ${ca.book.tutor ?? ''} ${ca.school} ${ca.courseMeta.levelLabel} ${ca.courseMeta.sectionLabel}`
+          );
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      });
+
+  const schools = groupClassesBySchool(
+    filteredClasses,
+    allAnalytics.availableTerms,
+    kcCatalog
+  );
+  const levels = groupClassesByLevel(
+    filteredClasses,
+    allAnalytics.availableTerms,
+    kcCatalog
+  );
+  const sections = groupClassesBySection(
+    filteredClasses,
+    allAnalytics.availableTerms,
+    kcCatalog
+  );
+  const summary = summarizeClassCollection(
+    'FILTERED',
+    isFiltered ? 'Selección filtrada' : 'Todos los centros',
+    isFiltered ? 'Filtro' : 'Global',
+    0,
+    filteredClasses,
+    allAnalytics.availableTerms,
+    kcCatalog
+  );
+
+  return {
+    isFiltered,
+    filteredClasses,
+    summary,
+    schools,
+    levels,
+    sections,
+  };
+}
+
 export function computeGlobalAnalytics(
   workspace: GradebookWorkspace,
   termKey = 'ALL',
@@ -1246,36 +1635,29 @@ export function computeGlobalAnalytics(
     computeClassAnalytics(book, workspace, termKey)
   );
 
-  const bySchool = new Map<string, ClassAnalytics[]>();
-  for (const ca of classAnalytics) {
-    const arr = bySchool.get(ca.school) ?? [];
-    arr.push(ca);
-    bySchool.set(ca.school, arr);
-  }
-
-  const orderedSchools = sortSchoolNames([...bySchool.keys()]);
-  const schools: SchoolAnalytics[] = orderedSchools.map((school) => {
-    const list = bySchool.get(school) ?? [];
-    return {
-      school,
-      classes: list,
-      totalClasses: list.length,
-      totalStudents: list.reduce((sum, c) => sum + c.activeStudentsCount, 0),
-      totalGroups: list.reduce((sum, c) => sum + c.groupsCount, 0),
-      stats: aggregateClassesGrades(list),
-      overallStats: aggregateClassesGrades(list, true),
-      termEvolution: aggregateTermEvolution(list, availableTerms),
-      keyCompetences: aggregateKeyCompetences(list, kcCatalog),
-      participationRate: aggregateParticipationRate(list),
-    };
-  });
+  const schools = groupClassesBySchool(classAnalytics, availableTerms, kcCatalog);
+  const levels = groupClassesByLevel(classAnalytics, availableTerms, kcCatalog);
+  const sections = groupClassesBySection(classAnalytics, availableTerms, kcCatalog);
 
   return {
     selectedTermKey: termKey,
     schoolFilter,
     availableSchools: allSchoolNames,
+    availableLevels: levels.map((l) => ({
+      key: l.key,
+      label: l.label,
+      shortLabel: l.shortLabel,
+      order: l.order,
+    })),
+    availableSections: sections.map((s) => ({
+      key: s.key,
+      label: s.label,
+      shortLabel: s.shortLabel,
+    })),
     availableTerms,
     schools,
+    levels,
+    sections,
     classes: classAnalytics,
     totalSchools: schools.length,
     totalClasses: classAnalytics.length,
