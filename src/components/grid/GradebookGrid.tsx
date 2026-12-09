@@ -1191,6 +1191,78 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     () => JSON.stringify(effectiveStudentFilter),
     [effectiveStudentFilter]
   );
+
+  // Persist & restore exact scrollTop + scrollLeft per (bookId, tabId) across view switches & reloads
+  const gridScrollKey =
+    activeBook && activeTab ? `${activeBook.id}::${activeTab.id}` : null;
+  const isRestoringGridScrollRef = useRef(true);
+
+  const readSavedGridScroll = (key: string): { top: number; left: number } | null => {
+    try {
+      const raw = localStorage.getItem('cuaderno_grid_scroll_v1');
+      if (!raw) return null;
+      const map = JSON.parse(raw);
+      const entry = map && typeof map === 'object' ? map[key] : null;
+      if (
+        entry &&
+        typeof entry.top === 'number' &&
+        typeof entry.left === 'number' &&
+        Number.isFinite(entry.top) &&
+        Number.isFinite(entry.left)
+      ) {
+        return { top: Math.max(0, entry.top), left: Math.max(0, entry.left) };
+      }
+    } catch {
+      // ignore storage read errors
+    }
+    return null;
+  };
+
+  const writeSavedGridScroll = (key: string, top: number, left: number) => {
+    try {
+      const raw = localStorage.getItem('cuaderno_grid_scroll_v1');
+      const map: Record<string, { top: number; left: number }> =
+        raw ? (JSON.parse(raw) ?? {}) : {};
+      map[key] = {
+        top: Math.max(0, Math.round(top)),
+        left: Math.max(0, Math.round(left)),
+      };
+      localStorage.setItem('cuaderno_grid_scroll_v1', JSON.stringify(map));
+    } catch {
+      // ignore storage write errors
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (!gridScrollKey) {
+      isRestoringGridScrollRef.current = false;
+      return;
+    }
+    isRestoringGridScrollRef.current = true;
+    const saved = readSavedGridScroll(gridScrollKey);
+    const applySaved = () => {
+      const el = wrapperRef.current;
+      if (!el) return;
+      el.scrollTop = saved?.top ?? 0;
+      el.scrollLeft = saved?.left ?? 0;
+    };
+
+    applySaved();
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      applySaved();
+      raf2 = requestAnimationFrame(() => {
+        applySaved();
+        isRestoringGridScrollRef.current = false;
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+    };
+  }, [gridScrollKey]);
+
   useLayoutEffect(() => {
     const prev = prevSearchAndFilterRef.current;
     prevSearchAndFilterRef.current = {
@@ -5181,7 +5253,15 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         tabIndex={0}
         role="region"
         aria-label={`Cuaderno: ${activeBook.name} - ${activeTab.title}`}
-        onScroll={clearCellTooltip}
+        onScroll={(e) => {
+          clearCellTooltip();
+          if (isRestoringGridScrollRef.current || !gridScrollKey) return;
+          writeSavedGridScroll(
+            gridScrollKey,
+            e.currentTarget.scrollTop,
+            e.currentTarget.scrollLeft
+          );
+        }}
         onDragOver={(e) => {
           if (dragItem) {
             e.preventDefault();
