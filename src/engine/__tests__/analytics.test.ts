@@ -44,10 +44,13 @@ describe('analytics engine', () => {
     expect(global.totalClasses).toBe(ws.classes.length);
     expect(global.totalStudents).toBeGreaterThan(0);
     expect(global.stats.mean).not.toBeNull();
+    expect(global.overallStats.mean).not.toBeNull();
+    expect(global.schools[0].overallStats.mean).not.toBeNull();
     expect(global.keyCompetences).toHaveLength(8);
 
     const firstClass = ws.classes[0];
     const clsAnalytics = computeClassAnalytics(firstClass, ws, 'TERM_1');
+    expect(clsAnalytics.overallStats.mean).not.toBeNull();
     expect(clsAnalytics.activeStudentsCount).toBe(firstClass.students.length);
     expect(clsAnalytics.instruments.length).toBeGreaterThan(0);
     expect(clsAnalytics.termSummaries.length).toBe(firstClass.tabs.length);

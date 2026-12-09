@@ -147,6 +147,7 @@ export interface ClassStudentRowSummary {
   student: StudentEntity;
   groupName: string | null;
   grade: number | null;
+  overallGrade: number | null;
   termGrades: Record<string, number | null>;
   submissionRate: number | null;
   npCount: number;
@@ -166,6 +167,8 @@ export interface ClassAnalytics {
   selectedTermKey: string;
   selectedTabs: TabEntity[];
   stats: NumericSummaryStats;
+  /** Course-wide overall stats across all evaluations (independent of selectedTermKey) */
+  overallStats: NumericSummaryStats;
   termSummaries: ClassTermSummary[];
   lomloe: ClassLomloeAnalytics;
   instruments: InstrumentStat[];
@@ -183,6 +186,7 @@ export interface SchoolAnalytics {
   totalStudents: number;
   totalGroups: number;
   stats: NumericSummaryStats;
+  overallStats: NumericSummaryStats;
   termEvolution: Array<{
     termKey: string;
     label: string;
@@ -207,6 +211,7 @@ export interface GlobalAnalytics {
   totalStudents: number;
   totalGroups: number;
   stats: NumericSummaryStats;
+  overallStats: NumericSummaryStats;
   termEvolution: Array<{
     termKey: string;
     label: string;
@@ -712,32 +717,38 @@ export function computeClassAnalytics(
     });
   }
 
-  // Resolve each student's overall grade for the selected termKey
+  // Resolve each student's course-wide overall grade (always computed)
+  const studentCourseOverallGrade = new Map<string, number | null>();
+  const finalSummary = termSummaries.find(
+    (t) => t.termKey === 'TERM_FINAL' && t.stats.count > 0
+  );
+  const nonFinalTabs = allTabs.filter((t) => normalizeTermMeta(t.title).key !== 'TERM_FINAL');
+  const overallSourceTabs = nonFinalTabs.length > 0 ? nonFinalTabs : allTabs;
+
+  for (const st of activeStudents) {
+    if (finalSummary) {
+      const fg = studentGradesByTabId.get(finalSummary.tabId)?.get(st.id) ?? null;
+      if (fg !== null) {
+        studentCourseOverallGrade.set(st.id, fg);
+        continue;
+      }
+    }
+    const vals: number[] = [];
+    for (const tab of overallSourceTabs) {
+      const g = studentGradesByTabId.get(tab.id)?.get(st.id) ?? null;
+      if (g !== null) vals.push(g);
+    }
+    studentCourseOverallGrade.set(
+      st.id,
+      vals.length > 0 ? roundTo(vals.reduce((a, b) => a + b, 0) / vals.length, 2) : null
+    );
+  }
+
+  // Resolve each student's grade for the selected termKey
   const studentOverallGrade = new Map<string, number | null>();
   if (termKey === 'ALL') {
-    const finalSummary = termSummaries.find(
-      (t) => t.termKey === 'TERM_FINAL' && t.stats.count > 0
-    );
-    const nonFinalTabs = allTabs.filter((t) => normalizeTermMeta(t.title).key !== 'TERM_FINAL');
-    const sourceTabs = nonFinalTabs.length > 0 ? nonFinalTabs : allTabs;
-
     for (const st of activeStudents) {
-      if (finalSummary) {
-        const fg = studentGradesByTabId.get(finalSummary.tabId)?.get(st.id) ?? null;
-        if (fg !== null) {
-          studentOverallGrade.set(st.id, fg);
-          continue;
-        }
-      }
-      const vals: number[] = [];
-      for (const tab of sourceTabs) {
-        const g = studentGradesByTabId.get(tab.id)?.get(st.id) ?? null;
-        if (g !== null) vals.push(g);
-      }
-      studentOverallGrade.set(
-        st.id,
-        vals.length > 0 ? roundTo(vals.reduce((a, b) => a + b, 0) / vals.length, 2) : null
-      );
+      studentOverallGrade.set(st.id, studentCourseOverallGrade.get(st.id) ?? null);
     }
   } else {
     for (const st of activeStudents) {
@@ -757,6 +768,11 @@ export function computeClassAnalytics(
     .map((s) => studentOverallGrade.get(s.id) ?? null)
     .filter((v): v is number => v !== null);
   const stats = computeNumericSummaryStats(mainGrades, passThreshold);
+
+  const courseOverallGrades = activeStudents
+    .map((s) => studentCourseOverallGrade.get(s.id) ?? null)
+    .filter((v): v is number => v !== null);
+  const overallStats = computeNumericSummaryStats(courseOverallGrades, passThreshold);
 
   // LOMLOE analytics across selectedTabs
   const kcAcc = new Map<string, number[]>();
@@ -1021,6 +1037,7 @@ export function computeClassAnalytics(
       student: st,
       groupName,
       grade: studentOverallGrade.get(st.id) ?? null,
+      overallGrade: studentCourseOverallGrade.get(st.id) ?? null,
       termGrades,
       submissionRate: stExpected > 0 ? roundTo((stCompleted / stExpected) * 100, 1) : null,
       npCount: stNP,
@@ -1088,6 +1105,7 @@ export function computeClassAnalytics(
     selectedTermKey: termKey,
     selectedTabs,
     stats,
+    overallStats,
     termSummaries,
     lomloe,
     instruments,
@@ -1172,11 +1190,15 @@ function aggregateTermEvolution(
   });
 }
 
-function aggregateClassesGrades(classes: ClassAnalytics[]): NumericSummaryStats {
+function aggregateClassesGrades(
+  classes: ClassAnalytics[],
+  useOverall = false
+): NumericSummaryStats {
   const allGrades: number[] = [];
   for (const cls of classes) {
     for (const row of cls.studentRows) {
-      if (row.grade !== null) allGrades.push(row.grade);
+      const g = useOverall ? row.overallGrade : row.grade;
+      if (g !== null) allGrades.push(g);
     }
   }
   const threshold = classes[0]?.book.passThreshold ?? 5;
@@ -1241,6 +1263,7 @@ export function computeGlobalAnalytics(
       totalStudents: list.reduce((sum, c) => sum + c.activeStudentsCount, 0),
       totalGroups: list.reduce((sum, c) => sum + c.groupsCount, 0),
       stats: aggregateClassesGrades(list),
+      overallStats: aggregateClassesGrades(list, true),
       termEvolution: aggregateTermEvolution(list, availableTerms),
       keyCompetences: aggregateKeyCompetences(list, kcCatalog),
       participationRate: aggregateParticipationRate(list),
@@ -1259,6 +1282,7 @@ export function computeGlobalAnalytics(
     totalStudents: classAnalytics.reduce((sum, c) => sum + c.activeStudentsCount, 0),
     totalGroups: classAnalytics.reduce((sum, c) => sum + c.groupsCount, 0),
     stats: aggregateClassesGrades(classAnalytics),
+    overallStats: aggregateClassesGrades(classAnalytics, true),
     termEvolution: aggregateTermEvolution(classAnalytics, availableTerms),
     keyCompetences: aggregateKeyCompetences(classAnalytics, kcCatalog),
     participationRate: aggregateParticipationRate(classAnalytics),
