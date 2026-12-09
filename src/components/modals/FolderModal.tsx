@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Check,
   FileX2,
+  Folder,
   FolderClosed,
   FolderOpen,
   RotateCcw,
@@ -18,7 +19,13 @@ import {
   countEmptyGradesInColumns,
   countFolderOverridesAndNotices,
 } from '../../engine/gradeMath';
-import { getCanonicalItemOrder } from '../../engine/tabLayout';
+import {
+  getCanonicalItemOrder,
+  getFolderAllDescendantColumns,
+  getFolderDirectChildren,
+  getOrderedFolderOptions,
+  getValidParentFolderId,
+} from '../../engine/tabLayout';
 import type { ColorMode, FolderEntity, FolderSummaryMode } from '../../types/gradebook';
 import { Modal } from '../common/Modal';
 import { NumericInput } from '../common/NumericInput';
@@ -53,6 +60,7 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
   } = useGradebook();
 
   const [title, setTitle] = useState('');
+  const [parentFolderId, setParentFolderId] = useState<string>('');
   const [color, setColor] = useState('#FFFFFF');
   const [width, setWidth] = useState(64);
   const [summaryMode, setSummaryMode] = useState<FolderSummaryMode>('ARITHMETIC_MEAN');
@@ -85,25 +93,37 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
     [activeBook, tabId]
   );
 
-  const childCols = useMemo(() => {
+  const directWeightItems = useMemo(() => {
     if (!currentTab || !folder) return [];
-    return currentTab.columns
-      .filter((c) => c.folderId === folder.id)
-      .sort((a, b) => a.orderIndex - b.orderIndex);
+    return getFolderDirectChildren(currentTab, folder.id).filter(
+      (ch) => ch.kind === 'FOLDER' || ch.col.type !== 'TEXT'
+    );
   }, [currentTab, folder]);
+
+  const parentFolderOptions = useMemo(() => {
+    if (!currentTab || !folder) return [];
+    return getOrderedFolderOptions(currentTab, folder.id);
+  }, [currentTab, folder]);
+
+  const currentParentId = useMemo(
+    () => (currentTab && folder ? getValidParentFolderId(currentTab, folder.id) : null),
+    [currentTab, folder]
+  );
 
   const itemOrder = useMemo(
     () => (currentTab ? getCanonicalItemOrder(currentTab) : []),
     [currentTab]
   );
   const folderPos = folder ? itemOrder.indexOf(folder.id) : -1;
+  const canStepLeft = Boolean(currentParentId) || folderPos > 0;
+  const canStepRight = Boolean(currentParentId) || (folderPos >= 0 && folderPos < itemOrder.length - 1);
 
   const editableChildColIds = useMemo(() => {
-    if (!currentTab || currentTab.isLocked) return [];
-    return childCols
+    if (!currentTab || !folder || currentTab.isLocked) return [];
+    return getFolderAllDescendantColumns(currentTab, folder.id)
       .filter((c) => c.type !== 'AVERAGE' && c.type !== 'TEXT' && !c.isLocked)
       .map((c) => c.id);
-  }, [currentTab, childCols]);
+  }, [currentTab, folder]);
 
   const emptyFolderGradeCount = useMemo(() => {
     if (!activeBook || editableChildColIds.length === 0) return 0;
@@ -122,6 +142,7 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
     }
     if (!folder) return;
     setTitle(folder.title);
+    setParentFolderId(currentParentId ?? '');
     setColor(folder.color);
     setWidth(folder.width ?? 80);
     setSummaryMode(folder.summaryMode ?? 'ARITHMETIC_MEAN');
@@ -132,9 +153,11 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
     setPendingConflict(null);
 
     const w: Record<string, number> = {};
-    const eq = childCols.length > 0 ? Number((100 / childCols.length).toFixed(2)) : 100;
-    for (const c of childCols) {
-      w[c.id] = folder.columnWeights?.[c.id] ?? eq;
+    const eq =
+      directWeightItems.length > 0 ? Number((100 / directWeightItems.length).toFixed(2)) : 100;
+    for (const item of directWeightItems) {
+      const id = item.kind === 'COL' ? item.col.id : item.folder.id;
+      w[id] = folder.columnWeights?.[id] ?? eq;
     }
     setWeights(w);
 
@@ -148,25 +171,32 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
   if (!folder || !activeBook) return null;
 
   const autoEqualize = () => {
-    if (childCols.length === 0) return;
-    const eq = Number((100 / childCols.length).toFixed(2));
+    if (directWeightItems.length === 0) return;
+    const eq = Number((100 / directWeightItems.length).toFixed(2));
     const next: Record<string, number> = {};
     let sum = 0;
-    childCols.forEach((c, i) => {
-      if (i === childCols.length - 1) {
-        next[c.id] = Number((100 - sum).toFixed(2));
+    directWeightItems.forEach((item, i) => {
+      const id = item.kind === 'COL' ? item.col.id : item.folder.id;
+      if (i === directWeightItems.length - 1) {
+        next[id] = Number((100 - sum).toFixed(2));
       } else {
-        next[c.id] = eq;
+        next[id] = eq;
         sum += eq;
       }
     });
     setWeights(next);
   };
 
+  const totalWeightsSum = directWeightItems.reduce((acc, item) => {
+    const id = item.kind === 'COL' ? item.col.id : item.folder.id;
+    return acc + (weights[id] ?? 0);
+  }, 0);
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     updateFolder(tabId, folder.id, {
       title: title.trim() || folder.title,
+      parentFolderId: parentFolderId || null,
       color,
       width: Math.max(38, Math.min(280, Number(width) || 64)),
       summaryMode,
@@ -270,6 +300,24 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
           </div>
 
           <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Ubicación (carpeta contenedora)
+            </label>
+            <select
+              value={parentFolderId}
+              onChange={(e) => setParentFolderId(e.target.value)}
+              className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-medium"
+            >
+              <option value="">Nivel superior (sin carpeta padre)</option>
+              {parentFolderOptions.map((opt) => (
+                <option key={opt.folder.id} value={opt.folder.id}>
+                  Dentro de: {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
             <label className="block font-semibold text-slate-700 mb-1.5">Color de carpeta</label>
             <div className="flex flex-wrap items-center gap-2">
               {PASTEL_SWATCHES.map((sw) => (
@@ -318,10 +366,21 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
 
           {summaryMode === 'WEIGHTED_MEAN' && (
             <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-800 flex items-center gap-1.5">
                   <Scale className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Pesos de columnas (%)</span>
+                  <span>Pesos de elementos directos (%)</span>
+                  {directWeightItems.length > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
+                        Math.abs(totalWeightsSum - 100) < 0.05
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      Total: {Number(totalWeightsSum.toFixed(2))}%
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -331,35 +390,48 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
                   Media aritmética automática
                 </button>
               </div>
-              {childCols.length === 0 ? (
+              {directWeightItems.length === 0 ? (
                 <p className="text-slate-500">
-                  Arrastra columnas dentro de esta carpeta para ponderarlas.
+                  Arrastra columnas o subcarpetas dentro de esta carpeta para ponderarlas.
                 </p>
               ) : (
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                  {childCols.map((c) => (
-                    <div
-                      key={c.id}
-                      className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200"
-                    >
-                      <span className="truncate font-medium text-slate-800">{c.title}</span>
-                      <div className="flex items-center gap-1">
-                        <NumericInput
-                          min={0}
-                          value={weights[c.id] ?? 0}
-                          aria-label={`Peso porcentual de ${c.title}`}
-                          onChange={(val) =>
-                            setWeights((prev) => ({
-                              ...prev,
-                              [c.id]: val,
-                            }))
-                          }
-                          className="w-16 border border-slate-300 rounded px-2 py-1 text-right font-semibold tabular-nums"
-                        />
-                        <span>%</span>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {directWeightItems.map((item) => {
+                    const id = item.kind === 'COL' ? item.col.id : item.folder.id;
+                    const itemTitle = item.kind === 'COL' ? item.col.title : item.folder.title;
+                    const isSub = item.kind === 'FOLDER';
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200"
+                      >
+                        <span className="truncate font-medium text-slate-800 flex items-center gap-1.5 min-w-0">
+                          {isSub && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-bold shrink-0">
+                              <Folder className="w-3 h-3" aria-hidden="true" />
+                              <span>Subcarpeta</span>
+                            </span>
+                          )}
+                          <span className="truncate">{itemTitle}</span>
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <NumericInput
+                            min={0}
+                            value={weights[id] ?? 0}
+                            aria-label={`Peso porcentual de ${itemTitle}`}
+                            onChange={(val) =>
+                              setWeights((prev) => ({
+                                ...prev,
+                                [id]: val,
+                              }))
+                            }
+                            className="w-16 border border-slate-300 rounded px-2 py-1 text-right font-semibold tabular-nums"
+                          />
+                          <span>%</span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -422,7 +494,7 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
               <span className="font-semibold text-slate-600">Mover carpeta:</span>
               <button
                 type="button"
-                disabled={folderPos <= 0}
+                disabled={!canStepLeft}
                 onClick={() => stepFolder(tabId, folder.id, 'LEFT')}
                 className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1"
               >
@@ -431,7 +503,7 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
               </button>
               <button
                 type="button"
-                disabled={folderPos < 0 || folderPos >= itemOrder.length - 1}
+                disabled={!canStepRight}
                 onClick={() => stepFolder(tabId, folder.id, 'RIGHT')}
                 className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1"
               >

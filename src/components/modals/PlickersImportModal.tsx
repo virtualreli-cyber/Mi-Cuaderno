@@ -18,6 +18,7 @@ import {
   type ParsedPlickersCsv,
   type PlickersScoreMode,
 } from '../../engine/plickersParser';
+import { getOrderedFolderOptions } from '../../engine/tabLayout';
 import { Modal } from '../common/Modal';
 
 interface PlickersImportModalProps {
@@ -500,9 +501,9 @@ export const PlickersImportModal: React.FC<PlickersImportModalProps> = ({ open, 
                       className="h-8 px-2.5 rounded-xl border border-slate-300 bg-white text-slate-700"
                     >
                       <option value="">Sin carpeta (columna suelta)</option>
-                      {(targetTab?.folders ?? []).map((f) => (
-                        <option key={f.id} value={f.id}>
-                          Carpeta: {f.title}
+                      {(targetTab ? getOrderedFolderOptions(targetTab) : []).map((opt) => (
+                        <option key={opt.folder.id} value={opt.folder.id}>
+                          Carpeta: {opt.label}
                         </option>
                       ))}
                     </select>

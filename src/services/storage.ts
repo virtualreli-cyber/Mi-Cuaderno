@@ -240,18 +240,49 @@ function hydrateBook(
       orderIndex: typeof t.orderIndex === 'number' ? t.orderIndex : tIdx,
       isLocked: Boolean(t.isLocked),
       itemOrder: t.itemOrder ? toArray<string>(t.itemOrder) : undefined,
-      folders: toArray<ClassBook['tabs'][number]['folders'][number]>(t.folders).map((f, fIdx) => ({
-        ...f,
-        width: typeof f.width === 'number' ? f.width : undefined,
-        orderIndex: typeof f.orderIndex === 'number' ? f.orderIndex : fIdx,
-        isCollapsed: Boolean(f.isCollapsed),
-        summaryMode: f.summaryMode ?? 'ARITHMETIC_MEAN',
-        ignoreEmpty: f.ignoreEmpty ?? true,
-        columnWeights: f.columnWeights ?? undefined,
-        colorMode: f.colorMode ?? undefined,
-        summaryRowOverrides: f.summaryRowOverrides ?? undefined,
-        groupSummaryRowOverrides: f.groupSummaryRowOverrides ?? undefined,
-      })),
+      folders: (() => {
+        const rawFolders = toArray<ClassBook['tabs'][number]['folders'][number]>(t.folders);
+        const validFolderIds = new Set(rawFolders.map((f) => f.id));
+        const rawParentMap = new Map<string, string | null>();
+        for (const f of rawFolders) {
+          const p =
+            typeof f.parentFolderId === 'string' &&
+            f.parentFolderId !== f.id &&
+            validFolderIds.has(f.parentFolderId)
+              ? f.parentFolderId
+              : null;
+          rawParentMap.set(f.id, p);
+        }
+        // Break any hypothetical parent cycles so hydration is always acyclic
+        const resolveAcyclicParent = (id: string): string | undefined => {
+          const direct = rawParentMap.get(id) ?? null;
+          if (!direct) return undefined;
+          const seen = new Set<string>([id]);
+          let cur: string | null = direct;
+          while (cur) {
+            if (seen.has(cur)) return undefined;
+            seen.add(cur);
+            cur = rawParentMap.get(cur) ?? null;
+          }
+          return direct;
+        };
+        return rawFolders.map((f, fIdx) => {
+          const safeParent = resolveAcyclicParent(f.id);
+          return {
+            ...f,
+            ...(safeParent ? { parentFolderId: safeParent } : { parentFolderId: undefined }),
+            width: typeof f.width === 'number' ? f.width : undefined,
+            orderIndex: typeof f.orderIndex === 'number' ? f.orderIndex : fIdx,
+            isCollapsed: Boolean(f.isCollapsed),
+            summaryMode: f.summaryMode ?? 'ARITHMETIC_MEAN',
+            ignoreEmpty: f.ignoreEmpty ?? true,
+            columnWeights: f.columnWeights ?? undefined,
+            colorMode: f.colorMode ?? undefined,
+            summaryRowOverrides: f.summaryRowOverrides ?? undefined,
+            groupSummaryRowOverrides: f.groupSummaryRowOverrides ?? undefined,
+          };
+        });
+      })(),
       columns: toArray<ClassBook['tabs'][number]['columns'][number]>(t.columns).map((c, cIdx) => ({
         ...c,
         folderId: c.folderId ?? null,

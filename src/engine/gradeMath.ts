@@ -460,16 +460,48 @@ export function recalculateBook(book: ClassBook, rubrics: RubricEntity[]): Class
   const colMap = new Map(allCols.map((c) => [c.id, c]));
   const rubricMap = new Map(rubrics.map((r) => [r.id, r]));
 
-  // Map every folder ID to its folder entity & ordered child columns so AVERAGE columns
-  // can reference folders directly (just like iDoceo, without needing redundant folder-mean columns).
-  const folderMap = new Map<string, { folder: FolderEntity; childCols: ColumnEntity[] }>();
+  // Map every folder ID to its folder entity, direct child columns, direct subfolders & depth
+  const folderMap = new Map<
+    string,
+    {
+      folder: FolderEntity;
+      childCols: ColumnEntity[];
+      childFolderIds: string[];
+      depth: number;
+    }
+  >();
   for (const tab of book.tabs ?? []) {
     const tabCols = tab.columns ?? [];
-    for (const folder of tab.folders ?? []) {
+    const tabFolders = tab.folders ?? [];
+    const tabFolderIds = new Set(tabFolders.map((f) => f.id));
+    const tabFolderById = new Map(tabFolders.map((f) => [f.id, f] as const));
+
+    const computeDepth = (fid: string): number => {
+      let d = 0;
+      const seen = new Set<string>([fid]);
+      let cur = tabFolderById.get(fid)?.parentFolderId ?? null;
+      while (cur && tabFolderIds.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        d += 1;
+        cur = tabFolderById.get(cur)?.parentFolderId ?? null;
+      }
+      return d;
+    };
+
+    for (const folder of tabFolders) {
       const childCols = tabCols
         .filter((c) => c.folderId === folder.id)
         .sort((a, b) => a.orderIndex - b.orderIndex);
-      folderMap.set(folder.id, { folder, childCols });
+      const childFolderIds = tabFolders
+        .filter((sf) => sf.parentFolderId === folder.id && sf.id !== folder.id)
+        .sort((a, b) => a.orderIndex - b.orderIndex)
+        .map((sf) => sf.id);
+      folderMap.set(folder.id, {
+        folder,
+        childCols,
+        childFolderIds,
+        depth: computeDepth(folder.id),
+      });
     }
   }
 
@@ -500,42 +532,53 @@ export function recalculateBook(book: ClassBook, rubrics: RubricEntity[]): Class
     }
   }
 
-  // 1b. Reconcile manual overrides on folder summary cells:
+  // 1b. Reconcile manual overrides on folder summary cells (deepest subfolders first so
+  // parent folders see up-to-date child folder values in their source signature):
   // If any upstream grade/formula changed AFTER a manual override, restore the calculated grade
   // automatically and flag `autoRecalcNotice: true` so the cell visually notifies the teacher.
   const liveAfterRubrics: ClassBook = { ...book, cells: nextCells };
-  for (const tab of book.tabs ?? []) {
-    const tabCols = tab.columns ?? [];
-    for (const folder of tab.folders ?? []) {
-      const childCols = tabCols
-        .filter((c) => c.folderId === folder.id)
-        .sort((a, b) => a.orderIndex - b.orderIndex);
-      for (const st of book.students) {
-        const fk = cellKey(st.id, folder.id);
-        const fCell = nextCells[fk];
-        if (!fCell?.manualOverride) continue;
-        const currentSig = computeFolderSourceSignature(folder, childCols, st.id, liveAfterRubrics);
-        if (fCell.manualSourceSignature === undefined) {
-          nextCells[fk] = {
-            ...fCell,
-            manualSourceSignature: currentSig,
-          };
-        } else if (fCell.manualSourceSignature !== currentSig) {
-          nextCells[fk] = {
-            grade: null,
-            comment: fCell.comment ?? '',
-            autoRecalcNotice: true,
-          };
-        }
+  const foldersBottomUp = Array.from(folderMap.values()).sort((a, b) => b.depth - a.depth);
+  for (const { folder, childCols } of foldersBottomUp) {
+    for (const st of book.students) {
+      const fk = cellKey(st.id, folder.id);
+      const fCell = nextCells[fk];
+      if (!fCell?.manualOverride) continue;
+      const currentSig = computeFolderSourceSignature(folder, childCols, st.id, liveAfterRubrics);
+      if (fCell.manualSourceSignature === undefined) {
+        nextCells[fk] = {
+          ...fCell,
+          manualSourceSignature: currentSig,
+        };
+      } else if (fCell.manualSourceSignature !== currentSig) {
+        nextCells[fk] = {
+          grade: null,
+          comment: fCell.comment ?? '',
+          autoRecalcNotice: true,
+        };
       }
     }
   }
 
-  // 2. Topological order for AVERAGE columns (supports both column IDs & folder IDs, with cycle protection)
+  // 2. Topological order for AVERAGE columns (supports column IDs & nested folder IDs, with cycle protection)
   const avgCols = allCols.filter((c) => c.type === 'AVERAGE');
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const orderedAvgCols: ColumnEntity[] = [];
+
+  const visitFolderDeps = (fid: string, seenFolders: Set<string>) => {
+    if (seenFolders.has(fid)) return;
+    seenFolders.add(fid);
+    const depFolder = folderMap.get(fid);
+    if (!depFolder) return;
+    for (const child of depFolder.childCols) {
+      if (child.type === 'AVERAGE') {
+        visit(child.id);
+      }
+    }
+    for (const subId of depFolder.childFolderIds) {
+      visitFolderDeps(subId, seenFolders);
+    }
+  };
 
   const visit = (colId: string) => {
     if (visited.has(colId) || visiting.has(colId)) return;
@@ -545,15 +588,8 @@ export function recalculateBook(book: ClassBook, rubrics: RubricEntity[]): Class
       for (const depId of col.averageConfig.sourceColumnIds) {
         if (colMap.get(depId)?.type === 'AVERAGE') {
           visit(depId);
-        } else {
-          const depFolder = folderMap.get(depId);
-          if (depFolder) {
-            for (const child of depFolder.childCols) {
-              if (child.type === 'AVERAGE') {
-                visit(child.id);
-              }
-            }
-          }
+        } else if (folderMap.has(depId)) {
+          visitFolderDeps(depId, new Set());
         }
       }
     }
@@ -631,9 +667,9 @@ export function recalculateBook(book: ClassBook, rubrics: RubricEntity[]): Class
             }
             continue;
           }
-          const baseChild = srcFolder.childCols[0];
-          const fMin = baseChild ? baseChild.minValue : 0;
-          const fMax = baseChild ? baseChild.maxValue : 10;
+          const scale = getFolderScaleRange(srcFolder.folder, srcFolder.childCols, liveBookView);
+          const fMin = scale.min;
+          const fMax = scale.max;
           const fSpan = fMax - fMin;
           const norm = fSpan > 0 ? (folderVal - fMin) / fSpan : folderVal / 10;
           weightedSum += norm * w;
@@ -870,46 +906,118 @@ export function pruneOrphanAverageSources(book: ClassBook): {
 }
 
 /**
- * Deterministic fingerprint of every child-column grade & folder configuration affecting
- * a student's calculated folder summary. Used to detect upstream changes after a manual override.
+ * Resolves direct child subfolders of `folder.id` (and each subfolder's direct child columns)
+ * from `book.tabs`. Guarded against cycles via `visitedIds`.
+ */
+function getDirectChildSubfolders(
+  folder: FolderEntity,
+  book: ClassBook,
+  visitedIds: Set<string>
+): Array<{ folder: FolderEntity; childCols: ColumnEntity[] }> {
+  for (const tab of book.tabs ?? []) {
+    const tabFolders = tab.folders ?? [];
+    if (!tabFolders.some((f) => f.id === folder.id)) continue;
+    const directSubs = tabFolders
+      .filter((sf) => sf.parentFolderId === folder.id && sf.id !== folder.id && !visitedIds.has(sf.id))
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    if (directSubs.length === 0) return [];
+    const tabCols = tab.columns ?? [];
+    return directSubs.map((sf) => ({
+      folder: sf,
+      childCols: tabCols
+        .filter((c) => c.folderId === sf.id)
+        .sort((a, b) => a.orderIndex - b.orderIndex),
+    }));
+  }
+  return [];
+}
+
+/**
+ * Infers the numeric [min, max] scale for a folder from its first direct gradable column,
+ * or recursively from its first descendant subfolder, defaulting to [0, 10].
+ */
+function getFolderScaleRange(
+  folder: FolderEntity,
+  childCols: ColumnEntity[],
+  book: ClassBook,
+  visitedIds: Set<string> = new Set()
+): { min: number; max: number } {
+  const firstGradable = childCols.find((c) => c.type !== 'TEXT');
+  if (firstGradable) {
+    return { min: firstGradable.minValue, max: firstGradable.maxValue };
+  }
+  const nextVisited = new Set(visitedIds);
+  nextVisited.add(folder.id);
+  const subFolders = getDirectChildSubfolders(folder, book, nextVisited);
+  for (const sub of subFolders) {
+    const subScale = getFolderScaleRange(sub.folder, sub.childCols, book, nextVisited);
+    if (subScale.max > subScale.min) return subScale;
+  }
+  return { min: 0, max: 10 };
+}
+
+/**
+ * Deterministic fingerprint of every direct child column, direct child subfolder, and folder
+ * configuration affecting a student's calculated folder summary. Used to detect upstream
+ * changes after a manual override.
  */
 export function computeFolderSourceSignature(
   folder: FolderEntity,
   childCols: ColumnEntity[],
   studentId: string,
-  book: ClassBook
+  book: ClassBook,
+  visitedIds: Set<string> = new Set()
 ): string {
   const mode = folder.summaryMode ?? 'ARITHMETIC_MEAN';
   const ignoreEmpty = folder.ignoreEmpty ?? true;
   const colParts = childCols
     .filter((c) => c.type !== 'TEXT')
     .map((c) => {
-    const cell = book.cells[cellKey(studentId, c.id)];
-    const g = hasCellNumericGrade(cell) ? cell!.grade : '';
-    const w = folder.columnWeights?.[c.id] ?? '';
-    return `${c.id}:${c.minValue}-${c.maxValue}:${w}:${g}`;
+      const cell = book.cells[cellKey(studentId, c.id)];
+      const g = hasCellNumericGrade(cell) ? cell!.grade : '';
+      const w = folder.columnWeights?.[c.id] ?? '';
+      return `${c.id}:${c.minValue}-${c.maxValue}:${w}:${g}`;
+    });
+
+  const nextVisited = new Set(visitedIds);
+  nextVisited.add(folder.id);
+  const subFolders = getDirectChildSubfolders(folder, book, nextVisited);
+  const subParts = subFolders.map((sub) => {
+    const subVal = computeFolderSummary(sub.folder, sub.childCols, studentId, book, nextVisited);
+    const subScale = getFolderScaleRange(sub.folder, sub.childCols, book, nextVisited);
+    const w = folder.columnWeights?.[sub.folder.id] ?? '';
+    return `fld:${sub.folder.id}:${subScale.min}-${subScale.max}:${w}:${subVal ?? ''}`;
   });
-  return `${mode}|${ignoreEmpty ? 1 : 0}|${colParts.join('|')}`;
+
+  return `${mode}|${ignoreEmpty ? 1 : 0}|${[...colParts, ...subParts].join('|')}`;
 }
 
 /**
  * Pure formula calculation for a folder summary column (ignoring any manual override).
+ * Direct child subfolders are treated as single task items whose value is their own
+ * calculated (or manually overridden) folder summary — never flattening grandchild tasks.
  */
 export function computeFolderFormulaValue(
   folder: FolderEntity,
   childCols: ColumnEntity[],
   studentId: string,
-  book: ClassBook
+  book: ClassBook,
+  visitedIds: Set<string> = new Set()
 ): number | null {
   const ignoreEmpty = folder.ignoreEmpty ?? true;
   const gradableChildren = childCols.filter((c) => c.type !== 'TEXT');
+  const nextVisited = new Set(visitedIds);
+  nextVisited.add(folder.id);
+  const directSubfolders = getDirectChildSubfolders(folder, book, nextVisited);
+
+  const totalDirectCount = gradableChildren.length + directSubfolders.length;
+  const defaultWeight = totalDirectCount > 0 ? 100 / totalDirectCount : 1;
+
   const entries: { val: number; norm: number; weight: number }[] = [];
 
   for (const col of gradableChildren) {
     const cell = book.cells[cellKey(studentId, col.id)];
-    const w =
-      folder.columnWeights?.[col.id] ??
-      (gradableChildren.length > 0 ? 100 / gradableChildren.length : 1);
+    const w = folder.columnWeights?.[col.id] ?? defaultWeight;
     const span = col.maxValue - col.minValue;
 
     if (cell?.grade === null || cell?.grade === undefined || Number.isNaN(cell.grade)) {
@@ -921,6 +1029,23 @@ export function computeFolderFormulaValue(
 
     const norm = span > 0 ? (cell.grade - col.minValue) / span : 0;
     entries.push({ val: cell.grade, norm, weight: Math.max(0, w) });
+  }
+
+  for (const sub of directSubfolders) {
+    const subGrade = computeFolderSummary(sub.folder, sub.childCols, studentId, book, nextVisited);
+    const w = folder.columnWeights?.[sub.folder.id] ?? defaultWeight;
+    const scale = getFolderScaleRange(sub.folder, sub.childCols, book, nextVisited);
+    const span = scale.max - scale.min;
+
+    if (subGrade === null || Number.isNaN(subGrade)) {
+      if (!ignoreEmpty) {
+        entries.push({ val: scale.min, norm: 0, weight: Math.max(0, w) });
+      }
+      continue;
+    }
+
+    const norm = span > 0 ? (subGrade - scale.min) / span : 0;
+    entries.push({ val: subGrade, norm, weight: Math.max(0, w) });
   }
 
   if (entries.length === 0) return null;
@@ -941,10 +1066,8 @@ export function computeFolderFormulaValue(
         return roundTo(entries.reduce((acc, e) => acc + e.val, 0) / entries.length, 2);
       }
       const normAvg = entries.reduce((acc, e) => acc + e.norm * e.weight, 0) / totalW;
-      const baseCol = childCols[0];
-      const out = baseCol
-        ? baseCol.minValue + normAvg * (baseCol.maxValue - baseCol.minValue)
-        : normAvg * 10;
+      const folderScale = getFolderScaleRange(folder, childCols, book, visitedIds);
+      const out = folderScale.min + normAvg * (folderScale.max - folderScale.min);
       return roundTo(out, 2);
     }
     case 'ARITHMETIC_MEAN':
@@ -957,13 +1080,14 @@ export function computeFolderSummary(
   folder: FolderEntity,
   childCols: ColumnEntity[],
   studentId: string,
-  book: ClassBook
+  book: ClassBook,
+  visitedIds: Set<string> = new Set()
 ): number | null {
   const overrideCell = book.cells[cellKey(studentId, folder.id)];
   if (overrideCell?.manualOverride && hasCellNumericGrade(overrideCell)) {
     return overrideCell.grade;
   }
-  return computeFolderFormulaValue(folder, childCols, studentId, book);
+  return computeFolderFormulaValue(folder, childCols, studentId, book, visitedIds);
 }
 
 export function countFolderOverridesAndNotices(

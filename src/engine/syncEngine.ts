@@ -458,9 +458,12 @@ function mergeTab(
     };
   });
 
-  // Merge itemOrder preserving all surviving top-level folder & standalone column IDs
+  // Merge itemOrder preserving all surviving top-level (non-nested) folder & standalone column IDs
+  const survivingFolderIds = new Set(restoredFolders.map((f) => f.id));
   const validTopIds = new Set<string>([
-    ...restoredFolders.map((f) => f.id),
+    ...restoredFolders
+      .filter((f) => !f.parentFolderId || !survivingFolderIds.has(f.parentFolderId))
+      .map((f) => f.id),
     ...restoredCols.filter((c) => !c.folderId).map((c) => c.id),
   ]);
   const primaryOrder = (preferLocal ? localTab.itemOrder : remoteTab.itemOrder) ?? [];

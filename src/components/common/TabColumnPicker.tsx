@@ -13,7 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { blendWithWhite } from '../../constants/colors';
-import { getCanonicalItemOrder } from '../../engine/tabLayout';
+import {
+  getFolderHierarchyLabel,
+  getTabDisplayOrder,
+  type TopLevelItem,
+} from '../../engine/tabLayout';
 import type { ColumnEntity, FolderEntity, TabEntity } from '../../types/gradebook';
 import { NumericInput } from './NumericInput';
 
@@ -37,7 +41,12 @@ export interface TabColumnPickerProps {
 }
 
 type OrderedTabGroup =
-  | { kind: 'FOLDER'; folder: FolderEntity; childCols: ColumnEntity[] }
+  | {
+      kind: 'FOLDER';
+      folder: FolderEntity;
+      children: OrderedTabGroup[];
+      allDescendantColIds: string[];
+    }
   | { kind: 'COL'; col: ColumnEntity };
 
 function getColTypeBadge(col: ColumnEntity): {
@@ -102,91 +111,84 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
     const q = searchQuery.trim().toLowerCase();
 
     return sortedTabs.map((tab) => {
-      const folderMap = new Map(tab.folders.map((f) => [f.id, f] as const));
       const isAllowedCol = (c: ColumnEntity) =>
         c.id !== excludeColumnId && (!excludeTextColumns || c.type !== 'TEXT');
-      const colMap = new Map(
-        tab.columns
-          .filter(isAllowedCol)
-          .map((c) => [c.id, c] as const)
-      );
-      const order = getCanonicalItemOrder(tab);
-      const items: OrderedTabGroup[] = [];
-      const seenFolders = new Set<string>();
-      const seenCols = new Set<string>();
 
-      const pushFolder = (folder: FolderEntity) => {
-        seenFolders.add(folder.id);
-        const childCols = tab.columns
-          .filter((c) => c.folderId === folder.id && isAllowedCol(c))
-          .sort((a, b) => a.orderIndex - b.orderIndex);
-        childCols.forEach((c) => seenCols.add(c.id));
-        if (allowFolders || childCols.length > 0) {
-          items.push({ kind: 'FOLDER', folder, childCols });
+      const buildGroupList = (nodes: TopLevelItem[]): OrderedTabGroup[] => {
+        const out: OrderedTabGroup[] = [];
+        for (const node of nodes) {
+          if (node.kind === 'COL') {
+            if (isAllowedCol(node.col)) {
+              out.push({ kind: 'COL', col: node.col });
+            }
+            continue;
+          }
+          const children = buildGroupList(node.children);
+          const allDescendantColIds: string[] = [];
+          for (const ch of children) {
+            if (ch.kind === 'COL') allDescendantColIds.push(ch.col.id);
+            else allDescendantColIds.push(...ch.allDescendantColIds);
+          }
+          if (allowFolders || children.length > 0) {
+            out.push({
+              kind: 'FOLDER',
+              folder: node.folder,
+              children,
+              allDescendantColIds,
+            });
+          }
         }
+        return out;
       };
 
-      for (const id of order) {
-        const folder = folderMap.get(id);
-        if (folder && !seenFolders.has(folder.id)) {
-          pushFolder(folder);
-          continue;
-        }
-        const col = colMap.get(id);
-        if (col && !col.folderId && !seenCols.has(col.id)) {
-          seenCols.add(col.id);
-          items.push({ kind: 'COL', col });
-        }
-      }
-
-      // Safety fallback for any unreferenced folders/columns
-      for (const f of tab.folders) {
-        if (!seenFolders.has(f.id)) pushFolder(f);
-      }
-      for (const c of tab.columns) {
-        if (!isAllowedCol(c) || seenCols.has(c.id)) continue;
-        seenCols.add(c.id);
-        items.push({ kind: 'COL', col: c });
-      }
+      const items = buildGroupList(getTabDisplayOrder(tab));
 
       // Collect all selectable IDs in this tab (before search filtering)
       const allSelectableIds: string[] = [];
-      for (const item of items) {
-        if (item.kind === 'FOLDER') {
-          if (allowFolders) allSelectableIds.push(item.folder.id);
-          item.childCols.forEach((c) => allSelectableIds.push(c.id));
-        } else {
-          allSelectableIds.push(item.col.id);
+      const collectSelectable = (nodes: OrderedTabGroup[]) => {
+        for (const item of nodes) {
+          if (item.kind === 'FOLDER') {
+            if (allowFolders) allSelectableIds.push(item.folder.id);
+            collectSelectable(item.children);
+          } else {
+            allSelectableIds.push(item.col.id);
+          }
         }
-      }
+      };
+      collectSelectable(items);
 
-      // Apply search query filter
-      const filteredItems: OrderedTabGroup[] = q
-        ? items.reduce<OrderedTabGroup[]>((acc, item) => {
-            if (item.kind === 'COL') {
-              const hay = `${tab.title} ${item.col.title} ${item.col.date ?? ''}`.toLowerCase();
-              if (hay.includes(q)) acc.push(item);
-            } else {
-              const folderHay = `${tab.title} ${item.folder.title}`.toLowerCase();
-              const folderMatches = folderHay.includes(q);
-              const matchingChildren = folderMatches
-                ? item.childCols
-                : item.childCols.filter((c) =>
-                    `${tab.title} ${item.folder.title} ${c.title} ${c.date ?? ''}`
-                      .toLowerCase()
-                      .includes(q)
-                  );
-              if ((allowFolders && folderMatches) || matchingChildren.length > 0) {
-                acc.push({
-                  kind: 'FOLDER',
-                  folder: item.folder,
-                  childCols: matchingChildren,
-                });
+      // Apply recursive search query filter
+      const filterNodes = (nodes: OrderedTabGroup[], ancestorTrail: string): OrderedTabGroup[] =>
+        nodes.reduce<OrderedTabGroup[]>((acc, item) => {
+          if (item.kind === 'COL') {
+            const hay =
+              `${tab.title} ${ancestorTrail} ${item.col.title} ${item.col.date ?? ''}`.toLowerCase();
+            if (hay.includes(q)) acc.push(item);
+          } else {
+            const nextTrail = `${ancestorTrail} ${item.folder.title}`.trim();
+            const folderHay = `${tab.title} ${nextTrail}`.toLowerCase();
+            const folderMatches = folderHay.includes(q);
+            const matchingChildren = folderMatches
+              ? item.children
+              : filterNodes(item.children, nextTrail);
+            if ((allowFolders && folderMatches) || matchingChildren.length > 0) {
+              const descColIds: string[] = [];
+              for (const ch of matchingChildren) {
+                if (ch.kind === 'COL') descColIds.push(ch.col.id);
+                else descColIds.push(...ch.allDescendantColIds);
               }
+              acc.push({
+                kind: 'FOLDER',
+                folder: item.folder,
+                children: matchingChildren,
+                allDescendantColIds: descColIds,
+              });
             }
-            return acc;
-          }, [])
-        : items;
+          }
+          return acc;
+        }, []);
+
+      const filteredItems: OrderedTabGroup[] = q ? filterNodes(items, '') : items;
 
       const selectedInTab = allSelectableIds.filter((id) => selectedSet.has(id));
       const weightInTab = weights
@@ -213,7 +215,7 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
       for (const f of tab.folders) {
         map.set(f.id, {
           id: f.id,
-          title: `Carpeta: ${f.title}`,
+          title: `Carpeta: ${getFolderHierarchyLabel(tab, f.id)}`,
           tabTitle: tab.title,
           color: f.color,
           isFolder: true,
@@ -535,108 +537,117 @@ export const TabColumnPicker: React.FC<TabColumnPickerProps> = ({
                     </div>
                   )}
 
-                  {items.map((item) => {
-                    if (item.kind === 'COL') {
-                      return renderColumnRow(item.col, false);
-                    }
+                  {(() => {
+                    const renderGroupNode = (item: OrderedTabGroup, isNested: boolean): React.ReactNode => {
+                      if (item.kind === 'COL') {
+                        return renderColumnRow(item.col, isNested);
+                      }
 
-                    const { folder, childCols } = item;
-                    const folderChecked = selectedSet.has(folder.id);
-                    const childIds = childCols.map((c) => c.id);
-                    const selectedChildCount = childIds.filter((id) => selectedSet.has(id)).length;
-                    const allChildrenSelected =
-                      childIds.length > 0 && selectedChildCount === childIds.length;
+                      const { folder, children, allDescendantColIds } = item;
+                      const folderChecked = selectedSet.has(folder.id);
+                      const selectedChildCount = allDescendantColIds.filter((id) =>
+                        selectedSet.has(id)
+                      ).length;
+                      const allChildrenSelected =
+                        allDescendantColIds.length > 0 &&
+                        selectedChildCount === allDescendantColIds.length;
 
-                    return (
-                      <div
-                        key={folder.id}
-                        className={`rounded-xl border overflow-hidden ${
-                          folderChecked
-                            ? 'border-blue-300 bg-blue-50/40'
-                            : 'border-slate-200/90 bg-white/80'
-                        }`}
-                      >
-                        {/* Folder Row Header */}
+                      return (
                         <div
-                          style={{
-                            backgroundColor: folderChecked
-                              ? '#EFF6FF'
-                              : blendWithWhite(folder.color, 0.72),
-                          }}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-slate-200/70"
+                          key={folder.id}
+                          className={`rounded-xl border overflow-hidden ${
+                            folderChecked
+                              ? 'border-blue-300 bg-blue-50/40'
+                              : 'border-slate-200/90 bg-white/80'
+                          }`}
                         >
-                          {allowFolders ? (
-                            <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
-                              <input
-                                type="checkbox"
-                                checked={folderChecked}
-                                onChange={() => onToggleId(folder.id)}
-                                className="accent-blue-600 w-3.5 h-3.5 rounded shrink-0 cursor-pointer"
-                              />
-                              <Folder
-                                className="w-3.5 h-3.5 text-slate-700 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span className="font-bold text-slate-900 truncate">
-                                {folder.title}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded-md bg-white/80 border border-black/10 text-[10px] font-semibold text-slate-600 shrink-0">
-                                Carpeta · {childCols.length}
-                              </span>
-                            </label>
-                          ) : (
-                            <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                              <Folder
-                                className="w-3.5 h-3.5 text-slate-700 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span className="font-bold text-slate-800 truncate">
-                                {folder.title}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded-md bg-white/80 border border-black/10 text-[10px] font-semibold text-slate-600 shrink-0">
-                                {childCols.length} {childCols.length === 1 ? 'col.' : 'cols.'}
-                              </span>
-                            </div>
-                          )}
+                          {/* Folder Row Header */}
+                          <div
+                            style={{
+                              backgroundColor: folderChecked
+                                ? '#EFF6FF'
+                                : blendWithWhite(folder.color, 0.72),
+                            }}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-slate-200/70"
+                          >
+                            {allowFolders ? (
+                              <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={folderChecked}
+                                  onChange={() => onToggleId(folder.id)}
+                                  className="accent-blue-600 w-3.5 h-3.5 rounded shrink-0 cursor-pointer"
+                                />
+                                <Folder
+                                  className="w-3.5 h-3.5 text-slate-700 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span className="font-bold text-slate-900 truncate">
+                                  {folder.title}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded-md bg-white/80 border border-black/10 text-[10px] font-semibold text-slate-600 shrink-0">
+                                  {isNested ? 'Subcarpeta' : 'Carpeta'} · {children.length}
+                                </span>
+                              </label>
+                            ) : (
+                              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                                <Folder
+                                  className="w-3.5 h-3.5 text-slate-700 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span className="font-bold text-slate-800 truncate">
+                                  {folder.title}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded-md bg-white/80 border border-black/10 text-[10px] font-semibold text-slate-600 shrink-0">
+                                  {allDescendantColIds.length}{' '}
+                                  {allDescendantColIds.length === 1 ? 'col.' : 'cols.'}
+                                </span>
+                              </div>
+                            )}
 
-                          {allowFolders && folderChecked && weights && onChangeWeight && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              <NumericInput
-                                min={0}
-                                aria-label={`Peso porcentual de carpeta ${folder.title}`}
-                                value={weights[folder.id] ?? 0}
-                                onChange={(val) => onChangeWeight(folder.id, val)}
-                                className="w-16 border border-blue-300 rounded-lg px-2 py-1 text-right font-bold text-slate-900 bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                              />
-                              <span className="text-slate-500 font-semibold">%</span>
-                            </div>
-                          )}
+                            {allowFolders && folderChecked && weights && onChangeWeight && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <NumericInput
+                                  min={0}
+                                  aria-label={`Peso porcentual de carpeta ${folder.title}`}
+                                  value={weights[folder.id] ?? 0}
+                                  onChange={(val) => onChangeWeight(folder.id, val)}
+                                  className="w-16 border border-blue-300 rounded-lg px-2 py-1 text-right font-bold text-slate-900 bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                                />
+                                <span className="text-slate-500 font-semibold">%</span>
+                              </div>
+                            )}
 
-                          {!allowFolders && onToggleMany && childIds.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => onToggleMany(childIds, !allChildrenSelected)}
-                              className="text-[10.5px] font-semibold text-blue-700 hover:underline shrink-0"
-                            >
-                              {allChildrenSelected ? 'Quitar' : 'Todas'}
-                            </button>
+                            {!allowFolders && onToggleMany && allDescendantColIds.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onToggleMany(allDescendantColIds, !allChildrenSelected)
+                                }
+                                className="text-[10.5px] font-semibold text-blue-700 hover:underline shrink-0"
+                              >
+                                {allChildrenSelected ? 'Quitar' : 'Todas'}
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Indented Child Columns & Subfolders */}
+                          {children.length > 0 && (
+                            <div className="p-2 pl-3 space-y-1.5 bg-white/60">
+                              <div
+                                style={{ borderLeftColor: folder.color }}
+                                className="pl-2.5 border-l-2 space-y-1.5"
+                              >
+                                {children.map((ch) => renderGroupNode(ch, true))}
+                              </div>
+                            </div>
                           )}
                         </div>
+                      );
+                    };
 
-                        {/* Indented Child Columns */}
-                        {childCols.length > 0 && (
-                          <div className="p-2 pl-3 space-y-1.5 bg-white/60">
-                            <div
-                              style={{ borderLeftColor: folder.color }}
-                              className="pl-2.5 border-l-2 space-y-1.5"
-                            >
-                              {childCols.map((c) => renderColumnRow(c, true))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                    return items.map((item) => renderGroupNode(item, false));
+                  })()}
                 </div>
               </details>
             );

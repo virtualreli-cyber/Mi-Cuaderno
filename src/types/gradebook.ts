@@ -225,12 +225,15 @@ export interface ColumnEntity {
 
 export interface FolderEntity {
   id: string;
+  /** Opcional: ID de la carpeta padre si esta carpeta está anidada dentro de otra carpeta */
+  parentFolderId?: string | null;
   title: string;
   color: string;
   width?: number;
   orderIndex: number;
   isCollapsed: boolean;
   summaryMode: FolderSummaryMode;
+  /** Pesos porcentuales por hijo directo (IDs de columnas directas y/o subcarpetas directas) */
   columnWeights?: Record<string, number>;
   ignoreEmpty?: boolean;
   /** Modo de coloración de las notas resumen de la carpeta (NONE, TEXT_ONLY, CELL_BG) */

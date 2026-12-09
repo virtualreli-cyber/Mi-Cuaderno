@@ -26,7 +26,7 @@ import {
   filterValidAverageSources,
 } from '../../engine/gradeMath';
 import { compareLomloeCodes, resolveBookCurriculum } from '../../engine/lomloe';
-import { getCanonicalItemOrder } from '../../engine/tabLayout';
+import { getCanonicalItemOrder, getOrderedFolderOptions } from '../../engine/tabLayout';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import {
   DEFAULT_TEXT_COLUMN_WIDTH,
@@ -678,9 +678,9 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
               className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white"
             >
               <option value="">Sin carpeta (suelta)</option>
-              {activeTab.folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.title}
+              {getOrderedFolderOptions(activeTab).map((opt) => (
+                <option key={opt.folder.id} value={opt.folder.id}>
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -1228,9 +1228,9 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
                   className="border border-slate-200 rounded-lg px-2 py-1.5 bg-white"
                 >
                   <option value="">Sin carpeta (suelta)</option>
-                  {(copyTargetTab?.folders ?? []).map((f) => (
-                    <option key={f.id} value={f.id}>
-                      Carpeta: {f.title}
+                  {(copyTargetTab ? getOrderedFolderOptions(copyTargetTab) : []).map((opt) => (
+                    <option key={opt.folder.id} value={opt.folder.id}>
+                      Carpeta: {opt.label}
                     </option>
                   ))}
                 </select>

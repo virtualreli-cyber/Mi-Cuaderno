@@ -16,6 +16,7 @@ import {
   Filter,
   Folder,
   FolderOutput,
+  FolderPlus,
   LayoutGrid,
   Lock,
   LockOpen,
@@ -33,6 +34,7 @@ import {
   type ColumnFilterCriterion,
   type FolderFilterCriterion,
 } from '../../engine/studentFilters';
+import { getFolderHierarchyLabel, getValidParentFolderId } from '../../engine/tabLayout';
 import type { ColumnEntity, ColumnType, FolderEntity, TabEntity } from '../../types/gradebook';
 
 export type HeaderContextMenuTarget =
@@ -80,6 +82,7 @@ interface HeaderContextMenuProps {
   onToggleColumnLock: (col: ColumnEntity) => void;
   onDeleteColumn: (col: ColumnEntity) => void;
   onEditFolder: (folder: FolderEntity) => void;
+  onNewSubfolder?: (parentFolder: FolderEntity) => void;
   onToggleFolderCollapse: (folder: FolderEntity) => void;
   onCopyFolderGrades: (folder: FolderEntity, childCols: ColumnEntity[]) => void;
   onDeleteFolder: (folder: FolderEntity) => void;
@@ -111,6 +114,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
   onToggleColumnLock,
   onDeleteColumn,
   onEditFolder,
+  onNewSubfolder,
   onToggleFolderCollapse,
   onCopyFolderGrades,
   onDeleteFolder,
@@ -307,7 +311,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                   {isMulti
                     ? `Incluye «${col.title}»`
                     : parentFolder
-                      ? `En carpeta: ${parentFolder.title}`
+                      ? `En carpeta: ${getFolderHierarchyLabel(activeTab, parentFolder.id)}`
                       : col.type === 'RUBRIC'
                         ? 'Columna de rúbrica'
                         : col.type === 'AVERAGE'
@@ -722,6 +726,9 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
         );
       })() : (() => {
         const { folder, childCols, emptyFolderNpCount, editableChildColIds } = target;
+        const directSubfolderCount = activeTab.folders.filter(
+          (f) => getValidParentFolderId(activeTab, f.id) === folder.id
+        ).length;
         return (
           <>
             {/* Folder Header Strip */}
@@ -732,8 +739,12 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
               <Folder className="w-4 h-4 text-slate-700 shrink-0" aria-hidden="true" />
               <div className="min-w-0 flex-1">
                 <div className="font-bold text-slate-900 truncate">{folder.title}</div>
-                <div className="text-[10.5px] text-slate-600">
-                  Carpeta · {childCols.length} {childCols.length === 1 ? 'columna' : 'columnas'}
+                <div className="text-[10.5px] text-slate-600 truncate">
+                  {getValidParentFolderId(activeTab, folder.id) ? 'Subcarpeta' : 'Carpeta'} ·{' '}
+                  {childCols.length} {childCols.length === 1 ? 'col.' : 'cols.'}
+                  {directSubfolderCount > 0
+                    ? ` · ${directSubfolderCount} ${directSubfolderCount === 1 ? 'subcarpeta' : 'subcarpetas'}`
+                    : ''}
                 </div>
               </div>
             </div>
@@ -742,6 +753,24 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
             {renderQuickAddRow(folder.id, `Añadir columna en «${folder.title}»`)}
 
             <div className="py-1">
+              {onNewSubfolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={isTabLocked}
+                  onClick={() => {
+                    onClose();
+                    onNewSubfolder(folder);
+                  }}
+                  className={itemBtnClass}
+                >
+                  <span className="flex items-center gap-2">
+                    <FolderPlus className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                    <span>Nueva subcarpeta dentro</span>
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 role="menuitem"

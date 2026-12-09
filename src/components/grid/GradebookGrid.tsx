@@ -101,7 +101,15 @@ import {
   resolveBookCurriculum,
   resolveColumnLomloeSummary,
 } from '../../engine/lomloe';
-import { getTabDisplayOrder, type DragItemPayload } from '../../engine/tabLayout';
+import {
+  getFolderAllDescendantColumns,
+  getMaxFolderDepth,
+  getTabDisplayOrder,
+  getValidParentFolderId,
+  isFolderDescendantOf,
+  type DragItemPayload,
+  type TopLevelItem,
+} from '../../engine/tabLayout';
 import { isGradableTaskColumn } from '../../engine/pendingItems';
 import type {
   ClassPendingFilterMode,
@@ -222,26 +230,47 @@ type DisplaySlot =
       key: string;
       folder: FolderEntity;
       childCols: ColumnEntity[];
+      directItemCount: number;
       width: number;
       isOpen: boolean;
     };
 
-type Row1HeaderItem =
-  | { kind: 'COL'; col: ColumnEntity }
+type HeaderCellItem =
+  | { kind: 'COL'; col: ColumnEntity; depth: number; isStandalone: boolean }
   | {
       kind: 'RUBRIC_EXPANDED';
       col: ColumnEntity;
       rubric: RubricEntity;
       criteria: RubricCriterion[];
       critWidth: number;
+      depth: number;
+      isChild: boolean;
     }
-  | { kind: 'FOLDER_CLOSED'; folder: FolderEntity; childCols: ColumnEntity[] }
+  | {
+      kind: 'FOLDER_CLOSED';
+      folder: FolderEntity;
+      childCols: ColumnEntity[];
+      directItemCount: number;
+      depth: number;
+    }
   | {
       kind: 'FOLDER_OPEN';
       folder: FolderEntity;
       childCols: ColumnEntity[];
+      directItemCount: number;
       childColSpan: number;
       childWidthSum: number;
+      depth: number;
+    }
+  | {
+      kind: 'FOLDER_SUMMARY';
+      slot: Extract<DisplaySlot, { kind: 'FOLDER_SUMMARY' }>;
+      depth: number;
+    }
+  | {
+      kind: 'RUBRIC_CRITERION';
+      slot: Extract<DisplaySlot, { kind: 'RUBRIC_CRITERION' }>;
+      depth: number;
     };
 
 function getDisplaySlotId(slot: DisplaySlot): string {
@@ -254,7 +283,7 @@ type SelectedColumnTarget =
 
 type ActiveDragState =
   | { kind: 'COL'; id: string; folderId: string | null }
-  | { kind: 'FOLDER'; id: string };
+  | { kind: 'FOLDER'; id: string; parentFolderId?: string | null };
 
 interface DropHint {
   key: string;
@@ -495,6 +524,9 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   const [groupColGradeDraft, setGroupColGradeDraft] = useState('');
   const [newFolderMode, setNewFolderMode] = useState(false);
   const [newFolderTitle, setNewFolderTitle] = useState('');
+  const [subfolderPromptParent, setSubfolderPromptParent] = useState<FolderEntity | null>(null);
+  const [newSubfolderTitle, setNewSubfolderTitle] = useState('');
+  const [newSubfolderColor, setNewSubfolderColor] = useState('#DBEAFE');
   const [dragItem, setDragItem] = useState<ActiveDragState | null>(null);
   const [dropHint, setDropHint] = useState<DropHint | null>(null);
   const [dragStudentId, setDragStudentId] = useState<string | null>(null);
@@ -1198,29 +1230,29 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     [normalizedRubricById]
   );
 
-  // Build iDoceo-style continuous horizontal slots + Row 1/Row 2 header topology
+  // Build iDoceo-style continuous horizontal slots + N-level nested canopy header matrix
   const {
     visibleColumns,
     displaySlots,
-    row1Headers,
-    row2Slots,
+    headerRows,
+    canopyRowCount,
     hasExpandedChildRubric,
   } = useMemo(() => {
     if (!activeTab) {
       return {
         visibleColumns: [] as ColumnEntity[],
         displaySlots: [] as DisplaySlot[],
-        row1Headers: [] as Row1HeaderItem[],
-        row2Slots: [] as DisplaySlot[],
+        headerRows: [[]] as HeaderCellItem[][],
+        canopyRowCount: 1,
         hasExpandedChildRubric: false,
       };
     }
 
     const topItems = getTabDisplayOrder(activeTab);
+    const maxDepth = Math.max(1, getMaxFolderDepth(activeTab, false));
+    const rows: HeaderCellItem[][] = Array.from({ length: maxDepth + 1 }, () => []);
     const visCols: ColumnEntity[] = [];
     const slots: DisplaySlot[] = [];
-    const r1: Row1HeaderItem[] = [];
-    const r2: DisplaySlot[] = [];
     const CRIT_SUBCOL_WIDTH = 75;
     let expandedChildRubric = false;
 
@@ -1243,112 +1275,162 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       }));
     };
 
-    for (const item of topItems) {
+    const walkItem = (
+      item: TopLevelItem,
+      depth: number,
+      parentFolder?: FolderEntity
+    ): { colSpan: number; widthSum: number } => {
       if (item.kind === 'COL') {
-        visCols.push(item.col);
-        const rubric = expandedRubricIds.has(item.col.id) ? resolveColumnRubric(item.col) : null;
+        const c = item.col;
+        visCols.push(c);
+        const rubric = expandedRubricIds.has(c.id) ? resolveColumnRubric(c) : null;
+        const isChild = depth > 0;
+
         if (rubric && rubric.criteria.length > 0) {
           const critWidth = CRIT_SUBCOL_WIDTH;
           const colSlot: DisplaySlot = {
             kind: 'COL',
-            key: item.col.id,
-            col: item.col,
-            width: item.col.width,
-            isChild: false,
+            key: c.id,
+            col: c,
+            width: c.width,
+            isChild,
+            parentFolder,
           };
-          const critSlots = buildExpandedCriterionSlots(item.col, rubric, false);
-          r1.push({
-            kind: 'RUBRIC_EXPANDED',
-            col: item.col,
-            rubric,
-            criteria: rubric.criteria,
-            critWidth,
-          });
+          const critSlots = buildExpandedCriterionSlots(c, rubric, isChild, parentFolder);
           slots.push(colSlot, ...critSlots);
-          r2.push(colSlot, ...critSlots);
-        } else {
-          slots.push({
-            kind: 'COL',
-            key: item.col.id,
-            col: item.col,
-            width: item.col.width,
-            isChild: false,
-          });
-          r1.push({ kind: 'COL', col: item.col });
+
+          if (isChild) {
+            expandedChildRubric = true;
+            rows[depth].push({
+              kind: 'RUBRIC_EXPANDED',
+              col: c,
+              rubric,
+              criteria: rubric.criteria,
+              critWidth,
+              depth,
+              isChild: true,
+            });
+          } else {
+            rows[0].push({
+              kind: 'RUBRIC_EXPANDED',
+              col: c,
+              rubric,
+              criteria: rubric.criteria,
+              critWidth,
+              depth: 0,
+              isChild: false,
+            });
+            rows[maxDepth].push({ kind: 'COL', col: c, depth: maxDepth, isStandalone: false });
+            for (const cs of critSlots) {
+              if (cs.kind === 'RUBRIC_CRITERION') {
+                rows[maxDepth].push({ kind: 'RUBRIC_CRITERION', slot: cs, depth: maxDepth });
+              }
+            }
+          }
+
+          return {
+            colSpan: 1 + critSlots.length,
+            widthSum: c.width + critSlots.reduce((acc, s) => acc + s.width, 0),
+          };
         }
-        continue;
+
+        const cSlot: DisplaySlot = {
+          kind: 'COL',
+          key: c.id,
+          col: c,
+          width: c.width,
+          isChild,
+          parentFolder,
+        };
+        slots.push(cSlot);
+        rows[depth].push({ kind: 'COL', col: c, depth, isStandalone: !isChild });
+        return { colSpan: 1, widthSum: c.width };
       }
 
-      const { folder, childCols } = item;
+      const { folder, childCols, children } = item;
       const fldW = folder.width ?? 68;
+      const directItemCount = children.length;
+
       if (folder.isCollapsed) {
-        const closedSlot: DisplaySlot = {
+        const closedSlot: Extract<DisplaySlot, { kind: 'FOLDER_SUMMARY' }> = {
           kind: 'FOLDER_SUMMARY',
           key: `fld-sum-${folder.id}`,
           folder,
           childCols,
+          directItemCount,
           width: fldW,
           isOpen: false,
         };
         slots.push(closedSlot);
-        // Keep BOTH Row 1 canopy AND Row 2 summary header even when collapsed
-        // so the top bar never disappears and header height never shifts!
-        r1.push({ kind: 'FOLDER_CLOSED', folder, childCols });
-        r2.push(closedSlot);
-      } else {
-        const sumSlot: DisplaySlot = {
-          kind: 'FOLDER_SUMMARY',
-          key: `fld-sum-${folder.id}`,
+        rows[depth].push({
+          kind: 'FOLDER_CLOSED',
           folder,
           childCols,
-          width: fldW,
-          isOpen: true,
-        };
-        slots.push(sumSlot);
-        r2.push(sumSlot);
-
-        let childColSpan = 0;
-        let childWidthSum = 0;
-        for (const c of childCols) {
-          visCols.push(c);
-          const cSlot: DisplaySlot = {
-            kind: 'COL',
-            key: c.id,
-            col: c,
-            width: c.width,
-            isChild: true,
-            parentFolder: folder,
-          };
-          slots.push(cSlot);
-          r2.push(cSlot);
-          childColSpan += 1;
-          childWidthSum += c.width;
-
-          const childRubric = expandedRubricIds.has(c.id) ? resolveColumnRubric(c) : null;
-          if (childRubric && childRubric.criteria.length > 0) {
-            expandedChildRubric = true;
-            const critSlots = buildExpandedCriterionSlots(c, childRubric, true, folder);
-            slots.push(...critSlots);
-            r2.push(...critSlots);
-            childColSpan += critSlots.length;
-            childWidthSum += critSlots.reduce((acc, s) => acc + s.width, 0);
-          }
-        }
-        r1.push({
-          kind: 'FOLDER_OPEN',
-          folder,
-          childCols,
-          childColSpan,
-          childWidthSum,
+          directItemCount,
+          depth,
         });
+        rows[depth + 1].push({
+          kind: 'FOLDER_SUMMARY',
+          slot: closedSlot,
+          depth: depth + 1,
+        });
+        return { colSpan: 1, widthSum: fldW };
       }
+
+      const sumSlot: Extract<DisplaySlot, { kind: 'FOLDER_SUMMARY' }> = {
+        kind: 'FOLDER_SUMMARY',
+        key: `fld-sum-${folder.id}`,
+        folder,
+        childCols,
+        directItemCount,
+        width: fldW,
+        isOpen: true,
+      };
+      slots.push(sumSlot);
+
+      const openHeaderItem: Extract<HeaderCellItem, { kind: 'FOLDER_OPEN' }> = {
+        kind: 'FOLDER_OPEN',
+        folder,
+        childCols,
+        directItemCount,
+        childColSpan: 0,
+        childWidthSum: 0,
+        depth,
+      };
+      // Push canopy BEFORE recursing so left-to-right order in rows[depth] stays strictly aligned
+      rows[depth].push(openHeaderItem);
+      rows[depth + 1].push({
+        kind: 'FOLDER_SUMMARY',
+        slot: sumSlot,
+        depth: depth + 1,
+      });
+
+      let childColSpan = 0;
+      let childWidthSum = 0;
+      for (const ch of children) {
+        const res = walkItem(ch, depth + 1, folder);
+        childColSpan += res.colSpan;
+        childWidthSum += res.widthSum;
+      }
+
+      openHeaderItem.childColSpan = childColSpan;
+      openHeaderItem.childWidthSum = childWidthSum;
+
+      return {
+        colSpan: 1 + childColSpan,
+        widthSum: fldW + childWidthSum,
+      };
+    };
+
+    for (const item of topItems) {
+      walkItem(item, 0);
     }
 
     return {
       visibleColumns: visCols,
       displaySlots: slots,
-      row1Headers: r1,
-      row2Slots: r2,
+      headerRows: rows,
+      canopyRowCount: maxDepth,
       hasExpandedChildRubric: expandedChildRubric,
     };
   }, [activeTab, resolveColumnRubric, expandedRubricIds]);
@@ -1470,6 +1552,16 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   const getPointerHalf = (e: React.DragEvent): 'BEFORE' | 'AFTER' => {
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     return e.clientX < rect.left + rect.width / 2 ? 'BEFORE' : 'AFTER';
+  };
+
+  /** 3-zone drop detection when dragging a folder onto another folder canopy: left 25% = BEFORE, middle 50% = INSIDE (nest), right 25% = AFTER */
+  const getFolderDropZone = (e: React.DragEvent): 'BEFORE' | 'INSIDE' | 'AFTER' => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (rect.width <= 0) return 'INSIDE';
+    const ratio = (e.clientX - rect.left) / rect.width;
+    if (ratio < 0.25) return 'BEFORE';
+    if (ratio > 0.75) return 'AFTER';
+    return 'INSIDE';
   };
 
   const getCellNode = (studentId: string, columnId: string): HTMLElement | null =>
@@ -3726,10 +3818,10 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
 
   const subCanopyBaseH = hasExpandedChildRubric ? Math.min(24, Math.max(20, Math.round(baseHeaderH * 0.28))) : 0;
   const subCanopyH = subCanopyBaseH * gridZoom;
-  const mainHeaderRowSpan = hasExpandedChildRubric ? 3 : 2;
+  const mainHeaderRowSpan = canopyRowCount + (hasExpandedChildRubric ? 2 : 1);
   const totalHeaderRows = mainHeaderRowSpan + (showLomloeBar ? 1 : 0);
 
-  // Shared renderer for standalone columns (rowSpan=mainHeaderRowSpan in Row 1) and child / expanded-rubric columns
+  // Shared renderer for standalone columns (rowSpan=mainHeaderRowSpan in Row 0) and child / expanded-rubric columns
   const renderColumnHeaderCell = (
     col: ColumnEntity,
     isStandalone: boolean,
@@ -3744,9 +3836,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     const isVertical =
       !inExpandedRubricFolder && shouldRenderVerticalHeader(col.title, col.width, col.headerOrientation);
     const hasTopCanopy = isStandalone && !inExpandedRubricFolder;
-    const cellHeight = heightOverride ?? (hasTopCanopy ? canopyH + headerH : headerH);
+    const cellHeight =
+      heightOverride ?? (hasTopCanopy ? canopyRowCount * canopyH + headerH : headerH);
     const unzoomedCellH =
-      unzoomedHeightOverride ?? (hasTopCanopy ? baseCanopyH + baseHeaderH : baseHeaderH);
+      unzoomedHeightOverride ??
+      (hasTopCanopy ? canopyRowCount * baseCanopyH + baseHeaderH : baseHeaderH);
     const effectiveRowSpan = rowSpanOverride ?? (hasTopCanopy ? mainHeaderRowSpan : undefined);
     const educamosSummary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
     const hasPendingGradesForEducamos =
@@ -3809,7 +3903,13 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           e.preventDefault();
           if (!dragItem) return;
           if (dragItem.kind === 'COL' && dragItem.id === col.id) return;
-          if (dragItem.kind === 'FOLDER' && col.folderId === dragItem.id) return;
+          if (
+            dragItem.kind === 'FOLDER' &&
+            col.folderId &&
+            isFolderDescendantOf(activeTab, col.folderId, dragItem.id)
+          ) {
+            return;
+          }
           setDropHint({ key: col.id, mode: getPointerHalf(e) });
         }}
         onDragLeave={() => {
@@ -3825,7 +3925,10 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 id: col.id,
                 position: getPointerHalf(e),
               });
-            } else if (payload.kind === 'FOLDER' && col.folderId !== payload.id) {
+            } else if (
+              payload.kind === 'FOLDER' &&
+              (!col.folderId || !isFolderDescendantOf(activeTab, col.folderId, payload.id))
+            ) {
               moveItemInActiveTab(payload, {
                 kind: 'COL',
                 id: col.id,
@@ -4322,6 +4425,644 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             } cursor-row-resize hover:bg-blue-500/60 transition-colors z-20`}
           />
         )}
+      </th>
+    );
+  };
+
+  // Unified renderer for any cell in `headerRows[0..canopyRowCount]` (handles N-level nested folder canopies,
+  // folder summary headers, standalone/child columns, and expanded rubric canopies/criteria).
+  const renderHeaderCellItem = (item: HeaderCellItem): React.ReactNode => {
+    if (item.kind === 'COL') {
+      if (item.isStandalone) {
+        return renderColumnHeaderCell(item.col, true);
+      }
+      const extraCanopyRows = Math.max(0, canopyRowCount - item.depth);
+      const colRowSpan = extraCanopyRows + (hasExpandedChildRubric ? 2 : 1);
+      const isStandaloneExpandedRubric =
+        !item.col.folderId && item.col.type === 'RUBRIC' && expandedRubricIds.has(item.col.id);
+      const h = extraCanopyRows * canopyH + headerH;
+      const uh = extraCanopyRows * baseCanopyH + baseHeaderH;
+      return renderColumnHeaderCell(
+        item.col,
+        false,
+        isStandaloneExpandedRubric,
+        colRowSpan > 1 ? colRowSpan : undefined,
+        h,
+        uh
+      );
+    }
+
+    if (item.kind === 'RUBRIC_EXPANDED') {
+      const { col, rubric, criteria, critWidth, depth, isChild } = item;
+      const totalUnzoomedW = col.width + criteria.length * critWidth;
+      const isColSelected = isColumnIdSelected(col.id);
+      const extraCanopyRows = Math.max(0, canopyRowCount - depth);
+      const spanRows = isChild ? extraCanopyRows + 1 : canopyRowCount;
+      const cellH = isChild ? extraCanopyRows * canopyH + subCanopyH : canopyRowCount * canopyH;
+      const cellBaseH = isChild
+        ? extraCanopyRows * baseCanopyH + subCanopyBaseH
+        : canopyRowCount * baseCanopyH;
+
+      return (
+        <th
+          key={isChild ? `rubric-child-canopy-${col.id}` : `rubric-canopy-${col.id}`}
+          colSpan={1 + criteria.length}
+          rowSpan={spanRows > 1 ? spanRows : undefined}
+          onMouseDown={(e) => {
+            if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault();
+          }}
+          onClick={(e) => {
+            if (justResizedRef.current) return;
+            e.stopPropagation();
+            selectEntireColumn(col, {
+              additive: e.metaKey || e.ctrlKey,
+              range: e.shiftKey,
+            });
+          }}
+          onDoubleClick={(e) => {
+            if (justResizedRef.current) return;
+            e.stopPropagation();
+            toggleRubricColumnExpanded(col.id);
+          }}
+          onContextMenu={(e) => {
+            if (justResizedRef.current) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!isColumnIdSelected(col.id)) {
+              selectEntireColumn(col);
+            }
+            setHeaderContextMenu({
+              kind: 'COL',
+              colId: col.id,
+              x: e.clientX,
+              y: e.clientY,
+            });
+          }}
+          style={{
+            height: cellH,
+            maxHeight: cellH,
+            backgroundColor: col.color,
+          }}
+          title={`${col.title} (${rubric.title}) — Doble clic aquí para plegar subcolumnas de criterios`}
+          className={`border-r border-b-0 ${isChild ? 'border-t border-t-slate-300/80' : ''} border-slate-300 p-0 text-center cursor-pointer hover:brightness-97 transition-[background-color,border-color,color,filter,opacity,box-shadow] relative overflow-hidden ${
+            isColSelected ? 'col-header-selected' : ''
+          }`}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: totalUnzoomedW,
+              height: cellBaseH,
+              fontSize: `${baseTextFs}px`,
+              transform: `scale(${gridZoom})`,
+              transformOrigin: 'top left',
+            }}
+            className="px-2 flex items-center justify-between gap-1 text-[0.84em] font-bold text-slate-900 overflow-hidden"
+          >
+            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+              <LayoutGrid style={baseSmallIconStyle} className="text-purple-700 shrink-0" />
+              <span className="truncate">{col.title}</span>
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleRubricColumnExpanded(col.id);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title="Plegar subcolumnas de criterios"
+              aria-label={`Plegar criterios de ${col.title}`}
+              className="px-1.5 py-0.5 rounded bg-white/80 hover:bg-purple-600 hover:text-white border border-purple-300/80 text-purple-800 text-[0.76em] font-bold inline-flex items-center gap-0.5 shrink-0"
+            >
+              <ChevronsLeft className="w-3 h-3" aria-hidden="true" />
+              <span>Plegar</span>
+            </button>
+          </div>
+        </th>
+      );
+    }
+
+    if (item.kind === 'FOLDER_CLOSED' || item.kind === 'FOLDER_OPEN') {
+      const { folder, childCols, directItemCount, depth } = item;
+      const isClosed = item.kind === 'FOLDER_CLOSED';
+      const fldKey = isClosed ? `fld-top-${folder.id}` : `fld-hdr-${folder.id}`;
+      const hint = dropHint?.key === fldKey ? dropHint.mode : null;
+      const isDraggingThis = dragItem?.kind === 'FOLDER' && dragItem.id === folder.id;
+      const isFldSelected =
+        selectedColumnTarget?.kind === 'FOLDER' &&
+        selectedColumnTarget.folder.id === folder.id;
+      const unzoomedCanopyW =
+        (folder.width ?? 68) + (item.kind === 'FOLDER_OPEN' ? item.childWidthSum : 0);
+
+      return (
+        <th
+          key={fldKey}
+          colSpan={item.kind === 'FOLDER_OPEN' ? 1 + item.childColSpan : 1}
+          draggable={!activeTab.isLocked && !device.isTouch}
+          onPointerDown={(e) => {
+            touchDoubleTap.start(e, `hdr-fld:${folder.id}`);
+          }}
+          onPointerMove={touchDoubleTap.move}
+          onPointerUp={(e) => {
+            touchDoubleTap.end(e, `hdr-fld:${folder.id}`, () => {
+              if (justResizedRef.current) return;
+              toggleFolderCollapse(activeTab.id, folder.id);
+            });
+          }}
+          onPointerCancel={touchDoubleTap.cancel}
+          onDragStart={(e) => {
+            const payload: DragItemPayload = { kind: 'FOLDER', id: folder.id };
+            setDragItem({
+              kind: 'FOLDER',
+              id: folder.id,
+              parentFolderId: getValidParentFolderId(activeTab, folder.id),
+            });
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload));
+            e.dataTransfer.setData('text/plain', folder.id);
+          }}
+          onDragEnd={clearDrag}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!dragItem) return;
+            if (dragItem.kind === 'FOLDER') {
+              if (
+                dragItem.id === folder.id ||
+                isFolderDescendantOf(activeTab, folder.id, dragItem.id)
+              ) {
+                return;
+              }
+              setDropHint({ key: fldKey, mode: getFolderDropZone(e) });
+            } else if (dragItem.kind === 'COL') {
+              setDropHint({ key: fldKey, mode: 'INSIDE' });
+            }
+          }}
+          onDragLeave={() => {
+            if (dropHint?.key === fldKey) setDropHint(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const payload = readDragPayload(e);
+            if (payload) {
+              if (payload.kind === 'FOLDER') {
+                if (
+                  payload.id !== folder.id &&
+                  !isFolderDescendantOf(activeTab, folder.id, payload.id)
+                ) {
+                  moveItemInActiveTab(payload, {
+                    kind: 'FOLDER',
+                    id: folder.id,
+                    position: getFolderDropZone(e),
+                  });
+                }
+              } else if (payload.kind === 'COL') {
+                moveItemInActiveTab(payload, {
+                  kind: 'FOLDER',
+                  id: folder.id,
+                  position: 'INSIDE',
+                });
+              }
+            }
+            clearDrag();
+          }}
+          onClick={(e) => {
+            if (justResizedRef.current || touchDoubleTap.wasDoubleTapJustHandled()) {
+              return;
+            }
+            e.stopPropagation();
+            if (
+              !e.shiftKey &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              touchDoubleTap.handleTouchClick(
+                `hdr-fld:${folder.id}`,
+                () => toggleFolderCollapse(activeTab.id, folder.id),
+                device.isTouch
+              )
+            ) {
+              return;
+            }
+            selectFolderSummaryColumn(folder, childCols);
+          }}
+          onDoubleClick={(e) => {
+            if (justResizedRef.current || touchDoubleTap.wasDoubleTapJustHandled()) return;
+            e.stopPropagation();
+            toggleFolderCollapse(activeTab.id, folder.id);
+          }}
+          onContextMenu={(e) => {
+            if (justResizedRef.current) return;
+            e.preventDefault();
+            e.stopPropagation();
+            selectFolderSummaryColumn(folder, childCols);
+            setHeaderContextMenu({
+              kind: 'FOLDER',
+              folderId: folder.id,
+              x: e.clientX,
+              y: e.clientY,
+            });
+          }}
+          style={{
+            height: canopyH,
+            maxHeight: canopyH,
+            backgroundColor: folder.color,
+            boxShadow:
+              hint === 'BEFORE'
+                ? 'inset 3px 0 0 #2563EB'
+                : hint === 'AFTER'
+                  ? 'inset -3px 0 0 #2563EB'
+                  : undefined,
+          }}
+          title={`${folder.title} — Doble clic aquí: ${
+            isClosed ? 'desplegar' : 'plegar'
+          } carpeta · 1 clic: seleccionar · Arrastra otra carpeta al centro para anidarla · Clic derecho o ⋮: configurar`}
+          className={`border-r border-b-0 ${
+            depth > 0 ? 'border-t border-t-slate-300/80' : ''
+          } border-slate-300 p-0 text-center cursor-pointer hover:brightness-97 transition-[background-color,border-color,color,filter,opacity,box-shadow] relative group overflow-hidden ${
+            hint === 'INSIDE' ? 'ring-2 ring-inset ring-blue-500' : ''
+          } ${isDraggingThis ? 'opacity-60' : ''} ${
+            isFldSelected ? 'col-header-selected' : ''
+          }`}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: unzoomedCanopyW,
+              height: baseCanopyH,
+              fontSize: `${baseTextFs}px`,
+              transform: `scale(${gridZoom})`,
+              transformOrigin: 'top left',
+            }}
+            className="px-1.5 flex items-center justify-between gap-0.5 text-[0.86em] font-bold text-slate-900 overflow-hidden"
+          >
+            {!isClosed && (
+              <GripVertical
+                style={baseSmallIconStyle}
+                className="text-slate-600/60 shrink-0"
+              />
+            )}
+            <span className="truncate flex-1 text-center leading-tight">
+              {!isClosed ? (
+                folder.title
+              ) : (
+                <span className="text-[0.82em] opacity-75">
+                  {directItemCount > 0 ? `${directItemCount} elem.` : '·'}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditFolder(activeTab.id, folder);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title="Configurar carpeta"
+              aria-label={`Configurar carpeta ${folder.title}`}
+              className="p-0.5 rounded hover:bg-black/10 text-slate-700 shrink-0"
+            >
+              <MoreVertical style={baseSmallIconStyle} />
+            </button>
+          </div>
+
+          {isClosed && (!device.isTouch || isFldSelected) && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={`Cambiar anchura de carpeta ${folder.title}`}
+              title="Arrastra para ajustar ancho · Doble clic: ajustar al texto más largo"
+              style={device.isTouch ? { touchAction: 'none' } : undefined}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => toggleAutoFitFolder(e, folder, childCols)}
+              onPointerDown={(e) => startFolderResize(e, folder)}
+              className={`absolute top-0 right-0 ${
+                device.isTouch ? 'w-3.5 bg-blue-500/20' : 'w-1.5'
+              } h-full cursor-col-resize hover:bg-blue-500/60 transition-colors z-20`}
+            />
+          )}
+        </th>
+      );
+    }
+
+    if (item.kind === 'FOLDER_SUMMARY') {
+      const { slot, depth } = item;
+      const { folder, childCols, directItemCount, key, isOpen } = slot;
+      const fldW = folder.width ?? 68;
+      const isVertical = shouldRenderVerticalHeader(folder.title, fldW);
+      const isFldSelected =
+        selectedColumnTarget?.kind === 'FOLDER' &&
+        selectedColumnTarget.folder.id === folder.id;
+      const extraCanopyRows = Math.max(0, canopyRowCount - depth);
+      const fldH = extraCanopyRows * canopyH + headerH + (showLomloeBar ? lomloeRowH : 0);
+      const unzoomedFldSummaryH =
+        extraCanopyRows * baseCanopyH + baseHeaderH + (showLomloeBar ? baseLomloeRowH : 0);
+      const fldRowSpan =
+        extraCanopyRows + (hasExpandedChildRubric ? 2 : 1) + (showLomloeBar ? 1 : 0);
+
+      return (
+        <th
+          key={key}
+          rowSpan={fldRowSpan > 1 ? fldRowSpan : undefined}
+          onClick={(e) => {
+            if (justResizedRef.current) return;
+            e.stopPropagation();
+            selectFolderSummaryColumn(folder, childCols);
+          }}
+          onDoubleClick={(e) => {
+            if (justResizedRef.current) return;
+            e.stopPropagation();
+            onEditFolder(activeTab.id, folder);
+          }}
+          onContextMenu={(e) => {
+            if (justResizedRef.current) return;
+            e.preventDefault();
+            e.stopPropagation();
+            selectFolderSummaryColumn(folder, childCols);
+            setHeaderContextMenu({
+              kind: 'FOLDER',
+              folderId: folder.id,
+              x: e.clientX,
+              y: e.clientY,
+            });
+          }}
+          onDragOver={(e) => {
+            if (!dragItem) return;
+            if (
+              dragItem.kind === 'FOLDER' &&
+              (dragItem.id === folder.id ||
+                isFolderDescendantOf(activeTab, folder.id, dragItem.id))
+            ) {
+              return;
+            }
+            e.preventDefault();
+            setDropHint({ key, mode: 'INSIDE' });
+          }}
+          onDragLeave={() => {
+            if (dropHint?.key === key) setDropHint(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const payload = readDragPayload(e);
+            if (payload) {
+              if (
+                payload.kind === 'COL' ||
+                (payload.kind === 'FOLDER' &&
+                  payload.id !== folder.id &&
+                  !isFolderDescendantOf(activeTab, folder.id, payload.id))
+              ) {
+                moveItemInActiveTab(payload, {
+                  kind: 'FOLDER',
+                  id: folder.id,
+                  position: 'INSIDE',
+                });
+              }
+            }
+            clearDrag();
+          }}
+          style={{
+            height: fldH,
+            maxHeight: fldH,
+            backgroundColor: folder.color,
+          }}
+          title={`${folder.title} (resumen) — 1 clic: seleccionar · Doble clic o clic derecho aquí: configurar · Doble clic arriba: ${
+            isOpen ? 'plegar' : 'desplegar'
+          }`}
+          className={`border-r border-b border-t-0 border-slate-300 p-0 relative group cursor-pointer align-middle transition-[background-color,border-color,color,filter,opacity,box-shadow] hover:brightness-97 overflow-hidden ${
+            dropHint?.key === key ? 'ring-2 ring-inset ring-blue-500' : ''
+          } ${isFldSelected ? 'col-header-selected' : ''}`}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: fldW,
+              height: unzoomedFldSummaryH,
+              fontSize: `${baseTextFs}px`,
+              transform: `scale(${gridZoom})`,
+              transformOrigin: 'top left',
+            }}
+            className="pl-1.5 pr-2 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
+          >
+            <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
+              {/* 1-click Copy Folder Summary Column button */}
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  copyColumnAlphabetical({ kind: 'FOLDER', folder, childCols });
+                }}
+                title="Copiar columna resumen de la carpeta en orden alfabético por apellidos"
+                aria-label={`Copiar carpeta ${folder.title} por apellidos`}
+                className={`h-[18px] w-[18px] rounded bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-300/80 flex items-center justify-center shadow-2xs transition-opacity shrink-0 ${
+                  isFldSelected || device.isTouch
+                    ? 'opacity-100'
+                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                }`}
+              >
+                <Copy style={baseSmallIconStyle} />
+              </button>
+            </div>
+
+            <div className="flex-1 flex flex-col items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
+              {!isOpen ? (
+                <span
+                  style={isVertical ? { maxHeight: Math.max(20, baseHeaderH - 44) } : undefined}
+                  className={`text-[0.86em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
+                    isVertical
+                      ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
+                      : 'text-center w-full'
+                  }`}
+                >
+                  {folder.title}
+                </span>
+              ) : directItemCount === 0 && !activeTab.isLocked ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNewColumn('NUMERIC', folder.id);
+                  }}
+                  title="Añadir primera columna a esta carpeta"
+                  className="px-1.5 py-0.5 rounded-md bg-white/85 border border-slate-300 hover:border-blue-400 hover:text-blue-700 text-[0.78em] font-semibold text-slate-700 flex items-center gap-0.5"
+                >
+                  <Plus style={baseSmallIconStyle} />
+                  <span>Col</span>
+                </button>
+              ) : (
+                <span className="text-[0.76em] font-semibold text-slate-600/85 text-center whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] leading-tight px-0.5">
+                  {folder.summaryMode === 'SUM'
+                    ? 'Suma'
+                    : folder.summaryMode === 'MAX'
+                      ? 'Máx.'
+                      : folder.summaryMode === 'MIN'
+                        ? 'Mín.'
+                        : 'Media'}
+                </span>
+              )}
+            </div>
+
+            <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
+              {/* 1-click Filter Folder Summary button */}
+              {(() => {
+                const activeFldCriteriaCount = getActiveCriteriaForTarget(
+                  effectiveStudentFilter,
+                  'FOLDER',
+                  folder.id
+                ).size;
+                const isFldFilterOpen =
+                  columnFilterPopover?.kind === 'FOLDER' &&
+                  columnFilterPopover.folderId === folder.id;
+                const hasFldFilter = activeFldCriteriaCount > 0;
+                return (
+                  <button
+                    type="button"
+                    data-folder-filter-btn={folder.id}
+                    aria-expanded={isFldFilterOpen}
+                    aria-pressed={hasFldFilter}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setColumnFilterPopover((prev) =>
+                        prev?.kind === 'FOLDER' && prev.folderId === folder.id
+                          ? null
+                          : {
+                              kind: 'FOLDER',
+                              folderId: folder.id,
+                              rect: {
+                                top: r.top,
+                                bottom: r.bottom,
+                                left: r.left,
+                                right: r.right,
+                              },
+                            }
+                      );
+                    }}
+                    title={
+                      hasFldFilter
+                        ? `Filtro activo en carpeta «${folder.title}» · Pulsa para cambiar o quitar`
+                        : `Filtrar alumnos por la nota resumen de «${folder.title}»`
+                    }
+                    aria-label={`Filtrar alumnos por carpeta ${folder.title}`}
+                    className={`h-[18px] w-[18px] rounded border flex items-center justify-center shadow-2xs transition-all shrink-0 ${
+                      hasFldFilter
+                        ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
+                        : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
+                            isFldSelected || isFldFilterOpen || device.isTouch
+                              ? 'opacity-90'
+                              : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                          }`
+                    }`}
+                  >
+                    <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                  </button>
+                );
+              })()}
+            </div>
+          </div>
+
+          {/* Independent Folder Width Resize Handle */}
+          {(!device.isTouch || isFldSelected) && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={`Cambiar anchura de carpeta ${folder.title}`}
+              title="Arrastra para ajustar ancho · Doble clic: ajustar al texto más largo"
+              style={device.isTouch ? { touchAction: 'none' } : undefined}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => toggleAutoFitFolder(e, folder, childCols)}
+              onPointerDown={(e) => startFolderResize(e, folder)}
+              className={`absolute top-0 right-0 ${
+                device.isTouch ? 'w-3.5 bg-blue-500/20' : 'w-1.5'
+              } h-full cursor-col-resize hover:bg-blue-500/60 transition-colors z-20`}
+            />
+          )}
+          {/* Bottom-Edge Header Height Resize Handle */}
+          {(!device.isTouch || isFldSelected) && (
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Cambiar altura de cabecera"
+              title="Arrastra para ajustar altura de cabecera · Doble clic: autoajustar"
+              style={device.isTouch ? { touchAction: 'none' } : undefined}
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={toggleAutoFitHeaderHeight}
+              onPointerDown={startHeaderHeightResize}
+              className={`absolute left-0 bottom-0 w-full ${
+                device.isTouch ? 'h-3 bg-blue-500/20' : 'h-1.5'
+              } cursor-row-resize hover:bg-blue-500/60 transition-colors z-20`}
+            />
+          )}
+        </th>
+      );
+    }
+
+    // Standalone expanded rubric criterion subcolumn (emitted in leaf row)
+    const { col, rubric, criterion, criterionIndex, key, width } = item.slot;
+    const critUnzoomedH = baseHeaderH + (showLomloeBar ? baseLomloeRowH : 0);
+    const critH = headerH + (showLomloeBar ? lomloeRowH : 0);
+    const critRowSpan = (hasExpandedChildRubric ? 2 : 1) + (showLomloeBar ? 1 : 0);
+    const isCritColSelected = isColumnIdSelected(col.id);
+    return (
+      <th
+        key={key}
+        rowSpan={critRowSpan > 1 ? critRowSpan : undefined}
+        data-rubric-crit-header={key}
+        onMouseDown={(e) => {
+          if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          selectEntireColumn(col, {
+            additive: e.metaKey || e.ctrlKey,
+            range: e.shiftKey,
+          });
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onEditColumn(col);
+        }}
+        style={{
+          height: critH,
+          maxHeight: critH,
+          backgroundColor: blendWithWhite(col.color, 0.34),
+        }}
+        title={`Criterio ${criterionIndex + 1}: ${criterion.title} (Peso: ${criterion.weight}%) · Rúbrica: ${rubric.title}`}
+        className={`border-r border-b border-t border-t-slate-300/80 border-slate-300 p-0 relative cursor-pointer align-middle transition-[background-color,border-color,color,filter,opacity,box-shadow] hover:brightness-97 overflow-hidden ${
+          isCritColSelected ? 'col-header-selected' : ''
+        }`}
+      >
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width,
+            height: critUnzoomedH,
+            fontSize: `${baseTextFs}px`,
+            transform: `scale(${gridZoom})`,
+            transformOrigin: 'top left',
+          }}
+          className="px-1 py-1 flex flex-col items-center justify-between gap-0.5 overflow-hidden"
+        >
+          <span className="px-1 py-0 rounded bg-purple-100/90 border border-purple-200 text-[0.68em] font-extrabold text-purple-900 leading-tight shrink-0">
+            C{criterionIndex + 1} · {criterion.weight}%
+          </span>
+          <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
+            <span className="text-[0.8em] font-semibold text-slate-800 leading-tight text-center line-clamp-3 break-words">
+              {criterion.title}
+            </span>
+          </div>
+        </div>
       </th>
     );
   };
@@ -5039,7 +5780,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   style={{
                     minHeight: Math.max(
                       60,
-                      canopyH + headerH + (showLomloeBar ? lomloeRowH : 0)
+                      canopyRowCount * canopyH + headerH + (showLomloeBar ? lomloeRowH : 0)
                     ),
                   }}
                 />
@@ -5136,282 +5877,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               </th>
             )}
 
-            {/* Row 1 Dynamic Headers: Standalone Cols (rowSpan=2) + Folder Canopies (BOTH open & closed keep Row 1 + Row 2 so header height NEVER changes!) */}
-            {row1Headers.map((item) => {
-              if (item.kind === 'COL') {
-                return renderColumnHeaderCell(item.col, true);
-              }
-
-              if (item.kind === 'RUBRIC_EXPANDED') {
-                const { col, rubric, criteria, critWidth } = item;
-                const totalUnzoomedW = col.width + criteria.length * critWidth;
-                const isColSelected = isColumnIdSelected(col.id);
-
-                return (
-                  <th
-                    key={`rubric-canopy-${col.id}`}
-                    colSpan={1 + criteria.length}
-                    onMouseDown={(e) => {
-                      if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault();
-                    }}
-                    onClick={(e) => {
-                      if (justResizedRef.current) return;
-                      e.stopPropagation();
-                      selectEntireColumn(col, {
-                        additive: e.metaKey || e.ctrlKey,
-                        range: e.shiftKey,
-                      });
-                    }}
-                    onDoubleClick={(e) => {
-                      if (justResizedRef.current) return;
-                      e.stopPropagation();
-                      toggleRubricColumnExpanded(col.id);
-                    }}
-                    onContextMenu={(e) => {
-                      if (justResizedRef.current) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (!isColumnIdSelected(col.id)) {
-                        selectEntireColumn(col);
-                      }
-                      setHeaderContextMenu({
-                        kind: 'COL',
-                        colId: col.id,
-                        x: e.clientX,
-                        y: e.clientY,
-                      });
-                    }}
-                    style={{
-                      height: canopyH,
-                      maxHeight: canopyH,
-                      backgroundColor: col.color,
-                    }}
-                    title={`${col.title} (${rubric.title}) — Doble clic aquí para plegar subcolumnas de criterios`}
-                    className={`border-r border-b-0 border-slate-300 p-0 text-center cursor-pointer hover:brightness-97 transition-[background-color,border-color,color,filter,opacity,box-shadow] relative overflow-hidden ${
-                      isColSelected ? 'col-header-selected' : ''
-                    }`}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: totalUnzoomedW,
-                        height: baseCanopyH,
-                        fontSize: `${baseTextFs}px`,
-                        transform: `scale(${gridZoom})`,
-                        transformOrigin: 'top left',
-                      }}
-                      className="px-2 flex items-center justify-between gap-1 text-[0.84em] font-bold text-slate-900 overflow-hidden"
-                    >
-                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                        <LayoutGrid style={baseSmallIconStyle} className="text-purple-700 shrink-0" />
-                        <span className="truncate">{col.title}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleRubricColumnExpanded(col.id);
-                        }}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        title="Plegar subcolumnas de criterios"
-                        aria-label={`Plegar criterios de ${col.title}`}
-                        className="px-1.5 py-0.5 rounded bg-white/80 hover:bg-purple-600 hover:text-white border border-purple-300/80 text-purple-800 text-[0.76em] font-bold inline-flex items-center gap-0.5 shrink-0"
-                      >
-                        <ChevronsLeft className="w-3 h-3" aria-hidden="true" />
-                        <span>Plegar</span>
-                      </button>
-                    </div>
-                  </th>
-                );
-              }
-
-              // Both FOLDER_CLOSED (colSpan=1) and FOLDER_OPEN (colSpan=1+childColSpan) render the top Row 1 canopy!
-              // Double-click on this top bar folds/unfolds the folder; clicking ⋮ edits the folder.
-              const { folder, childCols } = item;
-              const isClosed = item.kind === 'FOLDER_CLOSED';
-              const fldKey = isClosed ? `fld-top-${folder.id}` : `fld-hdr-${folder.id}`;
-              const hint = dropHint?.key === fldKey ? dropHint.mode : null;
-              const isDraggingThis = dragItem?.kind === 'FOLDER' && dragItem.id === folder.id;
-              const isFldSelected =
-                selectedColumnTarget?.kind === 'FOLDER' &&
-                selectedColumnTarget.folder.id === folder.id;
-              const unzoomedCanopyW =
-                (folder.width ?? 68) + (item.kind === 'FOLDER_OPEN' ? item.childWidthSum : 0);
-
-              return (
-                <th
-                  key={fldKey}
-                  colSpan={item.kind === 'FOLDER_OPEN' ? 1 + item.childColSpan : 1}
-                  draggable={!activeTab.isLocked && !device.isTouch}
-                  onPointerDown={(e) => {
-                    touchDoubleTap.start(e, `hdr-fld:${folder.id}`);
-                  }}
-                  onPointerMove={touchDoubleTap.move}
-                  onPointerUp={(e) => {
-                    touchDoubleTap.end(e, `hdr-fld:${folder.id}`, () => {
-                      if (justResizedRef.current) return;
-                      toggleFolderCollapse(activeTab.id, folder.id);
-                    });
-                  }}
-                  onPointerCancel={touchDoubleTap.cancel}
-                  onDragStart={(e) => {
-                    const payload: DragItemPayload = { kind: 'FOLDER', id: folder.id };
-                    setDragItem({ kind: 'FOLDER', id: folder.id });
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData(DRAG_MIME, JSON.stringify(payload));
-                    e.dataTransfer.setData('text/plain', folder.id);
-                  }}
-                  onDragEnd={clearDrag}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    if (!dragItem) return;
-                    if (dragItem.kind === 'FOLDER' && dragItem.id !== folder.id) {
-                      setDropHint({ key: fldKey, mode: getPointerHalf(e) });
-                    } else if (dragItem.kind === 'COL') {
-                      setDropHint({ key: fldKey, mode: 'INSIDE' });
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dropHint?.key === fldKey) setDropHint(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const payload = readDragPayload(e);
-                    if (payload) {
-                      if (payload.kind === 'FOLDER' && payload.id !== folder.id) {
-                        moveItemInActiveTab(payload, {
-                          kind: 'FOLDER',
-                          id: folder.id,
-                          position: getPointerHalf(e),
-                        });
-                      } else if (payload.kind === 'COL') {
-                        moveItemInActiveTab(payload, {
-                          kind: 'FOLDER',
-                          id: folder.id,
-                          position: 'INSIDE',
-                        });
-                      }
-                    }
-                    clearDrag();
-                  }}
-                  onClick={(e) => {
-                    if (justResizedRef.current || touchDoubleTap.wasDoubleTapJustHandled()) {
-                      return;
-                    }
-                    e.stopPropagation();
-                    if (
-                      !e.shiftKey &&
-                      !e.metaKey &&
-                      !e.ctrlKey &&
-                      touchDoubleTap.handleTouchClick(
-                        `hdr-fld:${folder.id}`,
-                        () => toggleFolderCollapse(activeTab.id, folder.id),
-                        device.isTouch
-                      )
-                    ) {
-                      return;
-                    }
-                    selectFolderSummaryColumn(folder, childCols);
-                  }}
-                  onDoubleClick={(e) => {
-                    if (justResizedRef.current || touchDoubleTap.wasDoubleTapJustHandled()) return;
-                    e.stopPropagation();
-                    toggleFolderCollapse(activeTab.id, folder.id);
-                  }}
-                  onContextMenu={(e) => {
-                    if (justResizedRef.current) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    selectFolderSummaryColumn(folder, childCols);
-                    setHeaderContextMenu({
-                      kind: 'FOLDER',
-                      folderId: folder.id,
-                      x: e.clientX,
-                      y: e.clientY,
-                    });
-                  }}
-                  style={{
-                    height: canopyH,
-                    maxHeight: canopyH,
-                    backgroundColor: folder.color,
-                    boxShadow:
-                      hint === 'BEFORE'
-                        ? 'inset 3px 0 0 #2563EB'
-                        : hint === 'AFTER'
-                          ? 'inset -3px 0 0 #2563EB'
-                          : undefined,
-                  }}
-                  title={`${folder.title} — Doble clic aquí: ${
-                    isClosed ? 'desplegar' : 'plegar'
-                  } carpeta · 1 clic: seleccionar · Clic derecho o ⋮: configurar`}
-                  className={`border-r border-b-0 border-slate-300 p-0 text-center cursor-pointer hover:brightness-97 transition-[background-color,border-color,color,filter,opacity,box-shadow] relative group overflow-hidden ${
-                    hint === 'INSIDE' ? 'ring-2 ring-inset ring-blue-500' : ''
-                  } ${isDraggingThis ? 'opacity-60' : ''} ${
-                    isFldSelected ? 'col-header-selected' : ''
-                  }`}
-                >
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: unzoomedCanopyW,
-                      height: baseCanopyH,
-                      fontSize: `${baseTextFs}px`,
-                      transform: `scale(${gridZoom})`,
-                      transformOrigin: 'top left',
-                    }}
-                    className="px-1.5 flex items-center justify-between gap-0.5 text-[0.86em] font-bold text-slate-900 overflow-hidden"
-                  >
-                    {!isClosed && (
-                      <GripVertical
-                        style={baseSmallIconStyle}
-                        className="text-slate-600/60 shrink-0"
-                      />
-                    )}
-                    <span className="truncate flex-1 text-center leading-tight">
-                      {!isClosed ? folder.title : (
-                        <span className="text-[0.82em] opacity-75">
-                          {childCols.length > 0 ? `${childCols.length} col.` : '·'}
-                        </span>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onEditFolder(activeTab.id, folder);
-                      }}
-                      onDoubleClick={(e) => e.stopPropagation()}
-                      title="Configurar carpeta"
-                      aria-label={`Configurar carpeta ${folder.title}`}
-                      className="p-0.5 rounded hover:bg-black/10 text-slate-700 shrink-0"
-                    >
-                      <MoreVertical style={baseSmallIconStyle} />
-                    </button>
-                  </div>
-
-                  {isClosed && (!device.isTouch || isFldSelected) && (
-                    <div
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={`Cambiar anchura de carpeta ${folder.title}`}
-                      title="Arrastra para ajustar ancho · Doble clic: ajustar al texto más largo"
-                      style={device.isTouch ? { touchAction: 'none' } : undefined}
-                      onClick={(e) => e.stopPropagation()}
-                      onDoubleClick={(e) => toggleAutoFitFolder(e, folder, childCols)}
-                      onPointerDown={(e) => startFolderResize(e, folder)}
-                      className={`absolute top-0 right-0 ${
-                        device.isTouch ? 'w-3.5 bg-blue-500/20' : 'w-1.5'
-                      } h-full cursor-col-resize hover:bg-blue-500/60 transition-colors z-20`}
-                    />
-                  )}
-                </th>
-              );
-            })}
-
+            {/* Row 0 Dynamic Headers: Standalone Cols + Outermost Folder Canopies */}
+            {(headerRows[0] ?? []).map((item) => renderHeaderCellItem(item))}
             {/* Add Column / Folder Top-Right Button (also acts as drop zone to pull columns OUT of folders or move to end) */}
             <th
               rowSpan={totalHeaderRows}
@@ -5434,12 +5901,14 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               className={`border-b border-slate-200 px-2 align-middle text-center relative transition-colors ${
                 dropHint?.key === 'end-zone'
                   ? 'bg-blue-100 ring-2 ring-inset ring-blue-500'
-                  : dragItem?.kind === 'COL' && dragItem.folderId !== null
+                  : (dragItem?.kind === 'COL' && dragItem.folderId !== null) ||
+                      (dragItem?.kind === 'FOLDER' && Boolean(dragItem.parentFolderId))
                     ? 'bg-blue-50 border-l-2 border-dashed border-l-blue-400'
                     : 'bg-slate-100'
               }`}
             >
-              {dragItem?.kind === 'COL' && dragItem.folderId !== null ? (
+              {(dragItem?.kind === 'COL' && dragItem.folderId !== null) ||
+              (dragItem?.kind === 'FOLDER' && Boolean(dragItem.parentFolderId)) ? (
                 <div className="flex flex-col items-center justify-center gap-1 text-blue-700 pointer-events-none px-1">
                   <FolderOutput className="w-4 h-4 shrink-0" />
                   <span className="text-[10px] font-bold leading-tight">Sacar de carpeta</span>
@@ -5608,419 +6077,16 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             </th>
           </tr>
 
-          {/* Row 2: Folder seamless left Summary Columns + Child Column Headers + Child Rubric Canopies */}
-          <tr>
-            {row2Slots.map((slot) => {
-              if (slot.kind === 'FOLDER_SUMMARY') {
-                const { folder, childCols, key, isOpen } = slot;
-                const fldW = folder.width ?? 68;
-                const isVertical = shouldRenderVerticalHeader(folder.title, fldW);
-                const isFldSelected =
-                  selectedColumnTarget?.kind === 'FOLDER' &&
-                  selectedColumnTarget.folder.id === folder.id;
-                const unzoomedFldSummaryH = baseHeaderH + (showLomloeBar ? baseLomloeRowH : 0);
-                const fldRowSpan = (hasExpandedChildRubric ? 2 : 1) + (showLomloeBar ? 1 : 0);
-
-                return (
-                  <th
-                    key={key}
-                    rowSpan={fldRowSpan > 1 ? fldRowSpan : undefined}
-                    onClick={(e) => {
-                      if (justResizedRef.current) return;
-                      e.stopPropagation();
-                      selectFolderSummaryColumn(folder, childCols);
-                    }}
-                    onDoubleClick={(e) => {
-                      if (justResizedRef.current) return;
-                      e.stopPropagation();
-                      onEditFolder(activeTab.id, folder);
-                    }}
-                    onContextMenu={(e) => {
-                      if (justResizedRef.current) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      selectFolderSummaryColumn(folder, childCols);
-                      setHeaderContextMenu({
-                        kind: 'FOLDER',
-                        folderId: folder.id,
-                        x: e.clientX,
-                        y: e.clientY,
-                      });
-                    }}
-                    onDragOver={(e) => {
-                      if (!dragItem || dragItem.kind !== 'COL') return;
-                      e.preventDefault();
-                      setDropHint({ key, mode: 'INSIDE' });
-                    }}
-                    onDragLeave={() => {
-                      if (dropHint?.key === key) setDropHint(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const payload = readDragPayload(e);
-                      if (payload?.kind === 'COL') {
-                        moveItemInActiveTab(payload, {
-                          kind: 'FOLDER',
-                          id: folder.id,
-                          position: 'INSIDE',
-                        });
-                      }
-                      clearDrag();
-                    }}
-                    style={{
-                      height: headerH + (showLomloeBar ? lomloeRowH : 0),
-                      maxHeight: headerH + (showLomloeBar ? lomloeRowH : 0),
-                      backgroundColor: folder.color,
-                    }}
-                    title={`${folder.title} (resumen) — 1 clic: seleccionar · Doble clic o clic derecho aquí: configurar · Doble clic arriba: ${
-                      isOpen ? 'plegar' : 'desplegar'
-                    }`}
-                    className={`border-r border-b border-t-0 border-slate-300 p-0 relative group cursor-pointer align-middle transition-[background-color,border-color,color,filter,opacity,box-shadow] hover:brightness-97 overflow-hidden ${
-                      dropHint?.key === key ? 'ring-2 ring-inset ring-blue-500' : ''
-                    } ${isFldSelected ? 'col-header-selected' : ''}`}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: fldW,
-                        height: unzoomedFldSummaryH,
-                        fontSize: `${baseTextFs}px`,
-                        transform: `scale(${gridZoom})`,
-                        transformOrigin: 'top left',
-                      }}
-                      className="pl-1.5 pr-2 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
-                    >
-                      <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
-                        {/* 1-click Copy Folder Summary Column button */}
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            copyColumnAlphabetical({ kind: 'FOLDER', folder, childCols });
-                          }}
-                          title="Copiar columna resumen de la carpeta en orden alfabético por apellidos"
-                          aria-label={`Copiar carpeta ${folder.title} por apellidos`}
-                          className={`h-[18px] w-[18px] rounded bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-300/80 flex items-center justify-center shadow-2xs transition-opacity shrink-0 ${
-                            isFldSelected || device.isTouch
-                              ? 'opacity-100'
-                              : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                          }`}
-                        >
-                          <Copy style={baseSmallIconStyle} />
-                        </button>
-                      </div>
-
-                      <div className="flex-1 flex flex-col items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
-                        {!isOpen ? (
-                          <span
-                            style={isVertical ? { maxHeight: Math.max(20, baseHeaderH - 44) } : undefined}
-                            className={`text-[0.86em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
-                              isVertical
-                                ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
-                                : 'text-center w-full'
-                            }`}
-                          >
-                            {folder.title}
-                          </span>
-                        ) : childCols.length === 0 && !activeTab.isLocked ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onNewColumn('NUMERIC', folder.id);
-                            }}
-                            title="Añadir primera columna a esta carpeta"
-                            className="px-1.5 py-0.5 rounded-md bg-white/85 border border-slate-300 hover:border-blue-400 hover:text-blue-700 text-[0.78em] font-semibold text-slate-700 flex items-center gap-0.5"
-                          >
-                            <Plus style={baseSmallIconStyle} />
-                            <span>Col</span>
-                          </button>
-                        ) : (
-                          <span className="text-[0.76em] font-semibold text-slate-600/85 text-center whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] leading-tight px-0.5">
-                            {folder.summaryMode === 'SUM'
-                              ? 'Suma'
-                              : folder.summaryMode === 'MAX'
-                                ? 'Máx.'
-                                : folder.summaryMode === 'MIN'
-                                  ? 'Mín.'
-                                  : 'Media'}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
-                        {/* 1-click Filter Folder Summary button */}
-                        {(() => {
-                          const activeFldCriteriaCount = getActiveCriteriaForTarget(
-                            effectiveStudentFilter,
-                            'FOLDER',
-                            folder.id
-                          ).size;
-                          const isFldFilterOpen =
-                            columnFilterPopover?.kind === 'FOLDER' &&
-                            columnFilterPopover.folderId === folder.id;
-                          const hasFldFilter = activeFldCriteriaCount > 0;
-                          return (
-                            <button
-                              type="button"
-                              data-folder-filter-btn={folder.id}
-                              aria-expanded={isFldFilterOpen}
-                              aria-pressed={hasFldFilter}
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onDoubleClick={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const r = e.currentTarget.getBoundingClientRect();
-                                setColumnFilterPopover((prev) =>
-                                  prev?.kind === 'FOLDER' && prev.folderId === folder.id
-                                    ? null
-                                    : {
-                                        kind: 'FOLDER',
-                                        folderId: folder.id,
-                                        rect: {
-                                          top: r.top,
-                                          bottom: r.bottom,
-                                          left: r.left,
-                                          right: r.right,
-                                        },
-                                      }
-                                );
-                              }}
-                              title={
-                                hasFldFilter
-                                  ? `Filtro activo en carpeta «${folder.title}» · Pulsa para cambiar o quitar`
-                                  : `Filtrar alumnos por la nota resumen de «${folder.title}»`
-                              }
-                              aria-label={`Filtrar alumnos por carpeta ${folder.title}`}
-                              className={`h-[18px] w-[18px] rounded border flex items-center justify-center shadow-2xs transition-all shrink-0 ${
-                                hasFldFilter
-                                  ? 'bg-blue-600 border-blue-700 text-white opacity-100 hover:bg-blue-700'
-                                  : `bg-white/90 hover:bg-blue-600 hover:text-white hover:border-blue-700 text-slate-600 border-slate-300/80 ${
-                                      isFldSelected || isFldFilterOpen || device.isTouch
-                                        ? 'opacity-90'
-                                        : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
-                                    }`
-                              }`}
-                            >
-                              <Filter className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                            </button>
-                          );
-                        })()}
-                      </div>
-                    </div>
-
-                    {/* Independent Folder Width Resize Handle (Tablet: only after folder is selected!) */}
-                    {(!device.isTouch || isFldSelected) && (
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label={`Cambiar anchura de carpeta ${folder.title}`}
-                        title="Arrastra para ajustar ancho · Doble clic: ajustar al texto más largo"
-                        style={device.isTouch ? { touchAction: 'none' } : undefined}
-                        onClick={(e) => e.stopPropagation()}
-                        onDoubleClick={(e) => toggleAutoFitFolder(e, folder, childCols)}
-                        onPointerDown={(e) => startFolderResize(e, folder)}
-                        className={`absolute top-0 right-0 ${
-                          device.isTouch ? 'w-3.5 bg-blue-500/20' : 'w-1.5'
-                        } h-full cursor-col-resize hover:bg-blue-500/60 transition-colors z-20`}
-                      />
-                    )}
-                    {/* Bottom-Edge Header Height Resize Handle */}
-                    {(!device.isTouch || isFldSelected) && (
-                      <div
-                        role="separator"
-                        aria-orientation="horizontal"
-                        aria-label="Cambiar altura de cabecera"
-                        title="Arrastra para ajustar altura de cabecera · Doble clic: autoajustar"
-                        style={device.isTouch ? { touchAction: 'none' } : undefined}
-                        onClick={(e) => e.stopPropagation()}
-                        onDoubleClick={toggleAutoFitHeaderHeight}
-                        onPointerDown={startHeaderHeightResize}
-                        className={`absolute left-0 bottom-0 w-full ${
-                          device.isTouch ? 'h-3 bg-blue-500/20' : 'h-1.5'
-                        } cursor-row-resize hover:bg-blue-500/60 transition-colors z-20`}
-                      />
-                    )}
-                  </th>
-                );
-              }
-
-              if (slot.kind === 'RUBRIC_CRITERION') {
-                // If this criterion belongs to an expanded CHILD rubric inside a folder, Row 2 renders the canopy above and Row 3 renders this criterion!
-                if (hasExpandedChildRubric && slot.isChild) {
-                  return null;
-                }
-                const { col, rubric, criterion, criterionIndex, key, width } = slot;
-                const critUnzoomedH = baseHeaderH + (showLomloeBar ? baseLomloeRowH : 0);
-                const critH = headerH + (showLomloeBar ? lomloeRowH : 0);
-                const critRowSpan = (hasExpandedChildRubric ? 2 : 1) + (showLomloeBar ? 1 : 0);
-                const isCritColSelected = isColumnIdSelected(col.id);
-                return (
-                  <th
-                    key={key}
-                    rowSpan={critRowSpan > 1 ? critRowSpan : undefined}
-                    data-rubric-crit-header={key}
-                    onMouseDown={(e) => {
-                      if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault();
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      selectEntireColumn(col, {
-                        additive: e.metaKey || e.ctrlKey,
-                        range: e.shiftKey,
-                      });
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      onEditColumn(col);
-                    }}
-                    style={{
-                      height: critH,
-                      maxHeight: critH,
-                      backgroundColor: blendWithWhite(col.color, 0.34),
-                    }}
-                    title={`Criterio ${criterionIndex + 1}: ${criterion.title} (Peso: ${criterion.weight}%) · Rúbrica: ${rubric.title}`}
-                    className={`border-r border-b border-t border-t-slate-300/80 border-slate-300 p-0 relative cursor-pointer align-middle transition-[background-color,border-color,color,filter,opacity,box-shadow] hover:brightness-97 overflow-hidden ${
-                      isCritColSelected ? 'col-header-selected' : ''
-                    }`}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width,
-                        height: critUnzoomedH,
-                        fontSize: `${baseTextFs}px`,
-                        transform: `scale(${gridZoom})`,
-                        transformOrigin: 'top left',
-                      }}
-                      className="px-1 py-1 flex flex-col items-center justify-between gap-0.5 overflow-hidden"
-                    >
-                      <span className="px-1 py-0 rounded bg-purple-100/90 border border-purple-200 text-[0.68em] font-extrabold text-purple-900 leading-tight shrink-0">
-                        C{criterionIndex + 1} · {criterion.weight}%
-                      </span>
-                      <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
-                        <span className="text-[0.8em] font-semibold text-slate-800 leading-tight text-center line-clamp-3 break-words">
-                          {criterion.title}
-                        </span>
-                      </div>
-                    </div>
-                  </th>
-                );
-              }
-
-              // Expanded CHILD rubric inside an open folder renders its horizontal folder-style canopy in Row 2!
-              const childExpandedRubric =
-                hasExpandedChildRubric && slot.isChild && expandedRubricIds.has(slot.col.id)
-                  ? resolveColumnRubric(slot.col)
-                  : null;
-              if (childExpandedRubric && childExpandedRubric.criteria.length > 0) {
-                const { col } = slot;
-                const critCount = childExpandedRubric.criteria.length;
-                const totalUnzoomedW = col.width + critCount * 75;
-                const isColSelected = isColumnIdSelected(col.id);
-                return (
-                  <th
-                    key={`rubric-child-canopy-${col.id}`}
-                    colSpan={1 + critCount}
-                    onMouseDown={(e) => {
-                      if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault();
-                    }}
-                    onClick={(e) => {
-                      if (justResizedRef.current) return;
-                      e.stopPropagation();
-                      selectEntireColumn(col, {
-                        additive: e.metaKey || e.ctrlKey,
-                        range: e.shiftKey,
-                      });
-                    }}
-                    onDoubleClick={(e) => {
-                      if (justResizedRef.current) return;
-                      e.stopPropagation();
-                      toggleRubricColumnExpanded(col.id);
-                    }}
-                    onContextMenu={(e) => {
-                      if (justResizedRef.current) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (!isColumnIdSelected(col.id)) {
-                        selectEntireColumn(col);
-                      }
-                      setHeaderContextMenu({
-                        kind: 'COL',
-                        colId: col.id,
-                        x: e.clientX,
-                        y: e.clientY,
-                      });
-                    }}
-                    style={{
-                      height: subCanopyH,
-                      maxHeight: subCanopyH,
-                      backgroundColor: col.color,
-                    }}
-                    title={`${col.title} (${childExpandedRubric.title}) — Doble clic para plegar subcolumnas`}
-                    className={`border-r border-b-0 border-t border-t-slate-300/80 border-slate-300 p-0 text-center cursor-pointer hover:brightness-97 transition-[background-color,border-color,color,filter,opacity,box-shadow] relative overflow-hidden ${
-                      isColSelected ? 'col-header-selected' : ''
-                    }`}
-                  >
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        width: totalUnzoomedW,
-                        height: subCanopyBaseH,
-                        fontSize: `${baseTextFs}px`,
-                        transform: `scale(${gridZoom})`,
-                        transformOrigin: 'top left',
-                      }}
-                      className="px-2 flex items-center justify-between gap-1 text-[0.82em] font-bold text-slate-900 overflow-hidden"
-                    >
-                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                        <LayoutGrid style={baseSmallIconStyle} className="text-purple-700 shrink-0" />
-                        <span className="truncate">{col.title}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleRubricColumnExpanded(col.id);
-                        }}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        title="Plegar subcolumnas de criterios"
-                        aria-label={`Plegar criterios de ${col.title}`}
-                        className="px-1.5 py-0.5 rounded bg-white/80 hover:bg-purple-600 hover:text-white border border-purple-300/80 text-purple-800 text-[0.74em] font-bold inline-flex items-center gap-0.5 shrink-0"
-                      >
-                        <ChevronsLeft className="w-3 h-3" aria-hidden="true" />
-                        <span>Plegar</span>
-                      </button>
-                    </div>
-                  </th>
-                );
-              }
-
-              const isStandaloneExpandedRubric =
-                !slot.isChild && slot.col.type === 'RUBRIC' && expandedRubricIds.has(slot.col.id);
-              return renderColumnHeaderCell(
-                slot.col,
-                false,
-                isStandaloneExpandedRubric,
-                hasExpandedChildRubric ? 2 : undefined
-              );
-            })}
-          </tr>
-
+          {/* Rows 1..canopyRowCount: Nested folder canopies, folder summaries & child column headers */}
+          {headerRows.slice(1).map((rowItems, idx) => (
+            <tr key={`hdr-row-${idx + 1}`}>
+              {rowItems.map((item) => renderHeaderCellItem(item))}
+            </tr>
+          ))}
           {/* Row 3 (only when a rubric INSIDE a folder is expanded): overall rubric cell + criterion subcolumns */}
           {hasExpandedChildRubric && (
             <tr>
-              {row2Slots.map((slot) => {
+              {displaySlots.map((slot) => {
                 if (slot.kind === 'FOLDER_SUMMARY') return null;
                 if (slot.kind === 'COL') {
                   if (!slot.isChild || !expandedRubricIds.has(slot.col.id)) return null;
@@ -11510,7 +11576,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               .sort((a, b) => a.orderIndex - b.orderIndex);
             const editableChildColIds = activeTab.isLocked
               ? []
-              : childCols
+              : getFolderAllDescendantColumns(activeTab, folder.id)
                   .filter((c) => c.type !== 'AVERAGE' && c.type !== 'TEXT' && !c.isLocked)
                   .map((c) => c.id);
             const emptyFolderNpCount =
@@ -11596,6 +11662,11 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               }
             }}
             onEditFolder={(folder) => onEditFolder(activeTab.id, folder)}
+            onNewSubfolder={(parentFolder) => {
+              setSubfolderPromptParent(parentFolder);
+              setNewSubfolderTitle('');
+              setNewSubfolderColor('#DBEAFE');
+            }}
             onToggleFolderCollapse={(folder) => toggleFolderCollapse(activeTab.id, folder.id)}
             onCopyFolderGrades={(folder, childCols) =>
               copyColumnAlphabetical({ kind: 'FOLDER', folder, childCols })
@@ -11613,6 +11684,102 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           />
         );
       })()}
+
+      {/* Lightweight modal to create a nested subfolder directly inside a parent folder */}
+      {subfolderPromptParent &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Nueva subcarpeta dentro de ${subfolderPromptParent.title}`}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setSubfolderPromptParent(null);
+            }}
+            className="fixed inset-0 z-[95] bg-slate-900/35 backdrop-blur-[1px] flex items-center justify-center p-4"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = newSubfolderTitle.trim();
+                if (!trimmed) return;
+                addFolder(trimmed, newSubfolderColor, subfolderPromptParent.id);
+                showCopyToast(`Subcarpeta «${trimmed}» creada dentro de «${subfolderPromptParent.title}»`);
+                setSubfolderPromptParent(null);
+              }}
+              className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl p-4 space-y-3 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">Nueva subcarpeta</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Dentro de: <span className="font-semibold text-slate-700">{subfolderPromptParent.title}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubfolderPromptParent(null)}
+                  aria-label="Cerrar"
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nombre</label>
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={newSubfolderTitle}
+                  onChange={(e) => setNewSubfolderTitle(e.target.value)}
+                  placeholder="Ej. Plickers, Prácticas, Lecturas..."
+                  className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Color</label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {['#DBEAFE', '#DCFCE7', '#FEF08A', '#FFEDD5', '#EDE9FE', '#FCE7F3', '#E2E8F0', '#FFFFFF'].map(
+                    (hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setNewSubfolderColor(hex)}
+                        style={{ backgroundColor: hex }}
+                        className={`w-6 h-6 rounded-lg border-2 ${
+                          newSubfolderColor.toLowerCase() === hex.toLowerCase()
+                            ? 'border-slate-900 scale-110'
+                            : 'border-slate-200'
+                        }`}
+                      />
+                    )
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSubfolderPromptParent(null)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-xl bg-blue-600 text-white font-semibold hover:bg-blue-700 flex items-center gap-1.5"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Crear subcarpeta</span>
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )}
 
       {/* Column / Folder Student Filter Criteria Popover */}
       {columnFilterPopover && (() => {

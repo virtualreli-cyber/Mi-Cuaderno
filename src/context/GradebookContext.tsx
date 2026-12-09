@@ -30,7 +30,7 @@ import {
 import { createSeedWorkspace } from '../data/seedData';
 import {
   cloneColumnBatch,
-  cloneFolderWithColumns,
+  cloneFolderSubtree,
   cloneSingleColumn,
   cloneTabEntity,
   cloneTabsWithRemappedIds,
@@ -71,6 +71,11 @@ import {
 } from '../engine/undoHelpers';
 import {
   getCanonicalItemOrder,
+  getFolderAncestors,
+  getFolderDescendantIds,
+  getFolderDirectChildren,
+  getValidParentFolderId,
+  isFolderDescendantOf,
   moveItemInTab,
   stepColumnHorizontally,
   stepFolderHorizontally,
@@ -272,7 +277,7 @@ interface GradebookContextValue {
   reorderTabs: (draggedTabId: string, targetTabId: string) => void;
 
   // Folders CRUD
-  addFolder: (title: string, color: string) => FolderEntity | null;
+  addFolder: (title: string, color: string, parentFolderId?: string | null) => FolderEntity | null;
   updateFolder: (tabId: string, folderId: string, patch: Partial<FolderEntity>) => void;
   toggleFolderCollapse: (tabId: string, folderId: string) => void;
   deleteFolder: (tabId: string, folderId: string) => void;
@@ -1221,10 +1226,16 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           Boolean(studentGroupKey) &&
           Boolean(targetClass.collapsedGroups?.includes(studentGroupKey!));
 
-        const targetFolder = folderIdToOpen
-          ? targetTab.folders.find((f) => f.id === folderIdToOpen)
-          : undefined;
-        const needsFolderOpen = Boolean(targetFolder?.isCollapsed);
+        const folderIdsToOpen = new Set<string>();
+        if (folderIdToOpen) {
+          folderIdsToOpen.add(folderIdToOpen);
+          for (const anc of getFolderAncestors(targetTab, folderIdToOpen)) {
+            folderIdsToOpen.add(anc.id);
+          }
+        }
+        const needsFolderOpen = Array.from(folderIdsToOpen).some(
+          (fid) => targetTab.folders.find((f) => f.id === fid)?.isCollapsed
+        );
 
         if (needsFolderOpen || needsGroupUncollapse) {
           nextClasses = prev.classes.map((c) =>
@@ -1247,7 +1258,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                             : {
                                 ...t,
                                 folders: t.folders.map((f) =>
-                                  f.id === folderIdToOpen ? { ...f, isCollapsed: false } : f
+                                  folderIdsToOpen.has(f.id) ? { ...f, isCollapsed: false } : f
                                 ),
                               }
                         ),
@@ -2019,7 +2030,6 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         const srcFolder = srcTab?.folders.find((f) => f.id === folderId);
         if (!srcTab || !srcFolder) return prev;
 
-        const srcChildren = srcTab.columns.filter((c) => c.folderId === srcFolder.id);
         const mode = options?.mode ?? 'ADD';
         const replaceId = mode === 'REPLACE' ? options?.replaceFolderId : undefined;
 
@@ -2033,43 +2043,70 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
             const currentOrder = getCanonicalItemOrder(tab);
 
             if (replaceId && tab.folders.some((f) => f.id === replaceId)) {
+              const replaceParentId = getValidParentFolderId(tab, replaceId);
+              const oldSubtreeFolderIds = new Set<string>([
+                replaceId,
+                ...getFolderDescendantIds(tab, replaceId),
+              ]);
               const oldChildIds = new Set(
-                tab.columns.filter((c) => c.folderId === replaceId).map((c) => c.id)
+                tab.columns
+                  .filter((c) => c.folderId && oldSubtreeFolderIds.has(c.folderId))
+                  .map((c) => c.id)
               );
               for (const k of Object.keys(nextCells)) {
                 const colPart = k.split('::')[1];
-                if (colPart && oldChildIds.has(colPart)) delete nextCells[k];
+                if (colPart && (oldChildIds.has(colPart) || oldSubtreeFolderIds.has(colPart))) {
+                  delete nextCells[k];
+                }
               }
 
-              const { folder: clonedFld, columns: clonedCols } = cloneFolderWithColumns(
-                srcFolder,
-                srcChildren,
+              const {
+                rootFolder: clonedRoot,
+                folders: clonedFolders,
+                columns: clonedCols,
+              } = cloneFolderSubtree(
+                srcTab,
+                srcFolder.id,
                 tab.folders.length,
-                tab.columns.length
+                tab.columns.length,
+                replaceParentId
               );
 
-              const nextFolders = tab.folders.map((f) => (f.id === replaceId ? clonedFld : f));
-              const remainingCols = tab.columns.filter((c) => c.folderId !== replaceId);
-              const nextOrder = currentOrder.map((id) => (id === replaceId ? clonedFld.id : id));
+              const remainingFolders = tab.folders.filter((f) => !oldSubtreeFolderIds.has(f.id));
+              const remainingCols = tab.columns.filter(
+                (c) => !c.folderId || !oldSubtreeFolderIds.has(c.folderId)
+              );
+              const nextOrder = replaceParentId
+                ? currentOrder
+                : currentOrder.map((id) => (id === replaceId ? clonedRoot.id : id));
 
               return syncTabOrderIndices(
-                { ...tab, folders: nextFolders, columns: [...remainingCols, ...clonedCols] },
+                {
+                  ...tab,
+                  folders: [...remainingFolders, ...clonedFolders],
+                  columns: [...remainingCols, ...clonedCols],
+                },
                 nextOrder
               );
             }
 
-            const { folder: clonedFld, columns: clonedCols } = cloneFolderWithColumns(
-              srcFolder,
-              srcChildren,
+            const {
+              rootFolder: clonedRoot,
+              folders: clonedFolders,
+              columns: clonedCols,
+            } = cloneFolderSubtree(
+              srcTab,
+              srcFolder.id,
               tab.folders.length,
-              tab.columns.length
+              tab.columns.length,
+              null
             );
-            const nextOrder = [...currentOrder, clonedFld.id];
+            const nextOrder = [...currentOrder, clonedRoot.id];
 
             return syncTabOrderIndices(
               {
                 ...tab,
-                folders: [...tab.folders, clonedFld],
+                folders: [...tab.folders, ...clonedFolders],
                 columns: [...tab.columns, ...clonedCols],
               },
               nextOrder
@@ -2268,27 +2305,51 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   // Folders CRUD
   // =====================================================================
   const addFolder = useCallback<GradebookContextValue['addFolder']>(
-    (title, color) => {
+    (title, color, parentFolderId = null) => {
       if (!activeTab) return null;
+      const validParent =
+        parentFolderId && activeTab.folders.some((f) => f.id === parentFolderId)
+          ? parentFolderId
+          : null;
+      const maxExistingOrder = Math.max(
+        ...activeTab.folders.map((f) => f.orderIndex),
+        ...activeTab.columns.map((c) => c.orderIndex),
+        -1
+      );
       const fld: FolderEntity = {
         id: makeId('fld'),
+        ...(validParent ? { parentFolderId: validParent } : {}),
         title: title.trim() || 'Nueva Carpeta',
         color: color || '#FFFFFF',
         width: 80,
-        orderIndex: activeTab.folders.length,
+        orderIndex: maxExistingOrder + 1,
         isCollapsed: false,
         summaryMode: 'ARITHMETIC_MEAN',
         ignoreEmpty: true,
         colorMode: 'CELL_BG',
       };
-      mutateActiveBook((book) => ({
-        ...book,
-        tabs: book.tabs.map((t) => {
-          if (t.id !== activeTab.id) return t;
-          const nextOrder = [...getCanonicalItemOrder(t), fld.id];
-          return syncTabOrderIndices({ ...t, folders: [...t.folders, fld] }, nextOrder);
-        }),
-      }));
+      mutateActiveBook((book, ws) => {
+        const nextBook: ClassBook = {
+          ...book,
+          tabs: book.tabs.map((t) => {
+            if (t.id !== activeTab.id) return t;
+            const ancestorIds = validParent
+              ? new Set<string>([validParent, ...getFolderAncestors(t, validParent).map((a) => a.id)])
+              : new Set<string>();
+            const expandedFolders =
+              ancestorIds.size > 0
+                ? t.folders.map((f) => (ancestorIds.has(f.id) ? { ...f, isCollapsed: false } : f))
+                : t.folders;
+            const currentOrder = getCanonicalItemOrder(t);
+            const nextOrder = validParent ? currentOrder : [...currentOrder, fld.id];
+            return syncTabOrderIndices(
+              { ...t, folders: [...expandedFolders, fld] },
+              nextOrder
+            );
+          }),
+        };
+        return recalculateBook(nextBook, ws.rubrics);
+      });
       return fld;
     },
     [activeTab, mutateActiveBook]
@@ -2296,17 +2357,86 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
 
   const updateFolder = useCallback<GradebookContextValue['updateFolder']>(
     (tabId, folderId, patch) => {
-      mutateActiveBook((book) => ({
-        ...book,
-        tabs: book.tabs.map((t) =>
-          t.id === tabId
-            ? {
-                ...t,
-                folders: t.folders.map((f) => (f.id === folderId ? { ...f, ...patch } : f)),
+      mutateActiveBook((book, ws) => {
+        const nextBook: ClassBook = {
+          ...book,
+          tabs: book.tabs.map((t) => {
+            if (t.id !== tabId) return t;
+            const existing = t.folders.find((f) => f.id === folderId);
+            if (!existing) return t;
+
+            const prevParentId = getValidParentFolderId(t, folderId);
+            let nextParentId = prevParentId;
+            let parentChanged = false;
+
+            if (patch.parentFolderId !== undefined) {
+              const requested = patch.parentFolderId || null;
+              if (
+                requested === null ||
+                (requested !== folderId &&
+                  t.folders.some((f) => f.id === requested) &&
+                  !isFolderDescendantOf(t, requested, folderId))
+              ) {
+                nextParentId = requested;
+                parentChanged = nextParentId !== prevParentId;
               }
-            : t
-        ),
-      }));
+            }
+
+            const maxExistingOrder = Math.max(
+              ...t.folders.map((f) => f.orderIndex),
+              ...t.columns.map((c) => c.orderIndex),
+              -1
+            );
+            const ancestorIdsToExpand =
+              parentChanged && nextParentId
+                ? new Set<string>([
+                    nextParentId,
+                    ...getFolderAncestors(t, nextParentId).map((a) => a.id),
+                  ])
+                : new Set<string>();
+
+            const nextFolders = t.folders.map((f) => {
+              if (f.id === folderId) {
+                const updated: FolderEntity = {
+                  ...f,
+                  ...patch,
+                  ...(parentChanged ? { orderIndex: maxExistingOrder + 1 } : {}),
+                };
+                if (nextParentId) {
+                  updated.parentFolderId = nextParentId;
+                } else {
+                  delete updated.parentFolderId;
+                }
+                return updated;
+              }
+              if (ancestorIdsToExpand.has(f.id)) {
+                return { ...f, isCollapsed: false };
+              }
+              return f;
+            });
+
+            if (!parentChanged) {
+              return { ...t, folders: nextFolders };
+            }
+
+            const currentOrder = getCanonicalItemOrder(t);
+            let nextOrder = currentOrder.filter((id) => id !== folderId);
+            if (nextParentId === null) {
+              // Moving out to top level: insert right after former root ancestor so it stays nearby
+              const prevAncestors = getFolderAncestors(t, folderId);
+              const formerRootId = prevAncestors[0]?.id ?? prevParentId;
+              const prevRootIdx = formerRootId ? nextOrder.indexOf(formerRootId) : -1;
+              if (prevRootIdx >= 0) {
+                nextOrder.splice(prevRootIdx + 1, 0, folderId);
+              } else {
+                nextOrder.push(folderId);
+              }
+            }
+            return syncTabOrderIndices({ ...t, folders: nextFolders }, nextOrder);
+          }),
+        };
+        return recalculateBook(nextBook, ws.rubrics);
+      });
     },
     [mutateActiveBook]
   );
@@ -2349,19 +2479,39 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
             cells: nextCells,
             tabs: book.tabs.map((t) => {
               if (t.id !== tabId) return t;
-              const childIds = t.columns
-                .filter((c) => c.folderId === folderId)
-                .sort((a, b) => a.orderIndex - b.orderIndex)
-                .map((c) => c.id);
+              const promotedParentId = getValidParentFolderId(t, folderId);
+              const directChildren = getFolderDirectChildren(t, folderId);
+              const directChildIds = directChildren.map((ch) =>
+                ch.kind === 'COL' ? ch.col.id : ch.folder.id
+              );
               const currentOrder = getCanonicalItemOrder(t);
-              const nextOrder = currentOrder.flatMap((id) => (id === folderId ? childIds : [id]));
+              const nextOrder =
+                promotedParentId === null
+                  ? currentOrder.flatMap((id) => (id === folderId ? directChildIds : [id]))
+                  : currentOrder;
+
+              const nextFolders = t.folders
+                .filter((f) => f.id !== folderId)
+                .map((f) => {
+                  if (getValidParentFolderId(t, f.id) !== folderId) return f;
+                  const promoted = { ...f };
+                  if (promotedParentId) {
+                    promoted.parentFolderId = promotedParentId;
+                  } else {
+                    delete promoted.parentFolderId;
+                  }
+                  return promoted;
+                });
+
+              const nextCols = t.columns.map((c) =>
+                c.folderId === folderId ? { ...c, folderId: promotedParentId } : c
+              );
+
               return syncTabOrderIndices(
                 {
                   ...t,
-                  folders: t.folders.filter((f) => f.id !== folderId),
-                  columns: t.columns.map((c) =>
-                    c.folderId === folderId ? { ...c, folderId: null } : c
-                  ),
+                  folders: nextFolders,
+                  columns: nextCols,
                 },
                 nextOrder
               );
