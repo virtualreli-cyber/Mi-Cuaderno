@@ -82,12 +82,7 @@ const CuadernoShell: React.FC = () => {
   const showReportsView = mainView === 'REPORTS';
 
   const openReports = (intent?: ReportLaunchIntent) => {
-    setReportIntent(
-      intent ?? {
-        scope: activeBook && !activeBook.isTemplate ? 'CLASS' : 'GLOBAL',
-        bookId: activeBook && !activeBook.isTemplate ? activeBook.id : undefined,
-      }
-    );
+    setReportIntent(intent ?? null);
     setMainView('REPORTS');
   };
   const [educamosSyncToast, setEducamosSyncToast] = useState<string | null>(null);

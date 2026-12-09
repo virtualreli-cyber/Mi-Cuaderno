@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -56,6 +56,38 @@ const SCOPE_TABS: Array<{
   { id: 'STUDENT_BATCH', label: 'Lote alumnos', shortLabel: 'Lote clase', icon: FileText },
 ];
 
+const REPORTS_STATE_STORAGE_KEY = 'cuaderno_reports_view_state_v1';
+
+interface PersistedReportsViewState {
+  scope: ReportScope;
+  termKey: string;
+  school: string;
+  bookId: string;
+  studentId: string;
+  configOpen: boolean;
+  previewScrollTop: number;
+  sidebarScrollTop: number;
+}
+
+function loadPersistedReportsState(): Partial<PersistedReportsViewState> {
+  try {
+    const raw = localStorage.getItem(REPORTS_STATE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePersistedReportsState(state: PersistedReportsViewState): void {
+  try {
+    localStorage.setItem(REPORTS_STATE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage write errors
+  }
+}
+
 export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
   initialIntent,
   onBackToBook,
@@ -67,22 +99,59 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
     [workspace.classes]
   );
 
-  const [scope, setScope] = useState<ReportScope>(initialIntent?.scope ?? 'CLASS');
+  const savedViewState = useMemo(() => loadPersistedReportsState(), []);
+
+  const [scope, setScope] = useState<ReportScope>(
+    initialIntent?.scope ?? savedViewState.scope ?? 'CLASS'
+  );
   const [selectedTermKey, setSelectedTermKey] = useState<string>(
-    initialIntent?.termKey ?? 'ALL'
+    initialIntent?.termKey ?? savedViewState.termKey ?? 'ALL'
   );
   const [selectedSchool, setSelectedSchool] = useState<string>(
-    initialIntent?.school ?? activeBook?.school?.trim() ?? ''
+    initialIntent?.school ?? savedViewState.school ?? activeBook?.school?.trim() ?? ''
   );
   const [selectedBookId, setSelectedBookId] = useState<string>(
-    initialIntent?.bookId ?? activeBook?.id ?? realClasses[0]?.id ?? ''
+    initialIntent?.bookId ??
+      savedViewState.bookId ??
+      activeBook?.id ??
+      realClasses[0]?.id ??
+      ''
   );
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
-    initialIntent?.studentId ?? ''
+    initialIntent?.studentId ?? savedViewState.studentId ?? ''
   );
 
   const [config, setConfig] = useState<ReportConfig>(() => loadReportConfig());
-  const [configOpen, setConfigOpen] = useState<boolean>(true);
+  const [configOpen, setConfigOpen] = useState<boolean>(
+    typeof savedViewState.configOpen === 'boolean' ? savedViewState.configOpen : true
+  );
+
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+  const sidebarScrollRef = useRef<HTMLElement>(null);
+  const scrollStateRef = useRef({
+    previewScrollTop: initialIntent ? 0 : (savedViewState.previewScrollTop ?? 0),
+    sidebarScrollTop: savedViewState.sidebarScrollTop ?? 0,
+  });
+
+  // Restore scroll positions on mount
+  useLayoutEffect(() => {
+    const pTop = scrollStateRef.current.previewScrollTop;
+    const sTop = scrollStateRef.current.sidebarScrollTop;
+    if (previewScrollRef.current && pTop > 0) {
+      previewScrollRef.current.scrollTop = pTop;
+    }
+    if (sidebarScrollRef.current && sTop > 0) {
+      sidebarScrollRef.current.scrollTop = sTop;
+    }
+    requestAnimationFrame(() => {
+      if (previewScrollRef.current && pTop > 0) {
+        previewScrollRef.current.scrollTop = pTop;
+      }
+      if (sidebarScrollRef.current && sTop > 0) {
+        sidebarScrollRef.current.scrollTop = sTop;
+      }
+    });
+  }, []);
 
   // Sync if launched with a new intent
   useEffect(() => {
@@ -92,12 +161,35 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
     if (initialIntent.school) setSelectedSchool(initialIntent.school);
     if (initialIntent.bookId) setSelectedBookId(initialIntent.bookId);
     if (initialIntent.studentId) setSelectedStudentId(initialIntent.studentId);
+    scrollStateRef.current.previewScrollTop = 0;
+    if (previewScrollRef.current) previewScrollRef.current.scrollTop = 0;
   }, [initialIntent]);
 
   // Persist config changes
   useEffect(() => {
     saveReportConfig(config);
   }, [config]);
+
+  // Persist view state (scope, selections, configOpen, scroll)
+  useEffect(() => {
+    savePersistedReportsState({
+      scope,
+      termKey: selectedTermKey,
+      school: selectedSchool,
+      bookId: selectedBookId,
+      studentId: selectedStudentId,
+      configOpen,
+      previewScrollTop: scrollStateRef.current.previewScrollTop,
+      sidebarScrollTop: scrollStateRef.current.sidebarScrollTop,
+    });
+  }, [
+    scope,
+    selectedTermKey,
+    selectedSchool,
+    selectedBookId,
+    selectedStudentId,
+    configOpen,
+  ]);
 
   const globalAnalytics = useMemo(
     () => computeGlobalAnalytics(workspace, selectedTermKey, 'ALL'),
@@ -574,6 +666,20 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
           {/* Configuration Sidebar */}
           {configOpen && (
             <aside
+              ref={sidebarScrollRef}
+              onScroll={(e) => {
+                scrollStateRef.current.sidebarScrollTop = e.currentTarget.scrollTop;
+                savePersistedReportsState({
+                  scope,
+                  termKey: selectedTermKey,
+                  school: selectedSchool,
+                  bookId: selectedBookId,
+                  studentId: selectedStudentId,
+                  configOpen,
+                  previewScrollTop: scrollStateRef.current.previewScrollTop,
+                  sidebarScrollTop: scrollStateRef.current.sidebarScrollTop,
+                });
+              }}
               aria-label="Configuración del informe"
               className="w-full sm:w-[300px] lg:w-[312px] shrink-0 bg-white border-r border-slate-200 overflow-y-auto p-3.5 space-y-4 z-10"
             >
@@ -753,7 +859,23 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
           )}
 
           {/* Live Preview Pane */}
-          <div className="flex-1 overflow-y-auto p-3 sm:p-5 bg-slate-100/70">
+          <div
+            ref={previewScrollRef}
+            onScroll={(e) => {
+              scrollStateRef.current.previewScrollTop = e.currentTarget.scrollTop;
+              savePersistedReportsState({
+                scope,
+                termKey: selectedTermKey,
+                school: selectedSchool,
+                bookId: selectedBookId,
+                studentId: selectedStudentId,
+                configOpen,
+                previewScrollTop: scrollStateRef.current.previewScrollTop,
+                sidebarScrollTop: scrollStateRef.current.sidebarScrollTop,
+              });
+            }}
+            className="flex-1 overflow-y-auto p-3 sm:p-5 bg-slate-100/70"
+          >
             <div
               className={`mx-auto transition-all ${
                 config.a4PreviewMode

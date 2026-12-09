@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -67,6 +67,25 @@ interface CoverPrefsV2 {
 }
 
 const COVER_PREFS_KEY = 'cuaderno_cover_prefs_v2';
+const COVER_SCROLL_KEY = 'cuaderno_cover_scroll_v1';
+
+function loadCoverScroll(): number {
+  try {
+    const raw = localStorage.getItem(COVER_SCROLL_KEY);
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveCoverScroll(top: number): void {
+  try {
+    localStorage.setItem(COVER_SCROLL_KEY, String(Math.max(0, Math.round(top))));
+  } catch {
+    // ignore storage write errors
+  }
+}
 
 const STANDARD_EVAL_SLOTS = [
   { termKey: 'TERM_1', shortLabel: '1ª Ev.', label: '1.ª Evaluación' },
@@ -402,6 +421,30 @@ export const CoverDashboardView: React.FC<CoverDashboardViewProps> = ({
 }) => {
   const { workspace, activeBook } = useGradebook();
   const [prefs, setPrefs] = useState<CoverPrefsV2>(() => loadCoverPrefs());
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollRestoredRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || scrollRestoredRef.current) return;
+    scrollRestoredRef.current = true;
+    const saved = loadCoverScroll();
+    if (saved > 0) {
+      el.scrollTop = saved;
+      requestAnimationFrame(() => {
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.scrollTop = saved;
+        }
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    return () => {
+      if (el) saveCoverScroll(el.scrollTop);
+    };
+  }, []);
 
   const updatePrefs = (updater: (prev: CoverPrefsV2) => CoverPrefsV2) => {
     setPrefs((prev) => {
@@ -1577,7 +1620,11 @@ export const CoverDashboardView: React.FC<CoverDashboardViewProps> = ({
       </div>
 
       {/* Main Scrollable Content */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => saveCoverScroll(e.currentTarget.scrollTop)}
+        className="flex-1 overflow-y-auto px-3 sm:px-5 py-4"
+      >
         <div className="max-w-[1440px] mx-auto space-y-5 pb-6">
           {/* LEVEL 0: Top Global (or Active Cross-Filter) Collapsible Executive Block */}
           <section
