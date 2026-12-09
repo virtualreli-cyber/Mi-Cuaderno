@@ -317,3 +317,69 @@ tr.active-cell-row > td:not(.cell-selected):not(.cell-multi-selected):not(.col-c
     background: #94a3b8;
   }
 }
+
+/* =====================================================================
+ * Vector PDF Print Styles for Reports Center
+ * ===================================================================== */
+.cuaderno-print-only {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 11mm 12mm;
+}
+
+@media print {
+  html,
+  body {
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #root {
+    display: none !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .cuaderno-print-only {
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 11px !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .report-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .report-page-break {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
+
+  .cuaderno-print-only table {
+    page-break-inside: auto;
+  }
+
+  .cuaderno-print-only thead {
+    display: table-header-group;
+  }
+
+  .cuaderno-print-only tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

@@ -11,11 +11,13 @@ import {
   CloudOff,
   Dices,
   Download,
+  FileBarChart2,
   FileSpreadsheet,
   Globe,
   GraduationCap,
   HardDrive,
   History,
+  LayoutDashboard,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -97,11 +99,15 @@ interface TopBarProps {
   drawerOpen?: boolean;
   onToggleDrawer?: () => void;
   showPendingView: boolean;
+  showCoverView: boolean;
+  showReportsView: boolean;
   pendingImmediateCount: number;
   pendingEducamosCount: number;
   pendingCountByBookId: Record<string, number>;
   onTogglePendingView: () => void;
-  onClosePendingView: () => void;
+  onToggleCoverView: () => void;
+  onToggleReportsView: () => void;
+  onCloseSpecialViews: () => void;
   onOpenAuth: () => void;
   onOpenViewSettings: () => void;
   onOpenLomloeManager: () => void;
@@ -115,11 +121,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   drawerOpen = false,
   onToggleDrawer,
   showPendingView,
+  showCoverView,
+  showReportsView,
   pendingImmediateCount,
   pendingEducamosCount,
   pendingCountByBookId,
   onTogglePendingView,
-  onClosePendingView,
+  onToggleCoverView,
+  onToggleReportsView,
+  onCloseSpecialViews,
   onOpenAuth,
   onOpenViewSettings,
   onOpenLomloeManager,
@@ -455,7 +465,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, [localSearchHighlightIdx, localSearchOpen, localSearchMatches.length]);
 
   const handleJumpToLocalStudent = (studentId: string) => {
-    if (showPendingView) onClosePendingView();
+    if (showPendingView || showCoverView || showReportsView) onCloseSpecialViews();
     setLocalSearchOpen(false);
     requestAnimationFrame(() => {
       window.dispatchEvent(
@@ -728,7 +738,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                                   role="menuitem"
                                   onClick={() => {
                                     selectClass(cls.id);
-                                    onClosePendingView();
+                                    onCloseSpecialViews();
                                     setClassMenuOpen(false);
                                     triggerRef.current?.focus({ preventScroll: true });
                                   }}
@@ -762,7 +772,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                                     <span className="text-[10px] text-slate-400 tabular-nums">
                                       {cls.students.length} al.
                                     </span>
-                                    {isCurrent && !showPendingView && (
+                                    {isCurrent && !showPendingView && !showCoverView && !showReportsView && (
                                       <Check className="w-3.5 h-3.5 text-blue-600" />
                                     )}
                                   </span>
@@ -813,7 +823,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                                   role="menuitem"
                                   onClick={() => {
                                     selectTemplate(tpl.id);
-                                    onClosePendingView();
+                                    onCloseSpecialViews();
                                     setClassMenuOpen(false);
                                     triggerRef.current?.focus({ preventScroll: true });
                                   }}
@@ -944,6 +954,31 @@ export const TopBar: React.FC<TopBarProps> = ({
                 style={{ top: 'calc(3.6rem + var(--safe-top))', right: 'max(0.75rem, var(--safe-right))' }}
                 className="fixed z-[80] w-64 rounded-2xl border border-slate-200 bg-white shadow-2xl py-1.5 text-sm font-medium text-slate-800"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    onToggleCoverView();
+                  }}
+                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                >
+                  <LayoutDashboard className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                  <span>Portada del cuaderno</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    onToggleReportsView();
+                  }}
+                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                >
+                  <FileBarChart2 className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                  <span>Centro de Informes (PDF)</span>
+                </button>
+                <div className="my-1 border-t border-slate-100" />
                 <button
                   type="button"
                   role="menuitem"
@@ -1110,6 +1145,38 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-orientation="vertical"
             className="w-px h-5 bg-slate-200 mx-0.5 shrink-0"
           />
+
+          <button
+            type="button"
+            onClick={onToggleCoverView}
+            aria-pressed={showCoverView}
+            data-cover-btn="topbar"
+            title="Portada del cuaderno: resumen de colegios, cursos, medias y competencias"
+            aria-label="Portada del cuaderno"
+            className={`${iconBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+              showCoverView
+                ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
+                : 'border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-blue-600'
+            }`}
+          >
+            <LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleReportsView}
+            aria-pressed={showReportsView}
+            data-reports-btn="topbar"
+            title="Centro de Informes configurables y exportación a PDF"
+            aria-label="Centro de Informes"
+            className={`${iconBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+              showReportsView
+                ? 'bg-indigo-600 border-indigo-600 text-white shadow-2xs'
+                : 'border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-indigo-600'
+            }`}
+          >
+            <FileBarChart2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          </button>
 
           <button
             type="button"

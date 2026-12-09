@@ -28,6 +28,11 @@ import { StudentModal } from './components/modals/StudentModal';
 import { TabModal } from './components/modals/TabModal';
 import { TemplateApplyModal } from './components/modals/TemplateApplyModal';
 import { PendingCenterView } from './components/pending/PendingCenterView';
+import {
+  CoverDashboardView,
+  type ReportLaunchIntent,
+} from './components/dashboard/CoverDashboardView';
+import { ReportsCenterView } from './components/reports/ReportsCenterView';
 import { GradebookProvider, useGradebook } from './context/GradebookContext';
 import {
   collectClassTabPendingSummary,
@@ -61,6 +66,7 @@ const CuadernoShell: React.FC = () => {
     activeTab,
     user,
     syncConflicts,
+    selectClass,
     setColumnEducamosStatus,
     markCellEducamosUpdated,
   } = useGradebook();
@@ -69,7 +75,21 @@ const CuadernoShell: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [classPendingFilter, setClassPendingFilter] = useState<ClassPendingFilterMode>('NONE');
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [showPendingView, setShowPendingView] = useState(false);
+  const [mainView, setMainView] = useState<'GRID' | 'PENDING' | 'COVER' | 'REPORTS'>('GRID');
+  const [reportIntent, setReportIntent] = useState<ReportLaunchIntent | null>(null);
+  const showPendingView = mainView === 'PENDING';
+  const showCoverView = mainView === 'COVER';
+  const showReportsView = mainView === 'REPORTS';
+
+  const openReports = (intent?: ReportLaunchIntent) => {
+    setReportIntent(
+      intent ?? {
+        scope: activeBook && !activeBook.isTemplate ? 'CLASS' : 'GLOBAL',
+        bookId: activeBook && !activeBook.isTemplate ? activeBook.id : undefined,
+      }
+    );
+    setMainView('REPORTS');
+  };
   const [educamosSyncToast, setEducamosSyncToast] = useState<string | null>(null);
   const processedEducamosConfIdsRef = React.useRef<Set<string>>(new Set());
 
@@ -269,11 +289,25 @@ const CuadernoShell: React.FC = () => {
           drawerOpen={drawerOpen}
           onToggleDrawer={() => setDrawerOpen((v) => !v)}
           showPendingView={showPendingView}
+          showCoverView={showCoverView}
+          showReportsView={showReportsView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
           pendingEducamosCount={pendingSummary.counts.educamos}
           pendingCountByBookId={activeTabPendingCountByBookId}
-          onTogglePendingView={() => setShowPendingView((v) => !v)}
-          onClosePendingView={() => setShowPendingView(false)}
+          onTogglePendingView={() =>
+            setMainView((prev) => (prev === 'PENDING' ? 'GRID' : 'PENDING'))
+          }
+          onToggleCoverView={() =>
+            setMainView((prev) => (prev === 'COVER' ? 'GRID' : 'COVER'))
+          }
+          onToggleReportsView={() => {
+            if (showReportsView) {
+              setMainView('GRID');
+            } else {
+              openReports();
+            }
+          }}
+          onCloseSpecialViews={() => setMainView('GRID')}
           onOpenAuth={() => setShowAuthModal(true)}
           onOpenViewSettings={() => setShowViewModal(true)}
           onOpenLomloeManager={() => setShowLomloeModal(true)}
@@ -289,11 +323,15 @@ const CuadernoShell: React.FC = () => {
           drawerOpen={drawerOpen}
           onCloseDrawer={() => setDrawerOpen(false)}
           showPendingView={showPendingView}
+          showCoverView={showCoverView}
+          showReportsView={showReportsView}
           pendingImmediateCount={pendingSummary.counts.immediateTotal}
           pendingEducamosCount={pendingSummary.counts.educamos}
           pendingCountByBookId={activeTabPendingCountByBookId}
-          onOpenPendingView={() => setShowPendingView(true)}
-          onClosePendingView={() => setShowPendingView(false)}
+          onOpenPendingView={() => setMainView('PENDING')}
+          onOpenCoverView={() => setMainView('COVER')}
+          onOpenReportsView={() => openReports()}
+          onCloseSpecialViews={() => setMainView('GRID')}
           onOpenNewBook={(kind) => setBookModal({ open: true, kind, editing: null })}
           onEditBook={(book) =>
             setBookModal({
@@ -310,7 +348,7 @@ const CuadernoShell: React.FC = () => {
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           {showPendingView ? (
             <PendingCenterView
-              onBackToBook={() => setShowPendingView(false)}
+              onBackToBook={() => setMainView('GRID')}
               onOpenCellModal={(student, column, bookId) =>
                 setCellModalTarget({ student, column, bookId })
               }
@@ -325,6 +363,25 @@ const CuadernoShell: React.FC = () => {
               }
               onOpenLomloeManager={() => setShowLomloeModal(true)}
               onOpenAuth={() => setShowAuthModal(true)}
+            />
+          ) : showCoverView ? (
+            <CoverDashboardView
+              pendingImmediateCount={pendingSummary.counts.immediateTotal}
+              pendingEducamosCount={pendingSummary.counts.educamos}
+              pendingCountByBookId={activeTabPendingCountByBookId}
+              onOpenClass={(bookId) => {
+                selectClass(bookId);
+                setMainView('GRID');
+              }}
+              onBackToActiveBook={() => setMainView('GRID')}
+              onOpenPendingView={() => setMainView('PENDING')}
+              onOpenReports={(intent) => openReports(intent)}
+            />
+          ) : showReportsView ? (
+            <ReportsCenterView
+              initialIntent={reportIntent}
+              onBackToBook={() => setMainView('GRID')}
+              onOpenCover={() => setMainView('COVER')}
             />
           ) : (
             <>
@@ -428,6 +485,9 @@ const CuadernoShell: React.FC = () => {
         editingStudent={studentModal.editing}
         onClose={() => setStudentModal((prev) => ({ ...prev, open: false }))}
         onOpenBulkStudents={() => setShowBulkStudentModal(true)}
+        onOpenStudentReport={(studentId, bookId) =>
+          openReports({ scope: 'STUDENT', bookId, studentId })
+        }
       />
 
       <BulkStudentModal
@@ -450,7 +510,7 @@ const CuadernoShell: React.FC = () => {
         open={showGlobalSearchModal}
         onClose={() => setShowGlobalSearchModal(false)}
         onAfterNavigate={() => {
-          setShowPendingView(false);
+          setMainView('GRID');
           setSearchQuery('');
         }}
       />

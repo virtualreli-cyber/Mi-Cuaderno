@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Ban, Check, Palette, StickyNote, Tag, Trash2, UserPlus, Users, X } from 'lucide-react';
+import { Ban, Check, FileBarChart2, Palette, StickyNote, Tag, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { STUDENT_ROW_SWATCHES } from '../../constants/colors';
 import {
   STUDENT_TAG_CATALOG,
@@ -20,6 +20,7 @@ interface StudentModalProps {
   onClose: () => void;
   editingStudent: StudentEntity | null;
   onOpenBulkStudents?: () => void;
+  onOpenStudentReport?: (studentId: string, bookId: string) => void;
 }
 
 export const StudentModal: React.FC<StudentModalProps> = ({
@@ -27,6 +28,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
   onClose,
   editingStudent,
   onOpenBulkStudents,
+  onOpenStudentReport,
 }) => {
   const device = useDeviceProfile();
   const { activeBook, addStudent, updateStudent, deleteStudent } = useGradebook();
@@ -358,7 +360,22 @@ export const StudentModal: React.FC<StudentModalProps> = ({
 
         {editingStudent && activeBook && (
           <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 max-h-48 overflow-y-auto">
-            <div className="font-bold text-slate-800">Resumen de calificaciones en {activeBook.name}</div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-bold text-slate-800">Resumen de calificaciones en {activeBook.name}</div>
+              {onOpenStudentReport && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenStudentReport(editingStudent.id, activeBook.id);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-bold shrink-0 transition-colors"
+                >
+                  <FileBarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Informe PDF</span>
+                </button>
+              )}
+            </div>
             {activeBook.tabs.map((tab) => (
               <div key={tab.id} className="space-y-1">
                 <div className="text-[11px] font-bold text-slate-500">{tab.title}</div>
