@@ -18,6 +18,7 @@ import {
   HardDrive,
   History,
   LayoutDashboard,
+  Lock,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -151,6 +152,8 @@ export const TopBar: React.FC<TopBarProps> = ({
     canUndoAspect,
     undoAspect,
     user,
+    vaultStatus,
+    lockVault,
     syncStatus,
     isOnline,
     hasPendingSync,
@@ -524,7 +527,19 @@ export const TopBar: React.FC<TopBarProps> = ({
   );
 
   const renderSyncButton = (sizeClass: string) => (
-    <button
+    <>
+      {user && vaultStatus === 'UNLOCKED' && (
+        <button
+          type="button"
+          onClick={() => void lockVault()}
+          aria-label="Bloquear cuaderno cifrado"
+          title="Bloquear cuaderno (cifrado E2EE activo)"
+          className={`${sizeClass} shrink-0 rounded-xl border border-slate-200 bg-slate-100 hover:bg-slate-200/80 text-slate-700 flex items-center justify-center transition-colors`}
+        >
+          <Lock className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
+        </button>
+      )}
+      <button
       type="button"
       onClick={onOpenAuth}
       aria-label={
@@ -577,6 +592,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         />
       )}
     </button>
+    </>
   );
 
   return (

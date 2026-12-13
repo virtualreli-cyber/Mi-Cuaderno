@@ -1,6 +1,13 @@
 import { get, onValue, ref, runTransaction, set, type Unsubscribe } from 'firebase/database';
 import { firebaseDb, isFirebaseConfigured } from '../config/firebase';
 import {
+  decryptWithSessionKey,
+  encryptWithSessionKey,
+  getActiveVaultSession,
+  isEncryptedEnvelope,
+  type EncryptedEnvelope,
+} from './vaultCrypto';
+import {
   DEFAULT_LOMLOE_KEY_COMPETENCES,
   DEFAULT_LOMLOE_RELIGION_CURRICULA,
 } from '../data/lomloeReligion';
@@ -30,6 +37,12 @@ import {
 const LOCAL_KEY = 'cuaderno_profesor_v3_workspace';
 const UI_PREFS_KEY = 'cuaderno_profesor_ui_prefs_v1';
 const SYNC_META_KEY = 'cuaderno_profesor_sync_meta_v1';
+const EXTRA_SENSITIVE_LOCAL_KEYS = [
+  'cuaderno_cloud_email',
+  'cuaderno_reports_view_state_v1',
+  'cuaderno_random_decks_v1',
+  'cuaderno_local_backup_meta_v1',
+];
 const IDB_NAME = 'cuaderno_profesor_v3_db';
 const IDB_STORE = 'workspaces';
 const IDB_KEY = 'primary';
@@ -37,6 +50,18 @@ const IDB_BASE_KEY = 'sync_base';
 const IDB_PRE_MERGE_KEY = 'pre_merge_backup';
 const IDB_SAFETY_HISTORY_KEY = 'safety_snapshots_v1';
 const MAX_SAFETY_SNAPSHOTS = 15;
+
+export class VaultLockedError extends Error {
+  constructor(message = 'El cuaderno está bloqueado. Introduce tu contraseña maestra para descifrarlo.') {
+    super(message);
+    this.name = 'VaultLockedError';
+  }
+}
+
+export type RemoteWorkspaceState =
+  | { kind: 'EMPTY' }
+  | { kind: 'ENCRYPTED'; envelope: EncryptedEnvelope }
+  | { kind: 'LEGACY_PLAINTEXT'; workspace: GradebookWorkspace };
 
 export interface SyncMeta {
   lastSyncedAt: string | null;
@@ -76,7 +101,7 @@ export function saveSyncMeta(meta: SyncMeta): void {
   }
 }
 
-const rtdbWorkspacePath = (uid: string) => `cuaderno_profesor/${uid}/workspace`;
+const rtdbWorkspacePath = (_uid: string) => `cuaderno`;
 
 function toArray<T>(value: unknown): T[] {
   if (Array.isArray(value)) return value.filter((v): v is T => v !== undefined && v !== null);
@@ -640,106 +665,139 @@ export function mergeNewerLocalUiPrefs(
   return { workspace: mergedWs, merged: true };
 }
 
-export async function loadLocalWorkspace(): Promise<GradebookWorkspace | null> {
-  const sync = loadLocalWorkspaceSync();
-  if (sync) return sync;
-
+async function readIdbRaw(key: string): Promise<unknown> {
   const db = await openIdb();
   if (!db) return null;
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
-      req.onsuccess = () => resolve(req.result ? hydrateWorkspace(req.result) : null);
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
     }
   });
+}
+
+async function writeIdbRaw(key: string, value: unknown): Promise<void> {
+  const db = await openIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function decodeStoredWorkspace(raw: unknown): Promise<GradebookWorkspace | null> {
+  if (!raw || typeof raw !== 'object') return null;
+  if (isEncryptedEnvelope(raw)) {
+    const session = getActiveVaultSession();
+    if (!session || session.salt !== raw.salt || session.scope !== raw.scope) {
+      return null;
+    }
+    try {
+      const decrypted = await decryptWithSessionKey<Partial<GradebookWorkspace>>(raw, session);
+      return hydrateWorkspace(decrypted);
+    } catch {
+      return null;
+    }
+  }
+  return hydrateWorkspace(raw as Partial<GradebookWorkspace>);
+}
+
+export async function loadLocalEncryptedEnvelope(): Promise<EncryptedEnvelope | null> {
+  const raw = await readIdbRaw(IDB_KEY);
+  return isEncryptedEnvelope(raw) ? raw : null;
+}
+
+export function purgeLegacyPlaintextLocalStorage(): void {
+  try {
+    localStorage.removeItem(LOCAL_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadLocalWorkspace(): Promise<GradebookWorkspace | null> {
+  const idbRaw = await readIdbRaw(IDB_KEY);
+  if (idbRaw) {
+    if (isEncryptedEnvelope(idbRaw)) {
+      return decodeStoredWorkspace(idbRaw);
+    }
+    const hydrated = hydrateWorkspace(idbRaw as Partial<GradebookWorkspace>);
+    if (hydrated) return hydrated;
+  }
+  return loadLocalWorkspaceSync();
 }
 
 export async function saveLocalWorkspace(ws: GradebookWorkspace): Promise<void> {
   saveUiMenuPrefs(ws);
   const clean = sanitizeForRtdb(ws);
+  const session = getActiveVaultSession();
+
+  if (session) {
+    // E2EE active: NEVER store plaintext workspace in localStorage or IndexedDB
+    purgeLegacyPlaintextLocalStorage();
+    const envelope = await encryptWithSessionKey(clean, session, clean.updatedAt);
+    await writeIdbRaw(IDB_KEY, envelope);
+    return;
+  }
+
+  // Safety guard: never overwrite an existing encrypted IDB vault with unencrypted seed/locked data
+  const existingIdb = await readIdbRaw(IDB_KEY);
+  if (isEncryptedEnvelope(existingIdb)) {
+    return;
+  }
+
   try {
     localStorage.setItem(LOCAL_KEY, JSON.stringify(clean));
   } catch {
     // ignore quota errors
   }
-  const db = await openIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(clean, IDB_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  await writeIdbRaw(IDB_KEY, clean);
 }
 
 export async function loadSyncBaseWorkspace(): Promise<GradebookWorkspace | null> {
-  const db = await openIdb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_BASE_KEY);
-      req.onsuccess = () => resolve(req.result ? hydrateWorkspace(req.result) : null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+  const raw = await readIdbRaw(IDB_BASE_KEY);
+  return decodeStoredWorkspace(raw);
 }
 
 export async function saveSyncBaseWorkspace(ws: GradebookWorkspace): Promise<void> {
   const clean = sanitizeForRtdb(ws);
-  const db = await openIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(clean, IDB_BASE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  const session = getActiveVaultSession();
+  if (session) {
+    const envelope = await encryptWithSessionKey(clean, session, clean.updatedAt);
+    await writeIdbRaw(IDB_BASE_KEY, envelope);
+    return;
+  }
+  const existing = await readIdbRaw(IDB_BASE_KEY);
+  if (isEncryptedEnvelope(existing)) return;
+  await writeIdbRaw(IDB_BASE_KEY, clean);
 }
 
 export async function savePreMergeBackup(ws: GradebookWorkspace): Promise<void> {
   const clean = sanitizeForRtdb(ws);
-  const db = await openIdb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(clean, IDB_PRE_MERGE_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
+  const session = getActiveVaultSession();
+  if (session) {
+    const envelope = await encryptWithSessionKey(clean, session, clean.updatedAt);
+    await writeIdbRaw(IDB_PRE_MERGE_KEY, envelope);
+    return;
+  }
+  const existing = await readIdbRaw(IDB_PRE_MERGE_KEY);
+  if (isEncryptedEnvelope(existing)) return;
+  await writeIdbRaw(IDB_PRE_MERGE_KEY, clean);
 }
 
 export async function loadPreMergeBackup(): Promise<GradebookWorkspace | null> {
-  const db = await openIdb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_PRE_MERGE_KEY);
-      req.onsuccess = () => resolve(req.result ? hydrateWorkspace(req.result) : null);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+  const raw = await readIdbRaw(IDB_PRE_MERGE_KEY);
+  return decodeStoredWorkspace(raw);
 }
 
 export async function clearLocalWorkspace(): Promise<void> {
@@ -747,6 +805,9 @@ export async function clearLocalWorkspace(): Promise<void> {
     localStorage.removeItem(LOCAL_KEY);
     localStorage.removeItem(UI_PREFS_KEY);
     localStorage.removeItem(SYNC_META_KEY);
+    for (const extraKey of EXTRA_SENSITIVE_LOCAL_KEYS) {
+      localStorage.removeItem(extraKey);
+    }
   } catch {
     // ignore
   }
@@ -755,8 +816,8 @@ export async function clearLocalWorkspace(): Promise<void> {
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(IDB_KEY);
-      tx.objectStore(IDB_STORE).delete(IDB_BASE_KEY);
+      // Wipe ALL keys including primary, sync_base, pre_merge_backup & safety_snapshots_v1
+      tx.objectStore(IDB_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -769,7 +830,7 @@ export interface SafetySnapshotEntry {
   savedAt: string;
   reason: string;
   workspaceUpdatedAt: string;
-  workspace: GradebookWorkspace;
+  workspace: GradebookWorkspace | EncryptedEnvelope;
 }
 
 export async function pushLocalSafetySnapshot(
@@ -777,6 +838,11 @@ export async function pushLocalSafetySnapshot(
   reason: string
 ): Promise<void> {
   const clean = sanitizeForRtdb(ws);
+  const session = getActiveVaultSession();
+  const storedPayload: GradebookWorkspace | EncryptedEnvelope = session
+    ? await encryptWithSessionKey(clean, session, clean.updatedAt)
+    : clean;
+
   const db = await openIdb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -785,14 +851,18 @@ export async function pushLocalSafetySnapshot(
       const store = tx.objectStore(IDB_STORE);
       const getReq = store.get(IDB_SAFETY_HISTORY_KEY);
       getReq.onsuccess = () => {
-        const prevList: SafetySnapshotEntry[] = Array.isArray(getReq.result)
+        const prevRaw = Array.isArray(getReq.result)
           ? (getReq.result as SafetySnapshotEntry[])
           : [];
+        // When E2EE is active, drop any legacy unencrypted snapshots so zero plaintext remains on disk
+        const prevList = session
+          ? prevRaw.filter((item) => isEncryptedEnvelope(item?.workspace))
+          : prevRaw;
         const entry: SafetySnapshotEntry = {
           savedAt: new Date().toISOString(),
           reason,
           workspaceUpdatedAt: clean.updatedAt,
-          workspace: clean,
+          workspace: storedPayload,
         };
         const nextList = [entry, ...prevList].slice(0, MAX_SAFETY_SNAPSHOTS);
         store.put(nextList, IDB_SAFETY_HISTORY_KEY);
@@ -805,6 +875,55 @@ export async function pushLocalSafetySnapshot(
   });
 }
 
+export async function purgeUnencryptedLocalArtifacts(): Promise<void> {
+  purgeLegacyPlaintextLocalStorage();
+  const db = await openIdb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const keysToCheck = [IDB_BASE_KEY, IDB_PRE_MERGE_KEY];
+      for (const k of keysToCheck) {
+        const req = store.get(k);
+        req.onsuccess = () => {
+          if (req.result && !isEncryptedEnvelope(req.result)) {
+            store.delete(k);
+          }
+        };
+      }
+      const histReq = store.get(IDB_SAFETY_HISTORY_KEY);
+      histReq.onsuccess = () => {
+        if (Array.isArray(histReq.result)) {
+          const onlyEnc = (histReq.result as SafetySnapshotEntry[]).filter((e) =>
+            isEncryptedEnvelope(e?.workspace)
+          );
+          store.put(onlyEnc, IDB_SAFETY_HISTORY_KEY);
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function inspectFirebaseWorkspace(uid: string): Promise<RemoteWorkspaceState> {
+  if (!firebaseDb || !isFirebaseConfigured) return { kind: 'EMPTY' };
+  const snap = await get(ref(firebaseDb, rtdbWorkspacePath(uid)));
+  if (!snap.exists()) return { kind: 'EMPTY' };
+  const raw = snap.val();
+  if (isEncryptedEnvelope(raw)) {
+    return { kind: 'ENCRYPTED', envelope: raw };
+  }
+  const legacy = hydrateWorkspace(raw as Partial<GradebookWorkspace>);
+  if (legacy && legacy.classes.length > 0) {
+    return { kind: 'LEGACY_PLAINTEXT', workspace: legacy };
+  }
+  return { kind: 'EMPTY' };
+}
+
 export async function loadFirebaseUpdatedAt(uid: string): Promise<string | null> {
   if (!firebaseDb || !isFirebaseConfigured) return null;
   const snap = await get(ref(firebaseDb, `${rtdbWorkspacePath(uid)}/updatedAt`));
@@ -813,11 +932,27 @@ export async function loadFirebaseUpdatedAt(uid: string): Promise<string | null>
   return typeof val === 'string' && val.trim().length > 0 ? val : null;
 }
 
+async function decodeRemoteFirebaseValue(
+  uid: string,
+  raw: unknown
+): Promise<GradebookWorkspace | null> {
+  if (!raw || typeof raw !== 'object') return null;
+  if (isEncryptedEnvelope(raw)) {
+    const session = getActiveVaultSession();
+    if (!session || session.scope !== uid || session.salt !== raw.salt) {
+      throw new VaultLockedError();
+    }
+    const decrypted = await decryptWithSessionKey<Partial<GradebookWorkspace>>(raw, session, uid);
+    return hydrateWorkspace(decrypted);
+  }
+  return hydrateWorkspace(raw as Partial<GradebookWorkspace>);
+}
+
 export async function loadFirebaseWorkspace(uid: string): Promise<GradebookWorkspace | null> {
   if (!firebaseDb || !isFirebaseConfigured) return null;
   const snap = await get(ref(firebaseDb, rtdbWorkspacePath(uid)));
   if (!snap.exists()) return null;
-  return hydrateWorkspace(snap.val());
+  return decodeRemoteFirebaseValue(uid, snap.val());
 }
 
 export type SafeCloudSaveResult =
@@ -825,16 +960,11 @@ export type SafeCloudSaveResult =
   | { status: 'DIVERGED'; remoteWorkspace: GradebookWorkspace | null };
 
 /**
- * Optimistically & atomically writes `localWs` to Firebase RTDB ONLY IF the remote
- * `updatedAt` still matches `expectedRemoteUpdatedAt`.
+ * Optimistically & atomically writes an ENCRYPTED envelope of `localWs` to Firebase RTDB
+ * ONLY IF the remote `updatedAt` still matches `expectedRemoteUpdatedAt`.
  *
- * Guarantees that a stale/sleeping tab or offline device can NEVER silently overwrite
- * newer changes saved in the cloud by another device:
- * 1. Rejects empty/invalid workspaces.
- * 2. Performs a lightweight 30-byte `updatedAt` pre-check before transmitting the workspace.
- * 3. Uses a server-verified Firebase `runTransaction` so even a sub-second concurrent race
- *    aborts atomically on the server and returns `{ status: 'DIVERGED', remoteWorkspace }`
- *    for automatic 3-way semantic merging.
+ * Security invariant: refuses to upload plaintext to Firebase — requires an unlocked
+ * E2EE session key bound to `uid`.
  */
 export async function saveFirebaseWorkspaceIfUnchanged(
   uid: string,
@@ -848,6 +978,13 @@ export async function saveFirebaseWorkspaceIfUnchanged(
     throw new Error('Bloqueo de seguridad: no se puede subir un cuaderno sin clases.');
   }
 
+  const session = getActiveVaultSession();
+  if (!session || session.scope !== uid) {
+    throw new VaultLockedError(
+      'Bloqueo de seguridad E2EE: desbloquea la bóveda antes de sincronizar con la nube.'
+    );
+  }
+
   // Fast 30-byte pre-check avoids uploading the full payload when cloud already moved ahead
   const currentRemoteTs = await loadFirebaseUpdatedAt(uid);
   if (currentRemoteTs !== null && currentRemoteTs !== expectedRemoteUpdatedAt) {
@@ -856,36 +993,34 @@ export async function saveFirebaseWorkspaceIfUnchanged(
   }
 
   const cleanLocal = sanitizeForRtdb(localWs);
+  const encryptedEnvelope = await encryptWithSessionKey(cleanLocal, session, cleanLocal.updatedAt);
   const wsRef = ref(firebaseDb, rtdbWorkspacePath(uid));
 
   const txResult = await runTransaction(
     wsRef,
     (currentVal) => {
-      // Cold local cache in RTDB SDK passes `null` on the first speculative attempt;
-      // returning cleanLocal lets the server verify and re-invoke with the real server value if non-null.
       if (currentVal === null || currentVal === undefined) {
-        return cleanLocal;
+        return encryptedEnvelope;
       }
       const serverUpdatedAt =
         typeof (currentVal as { updatedAt?: unknown }).updatedAt === 'string'
-          ? ((currentVal as { updatedAt: string }).updatedAt)
+          ? (currentVal as { updatedAt: string }).updatedAt
           : null;
 
-      // Never overwrite an existing cloud workspace if we didn't expect one OR if it changed!
       if (
         serverUpdatedAt !== null &&
         (expectedRemoteUpdatedAt === null || serverUpdatedAt !== expectedRemoteUpdatedAt)
       ) {
         return; // undefined aborts the RTDB transaction atomically!
       }
-      return cleanLocal;
+      return encryptedEnvelope;
     },
     { applyLocally: false }
   );
 
   if (!txResult.committed) {
     const fromSnap = txResult.snapshot.exists()
-      ? hydrateWorkspace(txResult.snapshot.val())
+      ? await decodeRemoteFirebaseValue(uid, txResult.snapshot.val())
       : null;
     const remoteWs = fromSnap ?? (await loadFirebaseWorkspace(uid));
     return { status: 'DIVERGED', remoteWorkspace: remoteWs };
@@ -894,27 +1029,67 @@ export async function saveFirebaseWorkspaceIfUnchanged(
   return { status: 'SAVED', workspace: localWs };
 }
 
+/**
+ * Overwrites `cuaderno_profesor/${uid}/workspace` with a newly encrypted envelope
+ * (used strictly during initial E2EE migration or master passphrase rotation).
+ */
+export async function saveFirebaseEncryptedEnvelopeDirect(
+  uid: string,
+  envelope: EncryptedEnvelope
+): Promise<void> {
+  if (!firebaseDb || !isFirebaseConfigured) return;
+  if (!isEncryptedEnvelope(envelope) || envelope.scope !== uid) {
+    throw new Error('Bloqueo de seguridad: el sobre cifrado no es válido para esta cuenta.');
+  }
+  await set(ref(firebaseDb, rtdbWorkspacePath(uid)), envelope);
+}
+
 export async function saveFirebaseWorkspace(uid: string, ws: GradebookWorkspace): Promise<void> {
   if (!firebaseDb || !isFirebaseConfigured) return;
   if (!ws.classes || ws.classes.length === 0) {
     throw new Error('Bloqueo de seguridad: no se puede guardar un cuaderno vacío en la nube.');
   }
-  await set(ref(firebaseDb, rtdbWorkspacePath(uid)), sanitizeForRtdb(ws));
+  const session = getActiveVaultSession();
+  if (!session || session.scope !== uid) {
+    throw new VaultLockedError(
+      'Bloqueo de seguridad E2EE: desbloquea la bóveda antes de guardar en la nube.'
+    );
+  }
+  const clean = sanitizeForRtdb(ws);
+  const envelope = await encryptWithSessionKey(clean, session, clean.updatedAt);
+  await set(ref(firebaseDb, rtdbWorkspacePath(uid)), envelope);
 }
 
 export function subscribeFirebaseWorkspace(
   uid: string,
   onData: (ws: GradebookWorkspace) => void,
-  onErr: (err: Error) => void
+  onErr: (err: Error) => void,
+  onVaultRelockNeeded?: (envelope: EncryptedEnvelope) => void
 ): Unsubscribe {
   if (!firebaseDb || !isFirebaseConfigured) return () => {};
   return onValue(
     ref(firebaseDb, rtdbWorkspacePath(uid)),
     (snap) => {
-      if (snap.exists()) {
-        const parsed = hydrateWorkspace(snap.val());
-        if (parsed) onData(parsed);
+      if (!snap.exists()) return;
+      const raw = snap.val();
+      if (isEncryptedEnvelope(raw)) {
+        const session = getActiveVaultSession();
+        if (!session || session.scope !== uid || session.salt !== raw.salt) {
+          onVaultRelockNeeded?.(raw);
+          return;
+        }
+        void decryptWithSessionKey<Partial<GradebookWorkspace>>(raw, session, uid)
+          .then((decrypted) => {
+            const parsed = hydrateWorkspace(decrypted);
+            if (parsed) onData(parsed);
+          })
+          .catch(() => {
+            onVaultRelockNeeded?.(raw);
+          });
+        return;
       }
+      const parsed = hydrateWorkspace(raw as Partial<GradebookWorkspace>);
+      if (parsed) onData(parsed);
     },
     (error) => onErr(error)
   );

@@ -1,8 +1,17 @@
 node_modules
 dist
+.firebase
 backups
 Datos de referencia para la web
+*.vault
+*.enc.json
+*.xls
+*.xlsx
+*.archive
+*backup*.json
 .env
-.env.local
+.env.*
+!.env.example
 .DS_Store
 *.tsbuildinfo
+

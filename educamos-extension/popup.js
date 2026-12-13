@@ -1,4 +1,4 @@
-/* Toolbar popup for Puente Cuaderno -> Educamos */
+/* Toolbar popup for Puente Cuaderno -> Educamos (Hardened v2.0 - 100% Local RAM) */
 
 const URLS = {
   cuaderno: 'https://virtualreli-cyber.github.io/Mi-Cuaderno/',
@@ -13,18 +13,23 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-async function openOrFocusUrl(targetUrl, matchPrefix) {
-  const tabs = await chrome.tabs.query({});
-  const existing = tabs.find((t) => typeof t.url === 'string' && t.url.startsWith(matchPrefix));
-  if (existing && typeof existing.id === 'number') {
-    await chrome.tabs.update(existing.id, { active: true });
-    if (typeof existing.windowId === 'number') {
-      await chrome.windows.update(existing.windowId, { focused: true });
+async function openOrFocusUrl(targetUrl, urlPattern) {
+  try {
+    const tabs = await chrome.tabs.query({ url: urlPattern });
+    const existing = tabs[0];
+    if (existing && typeof existing.id === 'number') {
+      await chrome.tabs.update(existing.id, { active: true });
+      if (typeof existing.windowId === 'number') {
+        await chrome.windows.update(existing.windowId, { focused: true });
+      }
+      return;
     }
-    return;
+  } catch {
+    // Fallback to opening a new tab
   }
   await chrome.tabs.create({ url: targetUrl });
 }
@@ -41,22 +46,9 @@ async function renderPopup() {
 
   if (cloudBar) {
     cloudBar.style.display = 'flex';
-    if (state.cloudConnected) {
-      cloudBar.className = 'cloud-bar connected';
-      const label = state.cloudEmail ? `Nube conectada · ${state.cloudEmail}` : 'Nube sincronizada entre espacios';
-      cloudBar.innerHTML = `<span class="cloud-text" title="${escapeHtml(label)}">☁️ ${escapeHtml(label)}</span><button type="button" class="btn-mini" id="btn-sync-cloud">Sincronizar</button>`;
-      document.getElementById('btn-sync-cloud')?.addEventListener('click', async () => {
-        subtitle.textContent = 'Sincronizando con la nube...';
-        await renderPopup();
-      });
-    } else {
-      cloudBar.className = 'cloud-bar disconnected';
-      cloudBar.innerHTML =
-        '<span class="cloud-text">Solo local · Abre Mi Cuaderno aquí para enlazar espacios</span><button type="button" class="btn-mini" id="btn-link-cloud">Conectar</button>';
-      document.getElementById('btn-link-cloud')?.addEventListener('click', async () => {
-        await openOrFocusUrl(URLS.cuaderno, 'https://virtualreli-cyber.github.io/Mi-Cuaderno');
-      });
-    }
+    cloudBar.className = 'cloud-bar connected';
+    cloudBar.innerHTML =
+      '<span class="cloud-text">🔒 Modo Local Seguro · Solo RAM (sin datos en nube)</span>';
   }
 
   if (items.length === 0) {
@@ -114,18 +106,18 @@ async function renderPopup() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('open-cuaderno')?.addEventListener('click', async () => {
-    await openOrFocusUrl(URLS.cuaderno, 'https://virtualreli-cyber.github.io/Mi-Cuaderno');
+    await openOrFocusUrl(URLS.cuaderno, 'https://virtualreli-cyber.github.io/Mi-Cuaderno/*');
   });
   document.getElementById('open-riba')?.addEventListener('click', async () => {
     await openOrFocusUrl(
       URLS.ribarroja,
-      'https://asuncionntraseniora-diocesanos-riba.educamos.com'
+      'https://asuncionntraseniora-diocesanos-riba.educamos.com/*'
     );
   });
   document.getElementById('open-manises')?.addEventListener('click', async () => {
     await openOrFocusUrl(
       URLS.manises,
-      'https://sagradafamilia-diocesanos-manises.educamos.com'
+      'https://sagradafamilia-diocesanos-manises.educamos.com/*'
     );
   });
   document.getElementById('clear-all')?.addEventListener('click', async () => {

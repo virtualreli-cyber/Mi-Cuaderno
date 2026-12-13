@@ -15,6 +15,13 @@ import {
 } from 'lucide-react';
 import { useGradebook } from '../../context/GradebookContext';
 import { BACKUP_FILENAME } from '../../services/localBackup';
+import {
+  decryptWithSessionKey,
+  getActiveVaultSession,
+  isEncryptedEnvelope,
+  unlockEncryptedEnvelope,
+  type EncryptedEnvelope,
+} from '../../services/vaultCrypto';
 import { type GradebookWorkspace } from '../../types/gradebook';
 import { Modal } from '../common/Modal';
 
@@ -47,6 +54,11 @@ export const BackupModal: React.FC<BackupModalProps> = ({ open, onClose }) => {
   } | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreSuccess, setRestoreSuccess] = useState(false);
+  const [pendingEncryptedBackup, setPendingEncryptedBackup] = useState<{
+    envelope: EncryptedEnvelope;
+    fileName: string;
+  } | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
 
   const totalStudents = useMemo(() => {
     return workspace.classes.reduce((sum, c) => sum + c.students.length, 0);
@@ -91,42 +103,94 @@ export const BackupModal: React.FC<BackupModalProps> = ({ open, onClose }) => {
     }
   };
 
+  const prepareParsedWorkspace = (parsed: GradebookWorkspace, fileName: string) => {
+    if (!parsed || !Array.isArray(parsed.classes)) {
+      throw new Error('El archivo no contiene un formato válido de cuaderno de profesor.');
+    }
+
+    const studentCount = parsed.classes.reduce(
+      (sum, c) => sum + (c.students?.length ?? 0),
+      0
+    );
+    const rubricCount = parsed.rubrics?.length ?? 0;
+    const dateLabel = parsed.updatedAt
+      ? new Date(parsed.updatedAt).toLocaleString('es-ES', {
+          dateStyle: 'short',
+          timeStyle: 'short',
+        })
+      : 'Desconocida';
+
+    setPendingEncryptedBackup(null);
+    setBackupPassphrase('');
+    setFileToRestore({
+      rawJson: parsed,
+      fileName,
+      classCount: parsed.classes.length,
+      studentCount,
+      rubricCount,
+      dateLabel,
+    });
+  };
+
+  const handleUnlockEncryptedBackup = async () => {
+    if (!pendingEncryptedBackup || !backupPassphrase) return;
+    setRestoreError(null);
+    setBusyAction(true);
+    try {
+      const { data } = await unlockEncryptedEnvelope<GradebookWorkspace>(
+        pendingEncryptedBackup.envelope,
+        backupPassphrase
+      );
+      prepareParsedWorkspace(data, pendingEncryptedBackup.fileName);
+    } catch (err) {
+      setRestoreError(
+        err instanceof Error ? err.message : 'Contraseña incorrecta para esta copia cifrada.'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setRestoreError(null);
     setRestoreSuccess(false);
+    setPendingEncryptedBackup(null);
+    setBackupPassphrase('');
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (file.size > 25 * 1024 * 1024) {
+      setRestoreError('El archivo supera el tamaño máximo permitido (25 MB).');
+      setFileToRestore(null);
+      return;
+    }
+
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const text = event.target?.result as string;
-        const parsed = JSON.parse(text) as GradebookWorkspace;
+        const parsedRaw = JSON.parse(text) as unknown;
 
-        if (!parsed || !Array.isArray(parsed.classes)) {
-          throw new Error('El archivo no contiene un formato válido de cuaderno de profesor.');
+        if (isEncryptedEnvelope(parsedRaw)) {
+          const activeSession = getActiveVaultSession();
+          if (
+            activeSession &&
+            activeSession.salt === parsedRaw.salt &&
+            activeSession.scope === parsedRaw.scope
+          ) {
+            const decrypted = await decryptWithSessionKey<GradebookWorkspace>(
+              parsedRaw,
+              activeSession
+            );
+            prepareParsedWorkspace(decrypted, file.name);
+            return;
+          }
+          setFileToRestore(null);
+          setPendingEncryptedBackup({ envelope: parsedRaw, fileName: file.name });
+          return;
         }
 
-        const studentCount = parsed.classes.reduce(
-          (sum, c) => sum + (c.students?.length ?? 0),
-          0
-        );
-        const rubricCount = parsed.rubrics?.length ?? 0;
-        const dateLabel = parsed.updatedAt
-          ? new Date(parsed.updatedAt).toLocaleString('es-ES', {
-              dateStyle: 'short',
-              timeStyle: 'short',
-            })
-          : 'Desconocida';
-
-        setFileToRestore({
-          rawJson: parsed,
-          fileName: file.name,
-          classCount: parsed.classes.length,
-          studentCount,
-          rubricCount,
-          dateLabel,
-        });
+        prepareParsedWorkspace(parsedRaw as GradebookWorkspace, file.name);
       } catch (err) {
         setRestoreError(
           err instanceof Error ? err.message : 'Error al leer el archivo JSON seleccionado.'
@@ -376,7 +440,47 @@ export const BackupModal: React.FC<BackupModalProps> = ({ open, onClose }) => {
             className="hidden"
           />
 
-          {!fileToRestore ? (
+          {pendingEncryptedBackup ? (
+            <div className="p-3.5 bg-white border border-blue-300 rounded-xl space-y-3">
+              <div className="text-xs font-semibold text-slate-800">
+                Copia cifrada detectada: {pendingEncryptedBackup.fileName}
+              </div>
+              <p className="text-[11px] text-slate-600">
+                Introduce la contraseña maestra con la que se cifró esta copia de seguridad:
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={backupPassphrase}
+                  onChange={(e) => setBackupPassphrase(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleUnlockEncryptedBackup();
+                  }}
+                  placeholder="Contraseña maestra..."
+                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={busyAction || !backupPassphrase}
+                  onClick={() => void handleUnlockEncryptedBackup()}
+                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold disabled:opacity-50"
+                >
+                  Descifrar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingEncryptedBackup(null);
+                    setBackupPassphrase('');
+                    if (fileInputRef.current) fileInputRef.current.value = '';
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : !fileToRestore ? (
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}

@@ -2059,8 +2059,14 @@
     };
   }
 
+  const ALLOWED_EDUCAMOS_ORIGINS = new Set([
+    'https://asuncionntraseniora-diocesanos-riba.educamos.com',
+    'https://sagradafamilia-diocesanos-manises.educamos.com',
+  ]);
+
   window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
+    if (event.source !== window || event.origin !== window.location.origin) return;
+    if (!ALLOWED_EDUCAMOS_ORIGINS.has(event.origin)) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || data.source !== REQ_SOURCE) return;
 

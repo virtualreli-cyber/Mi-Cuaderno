@@ -1,20 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Puente Cuaderno → Educamos",
-  "version": "1.5.1",
-  "description": "Pasa columnas de notas y comentarios del profesor desde tu Cuaderno a Educamos (Ribarroja y Manises) con verificación exacta por alumno y vista previa segura.",
+  "version": "2.0.0",
+  "description": "Pasa columnas de notas y comentarios del profesor desde tu Cuaderno a Educamos de forma 100 % local en memoria RAM, sin subir nombres a la nube.",
   "permissions": [
-    "storage",
-    "tabs"
+    "storage"
   ],
   "host_permissions": [
     "https://asuncionntraseniora-diocesanos-riba.educamos.com/*",
     "https://sagradafamilia-diocesanos-manises.educamos.com/*",
     "https://virtualreli-cyber.github.io/Mi-Cuaderno/*",
-    "https://mi-planner-clases-default-rtdb.europe-west1.firebasedatabase.app/*",
-    "https://securetoken.googleapis.com/*",
-    "http://localhost/*",
-    "http://127.0.0.1/*"
+    "http://localhost:5173/*",
+    "http://127.0.0.1:5173/*"
   ],
   "icons": {
     "16": "icons/icon-16.png",
@@ -36,9 +33,10 @@
   "content_scripts": [
     {
       "matches": [
-        "https://virtualreli-cyber.github.io/Mi-Cuaderno/*",
-        "http://localhost/*",
-        "http://127.0.0.1/*"
+        "https://mi-planner-clases.web.app/*",
+        "https://mi-planner-clases.firebaseapp.com/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
       ],
       "js": [
         "cuaderno-bridge.js"

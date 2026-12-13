@@ -836,7 +836,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({
                     onChange={(e) =>
                       setConfig((prev) => ({ ...prev, teacherName: e.target.value }))
                     }
-                    placeholder="Ej. Israel Pérez"
+                    placeholder="Ej. Nombre del docente"
                     className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
                   />
                 </div>

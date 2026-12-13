@@ -1,9 +1,21 @@
-/* Content script injected into Mi-Cuaderno to bridge window.postMessage <-> chrome.runtime */
+/* Content script injected into Mi-Cuaderno to bridge window.postMessage <-> chrome.runtime
+ * Security hardened (v2.0): strict origin validation, zero auth token forwarding.
+ */
 
 (() => {
   const APP_SOURCE = 'CUADERNO_EDUCAMOS_APP';
   const EXT_SOURCE = 'CUADERNO_EDUCAMOS_EXT';
-  const VERSION = '1.0.0';
+  const VERSION = '2.0.0';
+
+  const ALLOWED_ORIGINS = new Set([
+    'https://virtualreli-cyber.github.io',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ]);
+
+  if (!ALLOWED_ORIGINS.has(window.location.origin)) {
+    return;
+  }
 
   document.documentElement.dataset.educamosBridge = VERSION;
 
@@ -32,7 +44,8 @@
   }
 
   window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
+    if (event.source !== window || event.origin !== window.location.origin) return;
+    if (!ALLOWED_ORIGINS.has(event.origin)) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || data.source !== APP_SOURCE) return;
 
@@ -83,20 +96,6 @@
       return;
     }
 
-    if (data.type === 'SYNC_CLOUD_AUTH' && data.payload && typeof data.payload === 'object') {
-      (async () => {
-        try {
-          await chrome.runtime.sendMessage({
-            type: 'SYNC_CLOUD_AUTH',
-            auth: data.payload,
-          });
-        } catch {
-          // ignore
-        }
-      })();
-      return;
-    }
-
     if (data.type === 'CLEAR_CLOUD_AUTH') {
       (async () => {
         try {
@@ -120,7 +119,6 @@
     return false;
   });
 
-  // Announce presence and flush any pending confirmations saved while Cuaderno was closed
   postToApp({ type: 'BRIDGE_READY', version: VERSION });
   void flushPendingConfirmations();
 })();

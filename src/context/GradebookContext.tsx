@@ -92,14 +92,19 @@ import {
 import {
   clearLocalWorkspace,
   hydrateWorkspace,
+  inspectFirebaseWorkspace,
   loadFirebaseWorkspace,
+  loadLocalEncryptedEnvelope,
   loadLocalWorkspace,
   loadLocalWorkspaceSync,
   loadSyncBaseWorkspace,
   loadSyncMeta,
   loadUiMenuPrefs,
   mergeNewerLocalUiPrefs,
+  purgeUnencryptedLocalArtifacts,
   pushLocalSafetySnapshot,
+  sanitizeForRtdb,
+  saveFirebaseEncryptedEnvelopeDirect,
   saveFirebaseWorkspaceIfUnchanged,
   saveLocalWorkspace,
   savePreMergeBackup,
@@ -107,7 +112,16 @@ import {
   saveSyncMeta,
   saveUiMenuPrefs,
   subscribeFirebaseWorkspace,
+  VaultLockedError,
 } from '../services/storage';
+import {
+  clearActiveVaultSession,
+  createEncryptedVault,
+  getActiveVaultSession,
+  setActiveVaultSession,
+  unlockEncryptedEnvelope,
+  type EncryptedEnvelope,
+} from '../services/vaultCrypto';
 import {
   clearBackupDirHandle,
   downloadBackupFile,
@@ -143,6 +157,10 @@ import {
 
 export type SyncStatus = 'local' | 'offline' | 'syncing' | 'synced' | 'error';
 
+export type VaultStatus = 'CHECKING' | 'NEEDS_SETUP' | 'LOCKED' | 'UNLOCKED';
+
+const VAULT_AUTO_LOCK_MS = 30 * 60 * 1000; // 30 min inactivity auto-lock
+
 export interface GridNavigationTarget {
   seq: number;
   bookId: string;
@@ -158,9 +176,15 @@ interface GradebookContextValue {
   activeTab: TabEntity | null;
   isTemplateMode: boolean;
 
-  // Auth & Firebase Sync (Offline-first 3-way merge)
+  // Auth, E2EE Vault & Firebase Sync (Offline-first 3-way merge)
   user: User | null;
   authLoading: boolean;
+  vaultStatus: VaultStatus;
+  vaultNotice: string | null;
+  setupEncryptedVault: (passphrase: string) => Promise<void>;
+  unlockVault: (passphrase: string) => Promise<void>;
+  lockVault: () => Promise<void>;
+  rotateVaultPassphrase: (currentPassphrase: string, newPassphrase: string) => Promise<void>;
   syncStatus: SyncStatus;
   syncError: string | null;
   isOnline: boolean;
@@ -563,6 +587,15 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus>(() =>
+    isFirebaseConfigured ? 'CHECKING' : 'UNLOCKED'
+  );
+  const [vaultNotice, setVaultNotice] = useState<string | null>(null);
+  const pendingVaultEnvelopeRef = useRef<EncryptedEnvelope | null>(null);
+  const pendingLegacyWorkspaceRef = useRef<GradebookWorkspace | null>(null);
+  const unsubDbRef = useRef<(() => void) | null>(null);
+  const vaultStatusRef = useRef<VaultStatus>(vaultStatus);
+  vaultStatusRef.current = vaultStatus;
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -706,7 +739,10 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSyncStatus('synced');
         setSyncError(null);
       } catch (err) {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (err instanceof VaultLockedError) {
+          setSyncStatus('local');
+          setSyncError(null);
+        } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
           setSyncStatus('offline');
           setSyncError(null);
         } else {
@@ -856,7 +892,10 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setSyncStatus('synced');
         setSyncError(null);
       } catch (err) {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (err instanceof VaultLockedError) {
+          setSyncStatus('local');
+          setSyncError(null);
+        } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
           setSyncStatus('offline');
           setSyncError(null);
         } else {
@@ -875,7 +914,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let lastResumeCheck = 0;
     const handleOnline = () => {
       setIsOnline(true);
-      if (userRef.current && isFirebaseConfigured) {
+      if (userRef.current && isFirebaseConfigured && vaultStatusRef.current === 'UNLOCKED') {
         void reconcileWithCloud(userRef.current.uid);
       } else {
         setSyncStatus('local');
@@ -888,7 +927,15 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     const handleWakeSync = () => {
       if (document.visibilityState !== 'visible') return;
-      if (!navigator.onLine || !userRef.current || !isFirebaseConfigured || !cloudReadyRef.current) return;
+      if (
+        !navigator.onLine ||
+        !userRef.current ||
+        !isFirebaseConfigured ||
+        !cloudReadyRef.current ||
+        vaultStatusRef.current !== 'UNLOCKED'
+      ) {
+        return;
+      }
       const now = Date.now();
       if (now - lastResumeCheck < 4_000) return;
       lastResumeCheck = now;
@@ -906,11 +953,59 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [reconcileWithCloud]);
 
+  const attachCloudSubscription = useCallback(
+    (uid: string) => {
+      if (unsubDbRef.current) {
+        unsubDbRef.current();
+        unsubDbRef.current = null;
+      }
+      unsubDbRef.current = subscribeFirebaseWorkspace(
+        uid,
+        (remoteWs) => {
+          if (
+            remoteWs.updatedAt === lastWrittenUpdatedAtRef.current ||
+            remoteWs.updatedAt === lastRemoteUpdatedAtRef.current
+          ) {
+            return;
+          }
+          void reconcileWithCloud(uid, remoteWs);
+        },
+        (err) => {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            setSyncStatus('offline');
+          } else {
+            setSyncStatus('error');
+            setSyncError(err.message);
+          }
+        },
+        (newEnvelope) => {
+          // Master passphrase was rotated on another device -> lock cleanly and ask for new key
+          pendingVaultEnvelopeRef.current = newEnvelope;
+          clearActiveVaultSession();
+          cloudReadyRef.current = false;
+          setWorkspace(createSeedWorkspace());
+          setUndoStack([]);
+          setVaultNotice('La contraseña maestra cambió en otro dispositivo. Introduce la nueva contraseña para desbloquear.');
+          setVaultStatus('LOCKED');
+        }
+      );
+    },
+    [reconcileWithCloud]
+  );
+
   // Hydrate offline IDB workspace fallback when synchronous localStorage had no workspace
   useEffect(() => {
     if (hydrated) return;
     let alive = true;
-    loadLocalWorkspace().then((local) => {
+    void (async () => {
+      const encEnv = await loadLocalEncryptedEnvelope();
+      if (!alive) return;
+      if (encEnv && !getActiveVaultSession()) {
+        pendingVaultEnvelopeRef.current = encEnv;
+        setHydrated(true);
+        return;
+      }
+      const local = await loadLocalWorkspace();
       if (!alive) return;
       if (local && local.classes.length > 0) {
         const next = mergeNewerLocalUiPrefs(local, loadUiMenuPrefs()).workspace;
@@ -918,16 +1013,17 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         workspaceRef.current = next;
       }
       setHydrated(true);
-    });
+    })();
     return () => {
       alive = false;
     };
   }, [hydrated]);
 
-  // Optional Firebase Auth + Realtime Sync (with iOS Standalone redirect completion + offline 3-way merge)
+  // Optional Firebase Auth + E2EE Vault Gate + Realtime Sync (offline 3-way merge)
   useEffect(() => {
     if (!isFirebaseConfigured || !firebaseAuth) {
       setAuthLoading(false);
+      setVaultStatus('UNLOCKED');
       setSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'local');
       return;
     }
@@ -937,7 +1033,6 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // ignore if no pending redirect
     });
 
-    let unsubDb: (() => void) | null = null;
     const unsubAuth = onAuthStateChanged(firebaseAuth, async (nextUser) => {
       cloudReadyRef.current = false;
       lastRemoteUpdatedAtRef.current = null;
@@ -945,57 +1040,110 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setUser(nextUser);
       setAuthLoading(false);
 
-      if (unsubDb) {
-        unsubDb();
-        unsubDb = null;
+      if (unsubDbRef.current) {
+        unsubDbRef.current();
+        unsubDbRef.current = null;
       }
 
       if (!nextUser) {
+        const localEnc = await loadLocalEncryptedEnvelope();
+        if (localEnc && !getActiveVaultSession()) {
+          pendingVaultEnvelopeRef.current = localEnc;
+          setVaultStatus('LOCKED');
+        } else {
+          setVaultStatus('UNLOCKED');
+        }
         setSyncStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'local');
         setSyncError(null);
         return;
       }
 
+      setVaultStatus('CHECKING');
+      setVaultNotice(null);
+
+      // Offline boot with signed-in user: unlock from encrypted IndexedDB copy
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setSyncStatus('offline');
+        const localEnc = await loadLocalEncryptedEnvelope();
+        if (localEnc && localEnc.scope === nextUser.uid) {
+          pendingVaultEnvelopeRef.current = localEnc;
+          const activeSession = getActiveVaultSession();
+          if (activeSession && activeSession.scope === nextUser.uid && activeSession.salt === localEnc.salt) {
+            const localWs = await loadLocalWorkspace();
+            if (localWs && localWs.classes.length > 0) {
+              const mergedLocal = mergeNewerLocalUiPrefs(localWs, loadUiMenuPrefs()).workspace;
+              workspaceRef.current = mergedLocal;
+              setWorkspace(mergedLocal);
+            }
+            setVaultStatus('UNLOCKED');
+          } else {
+            setWorkspace(createSeedWorkspace());
+            setVaultStatus('LOCKED');
+          }
+        } else {
+          setVaultNotice('Sin conexión. Conéctate a internet la primera vez en este dispositivo para descargar y descifrar tu cuaderno.');
+          setVaultStatus('LOCKED');
+        }
         return;
       }
 
-      await reconcileWithCloud(nextUser.uid);
-
-      unsubDb = subscribeFirebaseWorkspace(
-        nextUser.uid,
-        (remoteWs) => {
-          // Ignore echoes of our own writes or identical snapshots
+      try {
+        const remoteState = await inspectFirebaseWorkspace(nextUser.uid);
+        if (remoteState.kind === 'ENCRYPTED') {
+          pendingVaultEnvelopeRef.current = remoteState.envelope;
+          pendingLegacyWorkspaceRef.current = null;
+          const activeSession = getActiveVaultSession();
           if (
-            remoteWs.updatedAt === lastWrittenUpdatedAtRef.current ||
-            remoteWs.updatedAt === lastRemoteUpdatedAtRef.current
+            activeSession &&
+            activeSession.scope === nextUser.uid &&
+            activeSession.salt === remoteState.envelope.salt
           ) {
-            return;
-          }
-          void reconcileWithCloud(nextUser.uid, remoteWs);
-        },
-        (err) => {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            setSyncStatus('offline');
+            setVaultStatus('UNLOCKED');
+            await reconcileWithCloud(nextUser.uid);
+            attachCloudSubscription(nextUser.uid);
           } else {
-            setSyncStatus('error');
-            setSyncError(err.message);
+            setWorkspace(createSeedWorkspace());
+            setVaultStatus('LOCKED');
           }
+        } else if (remoteState.kind === 'LEGACY_PLAINTEXT') {
+          pendingLegacyWorkspaceRef.current = remoteState.workspace;
+          pendingVaultEnvelopeRef.current = null;
+          setWorkspace(createSeedWorkspace());
+          setVaultNotice(
+            'Hemos detectado tu cuaderno en la nube sin cifrar todavía. Crea tu contraseña maestra para cifrarlo entero ahora mismo sin perder ningún dato.'
+          );
+          setVaultStatus('NEEDS_SETUP');
+        } else {
+          pendingLegacyWorkspaceRef.current = null;
+          pendingVaultEnvelopeRef.current = null;
+          setVaultStatus('NEEDS_SETUP');
         }
-      );
+      } catch (err) {
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Error al comprobar la bóveda en Firebase');
+        const localEnc = await loadLocalEncryptedEnvelope();
+        if (localEnc) {
+          pendingVaultEnvelopeRef.current = localEnc;
+          setVaultStatus('LOCKED');
+        } else {
+          setVaultStatus('UNLOCKED');
+        }
+      }
     });
 
     return () => {
       unsubAuth();
-      if (unsubDb) unsubDb();
+      if (unsubDbRef.current) {
+        unsubDbRef.current();
+        unsubDbRef.current = null;
+      }
     };
-  }, [reconcileWithCloud]);
+  }, [reconcileWithCloud, attachCloudSubscription]);
 
-  // Save locally & debounce cloud sync (plus flush on pagehide / visibilitychange)
+  // Save locally & debounce cloud sync (ONLY when vault is unlocked!)
   useEffect(() => {
-    if (!hydrated) return;
-    saveLocalWorkspace(workspace);
+    if (!hydrated || vaultStatus !== 'UNLOCKED') return;
+    void saveLocalWorkspace(workspace);
 
     if (user && isFirebaseConfigured) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -1024,7 +1172,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         void safeSyncWorkspaceToCloud(user.uid, snapshot, snapshotDataSeq);
       }, 400);
     }
-  }, [workspace, hydrated, user, safeSyncWorkspaceToCloud]);
+  }, [workspace, hydrated, vaultStatus, user, safeSyncWorkspaceToCloud]);
 
   useEffect(() => {
     const flushNow = () => {
@@ -1386,9 +1534,223 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
+  const setupEncryptedVault = useCallback(
+    async (passphrase: string) => {
+      const currentUser = userRef.current;
+      const scope = currentUser?.uid ?? 'local';
+      const sourceWs =
+        pendingLegacyWorkspaceRef.current ??
+        (await loadLocalWorkspace()) ??
+        workspaceRef.current;
+      const cleanWs = sanitizeForRtdb({
+        ...sourceWs,
+        updatedAt: sourceWs.updatedAt || new Date().toISOString(),
+      });
+
+      const { envelope, session } = await createEncryptedVault(
+        cleanWs,
+        passphrase,
+        scope,
+        cleanWs.updatedAt
+      );
+      setActiveVaultSession(session);
+      pendingVaultEnvelopeRef.current = envelope;
+      pendingLegacyWorkspaceRef.current = null;
+
+      if (currentUser && isFirebaseConfigured && navigator.onLine) {
+        await saveFirebaseEncryptedEnvelopeDirect(currentUser.uid, envelope);
+        lastWrittenUpdatedAtRef.current = cleanWs.updatedAt;
+        lastRemoteUpdatedAtRef.current = cleanWs.updatedAt;
+        lastCloudHandledDataSeqRef.current = dataMutationSeqRef.current;
+        markCloudSynced(currentUser.uid, cleanWs);
+      }
+
+      await purgeUnencryptedLocalArtifacts();
+      const uiMerged = mergeNewerLocalUiPrefs(cleanWs, loadUiMenuPrefs()).workspace;
+      workspaceRef.current = uiMerged;
+      setWorkspace(uiMerged);
+      await saveLocalWorkspace(uiMerged);
+      await saveSyncBaseWorkspace(cleanWs);
+      cloudReadyRef.current = true;
+      setVaultNotice(null);
+      setVaultStatus('UNLOCKED');
+      setSyncStatus(currentUser && navigator.onLine ? 'synced' : 'local');
+      setSyncNotice('Cifrado total (E2EE) activado. Todos tus datos en la nube y en este dispositivo están protegidos con AES-256.');
+
+      if (currentUser && isFirebaseConfigured && navigator.onLine) {
+        attachCloudSubscription(currentUser.uid);
+      }
+    },
+    [markCloudSynced, attachCloudSubscription]
+  );
+
+  const unlockVault = useCallback(
+    async (passphrase: string) => {
+      const currentUser = userRef.current;
+      let env = pendingVaultEnvelopeRef.current;
+      if (!env && currentUser && isFirebaseConfigured && navigator.onLine) {
+        const remoteState = await inspectFirebaseWorkspace(currentUser.uid);
+        if (remoteState.kind === 'ENCRYPTED') {
+          env = remoteState.envelope;
+          pendingVaultEnvelopeRef.current = env;
+        }
+      }
+      if (!env) {
+        env = await loadLocalEncryptedEnvelope();
+        if (env) pendingVaultEnvelopeRef.current = env;
+      }
+      if (!env) {
+        throw new Error('No se encontró ninguna bóveda cifrada. Conéctate a internet para sincronizar.');
+      }
+
+      const { data, session } = await unlockEncryptedEnvelope<Partial<GradebookWorkspace>>(
+        env,
+        passphrase,
+        currentUser?.uid
+      );
+      const hydratedWs = hydrateWorkspace(data);
+      if (!hydratedWs) {
+        throw new Error('Los datos descifrados no tienen un formato de cuaderno válido.');
+      }
+
+      setActiveVaultSession(session);
+      await purgeUnencryptedLocalArtifacts();
+
+      const localDecrypted = await loadLocalWorkspace();
+      const baseDisplay =
+        localDecrypted && loadSyncMeta().hasPendingLocalChanges ? localDecrypted : hydratedWs;
+      const uiMerged = mergeNewerLocalUiPrefs(baseDisplay, loadUiMenuPrefs()).workspace;
+      workspaceRef.current = uiMerged;
+      setWorkspace(uiMerged);
+      await saveLocalWorkspace(uiMerged);
+      setVaultNotice(null);
+      setVaultStatus('UNLOCKED');
+
+      if (currentUser && isFirebaseConfigured && navigator.onLine) {
+        await reconcileWithCloud(currentUser.uid, hydratedWs);
+        attachCloudSubscription(currentUser.uid);
+      } else {
+        setSyncStatus(navigator.onLine ? 'local' : 'offline');
+      }
+    },
+    [reconcileWithCloud, attachCloudSubscription]
+  );
+
+  const lockVault = useCallback(async () => {
+    // Flush any pending encrypted cloud write while the RAM key is still loaded
+    if (cloudWriteTimer.current && pendingCloudUserRef.current) {
+      window.clearTimeout(cloudWriteTimer.current);
+      cloudWriteTimer.current = null;
+      const uid = pendingCloudUserRef.current;
+      pendingCloudUserRef.current = null;
+      await safeSyncWorkspaceToCloud(uid, workspaceRef.current, dataMutationSeqRef.current);
+    }
+    if (unsubDbRef.current) {
+      unsubDbRef.current();
+      unsubDbRef.current = null;
+    }
+    const localEnc = await loadLocalEncryptedEnvelope();
+    if (localEnc) pendingVaultEnvelopeRef.current = localEnc;
+
+    clearActiveVaultSession();
+    cloudReadyRef.current = false;
+    setUndoStack([]);
+    setAspectUndoStack([]);
+    const emptySeed = createSeedWorkspace();
+    workspaceRef.current = emptySeed;
+    setWorkspace(emptySeed);
+    setVaultNotice(null);
+    setVaultStatus('LOCKED');
+  }, [safeSyncWorkspaceToCloud]);
+
+  const rotateVaultPassphrase = useCallback(
+    async (currentPassphrase: string, newPassphrase: string) => {
+      const currentUser = userRef.current;
+      const scope = currentUser?.uid ?? 'local';
+      const env = pendingVaultEnvelopeRef.current ?? (await loadLocalEncryptedEnvelope());
+      if (env) {
+        // Verify current passphrase first
+        await unlockEncryptedEnvelope(env, currentPassphrase, currentUser?.uid);
+      }
+      const cleanWs = sanitizeForRtdb({
+        ...workspaceRef.current,
+        updatedAt: new Date().toISOString(),
+      });
+      const { envelope: nextEnv, session: nextSession } = await createEncryptedVault(
+        cleanWs,
+        newPassphrase,
+        scope,
+        cleanWs.updatedAt
+      );
+      setActiveVaultSession(nextSession);
+      pendingVaultEnvelopeRef.current = nextEnv;
+      if (currentUser && isFirebaseConfigured && navigator.onLine) {
+        await saveFirebaseEncryptedEnvelopeDirect(currentUser.uid, nextEnv);
+        lastWrittenUpdatedAtRef.current = cleanWs.updatedAt;
+        lastRemoteUpdatedAtRef.current = cleanWs.updatedAt;
+        markCloudSynced(currentUser.uid, cleanWs);
+      }
+      await purgeUnencryptedLocalArtifacts();
+      workspaceRef.current = cleanWs;
+      setWorkspace(cleanWs);
+      await saveLocalWorkspace(cleanWs);
+      await saveSyncBaseWorkspace(cleanWs);
+      setSyncNotice('Contraseña maestra actualizada correctamente.');
+    },
+    [markCloudSynced]
+  );
+
+  // Automatic inactivity lock (30 minutes) when vault is unlocked with a signed-in account
+  useEffect(() => {
+    if (vaultStatus !== 'UNLOCKED' || !user || !getActiveVaultSession()) return;
+    let timer = window.setTimeout(() => {
+      void lockVault();
+    }, VAULT_AUTO_LOCK_MS);
+
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void lockVault();
+      }, VAULT_AUTO_LOCK_MS);
+    };
+
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
+    for (const ev of events) {
+      window.addEventListener(ev, resetTimer, { passive: true });
+    }
+    return () => {
+      window.clearTimeout(timer);
+      for (const ev of events) {
+        window.removeEventListener(ev, resetTimer);
+      }
+    };
+  }, [vaultStatus, user, lockVault]);
+
   const signOutGoogle = useCallback(async () => {
-    if (!firebaseAuth) return;
-    await signOut(firebaseAuth);
+    if (cloudWriteTimer.current) {
+      window.clearTimeout(cloudWriteTimer.current);
+      cloudWriteTimer.current = null;
+    }
+    pendingCloudUserRef.current = null;
+    if (unsubDbRef.current) {
+      unsubDbRef.current();
+      unsubDbRef.current = null;
+    }
+    clearActiveVaultSession();
+    pendingVaultEnvelopeRef.current = null;
+    pendingLegacyWorkspaceRef.current = null;
+    cloudReadyRef.current = false;
+    setUndoStack([]);
+    setAspectUndoStack([]);
+    await clearLocalWorkspace();
+    const emptySeed = createSeedWorkspace();
+    workspaceRef.current = emptySeed;
+    setWorkspace(emptySeed);
+    setVaultNotice(null);
+    if (firebaseAuth) {
+      await signOut(firebaseAuth);
+    }
+    setVaultStatus('UNLOCKED');
   }, []);
 
   const pushLocalToCloud = useCallback(async () => {
@@ -5307,7 +5669,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         return 'FOLDER';
       }
     }
-    downloadBackupFile(workspaceRef.current);
+    await downloadBackupFile(workspaceRef.current);
     const meta = loadLocalBackupMeta();
     setAutoBackup((prev) => ({
       ...prev,
@@ -5408,6 +5770,12 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     isTemplateMode,
     user,
     authLoading,
+    vaultStatus,
+    vaultNotice,
+    setupEncryptedVault,
+    unlockVault,
+    lockVault,
+    rotateVaultPassphrase,
     syncStatus,
     syncError,
     isOnline,

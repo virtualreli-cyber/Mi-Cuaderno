@@ -1,6 +1,8 @@
 import type { GradebookWorkspace } from '../types/gradebook';
+import { encryptWithSessionKey, getActiveVaultSession } from './vaultCrypto';
 
 export const BACKUP_FILENAME = 'Mi Cuaderno.json';
+export const ENCRYPTED_BACKUP_FILENAME = 'Mi Cuaderno.enc.json';
 
 const HANDLE_DB_NAME = 'cuaderno_profesor_backup_handles_v1';
 const HANDLE_STORE = 'handles';
@@ -215,7 +217,11 @@ export async function writeBackupToDirectory(
 ): Promise<LocalBackupMeta> {
   const fileHandle = await handle.getFileHandle(BACKUP_FILENAME, { create: true });
   const writable = await fileHandle.createWritable({ keepExistingData: false });
-  const jsonStr = JSON.stringify(workspace, null, 2);
+  const session = getActiveVaultSession();
+  const payload = session
+    ? await encryptWithSessionKey(workspace, session, workspace.updatedAt)
+    : workspace;
+  const jsonStr = JSON.stringify(payload, null, 2);
   try {
     await writable.write(jsonStr);
     await writable.close();
@@ -238,16 +244,19 @@ export async function writeBackupToDirectory(
 }
 
 /**
- * Standard browser download fallback always named `Mi Cuaderno.json`
- * (used when the browser lacks writable directory handles or no folder is configured).
+ * Standard browser download fallback (encrypted automatically when E2EE vault is unlocked).
  */
-export function downloadBackupFile(workspace: GradebookWorkspace): void {
-  const jsonStr = JSON.stringify(workspace, null, 2);
+export async function downloadBackupFile(workspace: GradebookWorkspace): Promise<void> {
+  const session = getActiveVaultSession();
+  const payload = session
+    ? await encryptWithSessionKey(workspace, session, workspace.updatedAt)
+    : workspace;
+  const jsonStr = JSON.stringify(payload, null, 2);
   const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = BACKUP_FILENAME;
+  a.download = session ? ENCRYPTED_BACKUP_FILENAME : BACKUP_FILENAME;
   a.click();
   URL.revokeObjectURL(url);
 

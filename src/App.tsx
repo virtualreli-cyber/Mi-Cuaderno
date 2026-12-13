@@ -13,6 +13,7 @@ import { useDeviceProfile } from './hooks/useDeviceProfile';
 import { useIOSViewportStabilizer } from './hooks/useIOSViewportStabilizer';
 import { LomloeModal } from './components/lomloe/LomloeModal';
 import { AuthModal, ViewSettingsModal } from './components/modals/AuthAndViewModals';
+import { VaultLockScreen } from './components/modals/VaultLockScreen';
 import { BackupModal } from './components/modals/BackupModal';
 import { BookModal } from './components/modals/BookModal';
 import { BulkStudentModal } from './components/modals/BulkStudentModal';
@@ -65,6 +66,7 @@ const CuadernoShell: React.FC = () => {
     activeBook,
     activeTab,
     user,
+    vaultStatus,
     syncConflicts,
     selectClass,
     setColumnEducamosStatus,
@@ -270,6 +272,11 @@ const CuadernoShell: React.FC = () => {
           .flatMap((t) => t.columns)
           .find((c) => c.id === colModal.editing!.id) ?? colModal.editing
       : null;
+
+  // Zero-Knowledge E2EE Gate: never mount any student data in DOM while locked or checking
+  if (vaultStatus !== 'UNLOCKED') {
+    return <VaultLockScreen />;
+  }
 
   return (
     <>
