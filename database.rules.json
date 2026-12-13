@@ -13,20 +13,6 @@
     "tareas": {
       ".read": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1'",
       ".write": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1'"
-    },
-    "cuaderno_profesor": {
-      "$uid": {
-        ".read": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1' && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1' && auth.uid === $uid"
-      }
-    },
-    "planner_anual": {
-      ".read": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1'",
-      ".write": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1'"
-    },
-    "control_clases": {
-      ".read": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1'",
-      ".write": "auth != null && auth.uid === 'epPg6n8HazaEJEprMT1gP6yG3Hu1'"
     }
   }
 }
