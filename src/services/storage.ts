@@ -16,7 +16,11 @@ import {
   pruneOrphanAverageSources,
   recalculateBook,
 } from '../engine/gradeMath';
-import { getVerifiedLomloeCriteriaForColumn, inferReligionCurriculumId } from '../engine/lomloe';
+import {
+  getCatalogLomloeCriteriaForColumn,
+  getVerifiedLomloeCriteriaForColumn,
+  inferReligionCurriculumId,
+} from '../engine/lomloe';
 import {
   DEFAULT_TEXT_COLUMN_WIDTH,
   type CellEntity,
@@ -196,7 +200,8 @@ function hydrateBook(
   rubrics: GradebookWorkspace['rubrics'],
   isTemplate = false,
   backfillVerifiedLomloe = false,
-  recalcRubricsZeroDefault = false
+  recalcRubricsZeroDefault = false,
+  syncCatalogLomloe = false
 ): ClassBook {
   const schoolLow = (book.school ?? '').trim().toLowerCase();
   let migratedTutorName: string | undefined;
@@ -333,6 +338,22 @@ function hydrateBook(
         groupSummaryRowOverrides: c.groupSummaryRowOverrides ?? undefined,
         lomloeCriteriaIds: (() => {
           const direct = c.lomloeCriteriaIds ? toArray<string>(c.lomloeCriteriaIds) : [];
+          if (
+            syncCatalogLomloe &&
+            !isTemplate &&
+            book.lomloeCurriculumId !== 'NONE' &&
+            c.type !== 'AVERAGE' &&
+            c.type !== 'TEXT'
+          ) {
+            const catalogCriteria = getCatalogLomloeCriteriaForColumn(
+              book.name,
+              book.subject,
+              c.title
+            );
+            if (catalogCriteria && catalogCriteria.length > 0) {
+              return catalogCriteria;
+            }
+          }
           if (direct.length > 0) return direct;
           if (backfillVerifiedLomloe && !isTemplate) {
             const verified = getVerifiedLomloeCriteriaForColumn(book.name, t.title, c.title);
@@ -443,11 +464,19 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const rawVersion = typeof raw.version === 'number' ? raw.version : 1;
   const shouldBackfillLomloe = rawVersion < 3;
   const shouldRecalcRubrics = rawVersion < 4;
+  const shouldSyncCatalogLomloe = rawVersion < 5;
   const classes = rawClasses.map((c) =>
-    hydrateBook(c, rubrics, false, shouldBackfillLomloe, shouldRecalcRubrics)
+    hydrateBook(
+      c,
+      rubrics,
+      false,
+      shouldBackfillLomloe,
+      shouldRecalcRubrics,
+      shouldSyncCatalogLomloe
+    )
   );
   const templates = toArray<ClassBook>(raw.templates).map((t) =>
-    hydrateBook(t, rubrics, true, false, shouldRecalcRubrics)
+    hydrateBook(t, rubrics, true, false, shouldRecalcRubrics, false)
   );
   const pendingTasks: PendingTaskItem[] = toArray<PendingTaskItem>(raw.pendingTasks)
     .filter((item) => item && typeof item.id === 'string' && typeof item.title === 'string')
@@ -467,7 +496,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
         : {}),
     }));
   return {
-    version: Math.max(rawVersion, 4),
+    version: Math.max(rawVersion, 5),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',

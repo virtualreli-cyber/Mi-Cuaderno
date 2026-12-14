@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { LOMLOE_ACTIVITY_CATALOG } from '../../data/lomloeActivityCatalog';
 import {
   DEFAULT_LOMLOE_KEY_COMPETENCES,
   DEFAULT_LOMLOE_RELIGION_CURRICULA,
 } from '../../data/lomloeReligion';
+import { hydrateWorkspace } from '../../services/storage';
 import {
   computeStudentLomloeStats,
+  getCatalogLomloeCriteriaForColumn,
   getVerifiedLomloeCriteriaForColumn,
   inferReligionCurriculumId,
   resolveBookCurriculum,
@@ -164,5 +167,157 @@ describe('LOMLOE Religión Católica curriculum engine', () => {
     expect(
       getVerifiedLomloeCriteriaForColumn('4º ESO A · Manises', '1ª Evaluación', 'Etiquetas')
     ).toBeUndefined();
+  });
+
+  it('contains all 194 catalog activities and resolves criteria across all courses without linking unlisted tasks', () => {
+    expect(LOMLOE_ACTIVITY_CATALOG).toHaveLength(194);
+    for (const item of LOMLOE_ACTIVITY_CATALOG) {
+      expect(item.criteriaIds.length).toBeGreaterThan(0);
+    }
+
+    // Exact and normalized matches across 1º ESO – 1º BAC
+    expect(
+      getCatalogLomloeCriteriaForColumn('1º ESO A · Manises', 'Religión', 'Esquema de nuestros talentos')
+    ).toEqual(['1.1']);
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '1º ESO B · Ribarroja',
+        'Religión',
+        'Citas Bíblicas de la Creación'
+      )
+    ).toEqual(['1.2', '6.1']);
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '1º ESO A',
+        'Religión',
+        'Tarea 1.5: Contextos de la Dignidad Humana'
+      )
+    ).toEqual(['1.2']);
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '2º ESO A · Ribarroja',
+        'Religión',
+        'Pirámide social y religiosa de Palestina (Siglo I)'
+      )
+    ).toEqual(['4.1', '6.1']);
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '3º ESO B · Manises',
+        'Religión',
+        'POR - Ficha 3: Creencias y Certezas (PPT 2 y Vídeo Curiosamente)'
+      )
+    ).toEqual(['6.2']);
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '4º ESO A · Manises',
+        'Religión',
+        'El Termómetro del Respeto (Relaciones sanas vs. Tóxicas)'
+      )
+    ).toEqual(['2.1', '1.2']);
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '1º BAC · Ribarroja',
+        'Religión',
+        "PROYECTO: Mesa Redonda 'Fronteras de la Tecnociencia e IA'"
+      )
+    ).toEqual(['6.1', '6.2', '3.2']);
+
+    // Unlisted tasks and cross-course tasks must NOT match
+    expect(
+      getCatalogLomloeCriteriaForColumn('1º ESO A', 'Religión', 'Noticias de esperanza')
+    ).toBeUndefined();
+    expect(
+      getCatalogLomloeCriteriaForColumn('3º ESO A', 'Religión', 'Gabinete existencial')
+    ).toBeUndefined();
+    expect(
+      getCatalogLomloeCriteriaForColumn('1º ESO A', 'Religión', 'Asistencia')
+    ).toBeUndefined();
+    expect(
+      getCatalogLomloeCriteriaForColumn(
+        '1º ESO A',
+        'Religión',
+        'Pirámide social y religiosa de Palestina (Siglo I)'
+      )
+    ).toBeUndefined();
+  });
+
+  it('migrates v4 workspace columns matching the PDF catalog to v5 without adding or linking unlisted tasks', () => {
+    const hydrated = hydrateWorkspace({
+      version: 4,
+      classes: [
+        {
+          id: 'book-2eso',
+          name: '2º ESO A · Manises',
+          subject: 'Religión',
+          year: '26/27',
+          color: '#3b82f6',
+          passThreshold: 5,
+          sortMode: 'LAST_ASC',
+          students: [],
+          cells: {},
+          tabs: [
+            {
+              id: 'tab-1',
+              title: '1ª Evaluación',
+              color: '#3b82f6',
+              orderIndex: 0,
+              folders: [],
+              columns: [
+                {
+                  id: 'col-match',
+                  folderId: null,
+                  title: 'Actualizando las Bienaventuranzas',
+                  color: '#3b82f6',
+                  width: 108,
+                  orderIndex: 0,
+                  type: 'NUMERIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'NONE',
+                },
+                {
+                  id: 'col-unlisted',
+                  folderId: null,
+                  title: 'Tarea inventada fuera del PDF',
+                  color: '#3b82f6',
+                  width: 108,
+                  orderIndex: 1,
+                  type: 'NUMERIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'NONE',
+                },
+                {
+                  id: 'col-text',
+                  folderId: null,
+                  title: 'POR - Actualizando las Bienaventuranzas',
+                  color: '#3b82f6',
+                  width: 380,
+                  orderIndex: 2,
+                  type: 'TEXT',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'NONE',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(hydrated).not.toBeNull();
+    expect(hydrated?.version).toBe(5);
+    const cols = hydrated!.classes[0].tabs[0].columns;
+    expect(cols).toHaveLength(3);
+    expect(cols[0].lomloeCriteriaIds).toEqual(['1.2', '3.1']);
+    expect(cols[1].lomloeCriteriaIds).toBeUndefined();
+    expect(cols[2].lomloeCriteriaIds).toBeUndefined();
   });
 });

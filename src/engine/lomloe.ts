@@ -3,6 +3,10 @@ import {
   DEFAULT_LOMLOE_RELIGION_CURRICULA,
 } from '../data/lomloeReligion';
 import {
+  LOMLOE_ACTIVITY_CATALOG,
+  type ReligionCourseKey,
+} from '../data/lomloeActivityCatalog';
+import {
   cellKey,
   type CellEntity,
   type ClassBook,
@@ -97,6 +101,153 @@ export function getVerifiedLomloeCriteriaForColumn(
 
   const found = VERIFIED_IDOCEO_CRITERIA_MAP[courseKey][normCol];
   return found ? [...found] : undefined;
+}
+
+export function inferReligionCourseKey(
+  bookName?: string | null,
+  subject?: string | null
+): ReligionCourseKey | null {
+  const source = normalizeLomloeMatchText(`${bookName ?? ''} ${subject ?? ''}`);
+  if (!source) return null;
+
+  if (/\b(?:1(?:\.?[ºoa°])?|primero)\s*(?:de\s*)?eso\b/i.test(source)) return '1_ESO';
+  if (/\b(?:2(?:\.?[ºoa°])?|segundo)\s*(?:de\s*)?eso\b/i.test(source)) return '2_ESO';
+  if (/\b(?:3(?:\.?[ºoa°])?|tercero)\s*(?:de\s*)?eso\b/i.test(source)) return '3_ESO';
+  if (/\b(?:4(?:\.?[ºoa°])?|cuarto)\s*(?:de\s*)?eso\b/i.test(source)) return '4_ESO';
+  if (/\b(?:1(?:\.?[ºoa°])?\s*(?:de\s*)?)?(?:bac|bach|bto|bachillerato)\b/i.test(source)) {
+    return '1_BAC';
+  }
+  return null;
+}
+
+function normalizeCatalogTitle(value?: string | null): string {
+  return normalizeLomloeMatchText(value)
+    .replace(/[‘’`´]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[–—]/g, '-');
+}
+
+function stripTaskCodePrefix(norm: string): string {
+  return norm.replace(/^(?:tarea\s+)?(?:\d+|b)\.\d+[a-z]?\s*[:\-–.]\s*/i, '').trim();
+}
+
+function stripCategoryPrefix(norm: string): string {
+  return norm
+    .replace(
+      /^(?:por|ex|proyecto(?:\s*\/\s*mural|\s*\/\s*debate\s+reglado|\s+personal|\s+final)?|ficha(?:\s+\d+|\s+de\s+trabajo|\s+de\s+analisis(?:\s+testimonial)?)?|taller|dinamica(?:\s+de\s+(?:aula|grupo))?|rutina(?:\s+de\s+pensamiento|\s+'antes y despues')?|sesion\s+\d+|cuestionario(?:\s+biblico)?|esquema|mural|cineforum\s+etico|analisis\s+testimonial|test\s+de\s+aula|actividad|ppt(?:\s+\d+(?:\s+y\s+(?:plickers|rutina))?)?|prueba\s+de\s+sintesis\s+t\d+)\s*[:\-–]\s*/i,
+      ''
+    )
+    .trim();
+}
+
+function stripParentheticals(norm: string): string {
+  return norm.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function stripPunctuation(norm: string): string {
+  return norm
+    .replace(/['".,:;!?¿¡\-/≠()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface CourseCatalogIndex {
+  exact: Map<string, string[] | null>;
+  punctFree: Map<string, string[] | null>;
+  core: Map<string, string[] | null>;
+}
+
+function registerIndexKey(
+  map: Map<string, string[] | null>,
+  key: string,
+  criteriaIds: string[]
+): void {
+  if (!key) return;
+  const existing = map.get(key);
+  if (existing === undefined) {
+    map.set(key, criteriaIds);
+  } else if (existing !== null) {
+    const same =
+      existing.length === criteriaIds.length &&
+      existing.every((v, i) => v === criteriaIds[i]);
+    if (!same) {
+      map.set(key, null);
+    }
+  }
+}
+
+const CATALOG_INDEX_BY_COURSE: Record<ReligionCourseKey, CourseCatalogIndex> = (() => {
+  const createEmpty = (): CourseCatalogIndex => ({
+    exact: new Map(),
+    punctFree: new Map(),
+    core: new Map(),
+  });
+  const byCourse: Record<ReligionCourseKey, CourseCatalogIndex> = {
+    '1_ESO': createEmpty(),
+    '2_ESO': createEmpty(),
+    '3_ESO': createEmpty(),
+    '4_ESO': createEmpty(),
+    '1_BAC': createEmpty(),
+  };
+
+  for (const item of LOMLOE_ACTIVITY_CATALOG) {
+    const idx = byCourse[item.course];
+    const norm = normalizeCatalogTitle(item.title);
+    registerIndexKey(idx.exact, norm, item.criteriaIds);
+    registerIndexKey(idx.punctFree, stripPunctuation(norm), item.criteriaIds);
+
+    const noCat = stripCategoryPrefix(norm);
+    if (noCat && noCat !== norm) {
+      registerIndexKey(idx.core, stripPunctuation(noCat), item.criteriaIds);
+    }
+    const noParen = stripParentheticals(noCat);
+    if (noParen && noParen !== noCat && noParen.length >= 10) {
+      registerIndexKey(idx.core, stripPunctuation(noParen), item.criteriaIds);
+    }
+    const normNoParen = stripParentheticals(norm);
+    if (normNoParen && normNoParen !== norm && normNoParen.length >= 10) {
+      registerIndexKey(idx.core, stripPunctuation(normNoParen), item.criteriaIds);
+    }
+  }
+
+  return byCourse;
+})();
+
+/**
+ * Busca los criterios de evaluación LOMLOE de una tarea en el catálogo maestro
+ * (`DE - C - Criterios Evaluacion Por Actividades.pdf`) según el curso de la clase
+ * y el título de la columna en el cuaderno. Devuelve `undefined` si la tarea no
+ * figura en el catálogo.
+ */
+export function getCatalogLomloeCriteriaForColumn(
+  bookName: string | null | undefined,
+  subject: string | null | undefined,
+  columnTitle: string | null | undefined
+): string[] | undefined {
+  const courseKey = inferReligionCourseKey(bookName, subject);
+  if (!courseKey) return undefined;
+
+  const normCol = stripTaskCodePrefix(normalizeCatalogTitle(columnTitle));
+  if (!normCol) return undefined;
+
+  const idx = CATALOG_INDEX_BY_COURSE[courseKey];
+  const exactHit = idx.exact.get(normCol);
+  if (exactHit) return [...exactHit];
+
+  const punctCol = stripPunctuation(normCol);
+  const punctHit = idx.punctFree.get(punctCol);
+  if (punctHit) return [...punctHit];
+
+  const coreHit = idx.core.get(punctCol);
+  if (coreHit) return [...coreHit];
+
+  const strippedCol = stripPunctuation(stripParentheticals(stripCategoryPrefix(normCol)));
+  if (strippedCol && strippedCol.length >= 10) {
+    const strippedExactHit = idx.core.get(strippedCol) ?? idx.punctFree.get(strippedCol);
+    if (strippedExactHit) return [...strippedExactHit];
+  }
+
+  return undefined;
 }
 
 export function resolveBookCurriculum(
