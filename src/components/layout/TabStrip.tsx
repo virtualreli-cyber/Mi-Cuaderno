@@ -3,6 +3,7 @@ import { ClipboardCheck, Lock, Pencil, Plus, Send } from 'lucide-react';
 import { PASTEL_SWATCHES } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
 import { collectClassTabPendingSummary, type ClassPendingFilterMode } from '../../engine/classPendingFilter';
+import { isFixedTab } from '../../engine/fixedTabs';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { useTouchLongPress } from '../../hooks/useLongPress';
 import type { ClassBook, TabEntity } from '../../types/gradebook';
@@ -31,6 +32,7 @@ export const TabStrip: React.FC<TabStripProps> = ({
     isTemplateMode,
     selectTab,
     addTab,
+    updateTab,
     reorderTabs,
     moveColumnToTab,
   } = useGradebook();
@@ -59,8 +61,12 @@ export const TabStrip: React.FC<TabStripProps> = ({
       }}
       className="shrink-0 bg-slate-100/80 border-b border-slate-200 pt-2 flex items-end gap-1.5 overflow-x-auto no-scrollbar select-none"
     >
-      {sortedTabs.map((tab) => {
+      {sortedTabs.map((tab, tabIdx) => {
         const isActive = activeTab?.id === tab.id;
+        const tabIsFixed = isFixedTab(tab, isTemplateMode);
+        const prevTab = tabIdx > 0 ? sortedTabs[tabIdx - 1] : null;
+        const showCustomDivider =
+          !isTemplateMode && !tabIsFixed && Boolean(prevTab && isFixedTab(prevTab, false));
         const isOver = dragOverTabId === tab.id && dragTabId !== tab.id;
         const tabPendingCount =
           !isTemplateMode && !isActive && !tab.isLocked
@@ -68,111 +74,153 @@ export const TabStrip: React.FC<TabStripProps> = ({
                 .allCells
             : 0;
         return (
-          <div
-            key={tab.id}
-            draggable={!device.isTouch}
-            onPointerDown={(e) => {
-              longPress.start(e, () => onEditTab(tab));
-            }}
-            onPointerMove={longPress.move}
-            onPointerUp={longPress.cancel}
-            onPointerCancel={longPress.cancel}
-            onDragStart={(e) => {
-              setDragTabId(tab.id);
-              e.dataTransfer.effectAllowed = 'move';
-              e.dataTransfer.setData('text/plain', tab.id);
-            }}
-            onDragEnd={() => {
-              setDragTabId(null);
-              setDragOverTabId(null);
-            }}
-            onDragOver={(e) => {
-              const hasColDrag = Array.from(e.dataTransfer.types).includes('application/x-cuaderno-drag');
-              if (hasColDrag && !isActive) {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                setDragOverTabId(tab.id);
-                return;
-              }
-              e.preventDefault();
-              if (dragTabId && dragTabId !== tab.id) setDragOverTabId(tab.id);
-            }}
-            onDragLeave={() => {
-              if (dragOverTabId === tab.id) setDragOverTabId(null);
-            }}
-            onDrop={(e) => {
-              e.preventDefault();
-              const dragPayloadRaw = e.dataTransfer.getData('application/x-cuaderno-drag');
-              if (dragPayloadRaw && !isActive) {
-                try {
-                  const parsed = JSON.parse(dragPayloadRaw) as { kind?: string; id?: string };
-                  if (parsed.kind === 'COL' && parsed.id) {
-                    moveColumnToTab(parsed.id, tab.id);
-                    setDragTabId(null);
-                    setDragOverTabId(null);
-                    return;
-                  }
-                } catch {
-                  // fall through to tab reorder
-                }
-              }
-              const srcId = dragTabId || e.dataTransfer.getData('text/plain');
-              if (srcId && srcId !== tab.id) {
-                reorderTabs(srcId, tab.id);
-              }
-              setDragTabId(null);
-              setDragOverTabId(null);
-            }}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              onEditTab(tab);
-            }}
-            style={{
-              backgroundColor: isActive ? tab.color : `${tab.color}88`,
-            }}
-            className={`group flex items-center gap-1.5 rounded-t-xl border border-b-0 ${
-              device.isTouch ? 'px-3.5 py-2.5 min-h-[42px]' : 'px-3 py-1.5'
-            } transition-all ${device.isTouch ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'} shrink-0 ${
-              isActive
-                ? 'border-slate-300 text-slate-900 font-bold shadow-2xs translate-y-[1px] pb-[7px]'
-                : 'border-slate-200/80 text-slate-700 font-medium hover:brightness-98'
-            } ${isOver ? 'ring-2 ring-blue-500' : ''}`}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                if (longPress.wasJustTriggered()) return;
-                selectTab(tab.id);
+          <React.Fragment key={tab.id}>
+            {showCustomDivider && (
+              <span
+                aria-hidden="true"
+                className="w-px h-5 bg-slate-300/80 mx-0.5 mb-1.5 shrink-0"
+              />
+            )}
+            <div
+              data-tab-id={tab.id}
+              data-fixed-tab={tabIsFixed ? tab.fixedKey : undefined}
+              draggable={!device.isTouch && !tabIsFixed}
+              onPointerDown={(e) => {
+                if (tabIsFixed) return;
+                longPress.start(e, () => onEditTab(tab));
               }}
-              className="flex items-center gap-1.5 text-xs whitespace-nowrap"
-            >
-              {tab.isLocked && <Lock className="w-3 h-3 text-slate-600" aria-hidden="true" />}
-              <span>{tab.title}</span>
-              {tabPendingCount > 0 && (
-                <span
-                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold leading-none"
-                  title={`${tabPendingCount} nota(s) pendiente(s) en ${tab.title}`}
-                >
-                  {tabPendingCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
+              onPointerMove={tabIsFixed ? undefined : longPress.move}
+              onPointerUp={tabIsFixed ? undefined : longPress.cancel}
+              onPointerCancel={tabIsFixed ? undefined : longPress.cancel}
+              onDragStart={(e) => {
+                if (tabIsFixed) {
+                  e.preventDefault();
+                  return;
+                }
+                setDragTabId(tab.id);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', tab.id);
+              }}
+              onDragEnd={() => {
+                setDragTabId(null);
+                setDragOverTabId(null);
+              }}
+              onDragOver={(e) => {
+                const hasColDrag = Array.from(e.dataTransfer.types).includes('application/x-cuaderno-drag');
+                if (hasColDrag && !isActive) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  setDragOverTabId(tab.id);
+                  return;
+                }
+                if (tabIsFixed) return;
+                e.preventDefault();
+                if (dragTabId && dragTabId !== tab.id) setDragOverTabId(tab.id);
+              }}
+              onDragLeave={() => {
+                if (dragOverTabId === tab.id) setDragOverTabId(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dragPayloadRaw = e.dataTransfer.getData('application/x-cuaderno-drag');
+                if (dragPayloadRaw && !isActive) {
+                  try {
+                    const parsed = JSON.parse(dragPayloadRaw) as { kind?: string; id?: string };
+                    if (parsed.kind === 'COL' && parsed.id) {
+                      moveColumnToTab(parsed.id, tab.id);
+                      setDragTabId(null);
+                      setDragOverTabId(null);
+                      return;
+                    }
+                  } catch {
+                    // fall through to tab reorder
+                  }
+                }
+                if (!tabIsFixed) {
+                  const srcId = dragTabId || e.dataTransfer.getData('text/plain');
+                  if (srcId && srcId !== tab.id) {
+                    reorderTabs(srcId, tab.id);
+                  }
+                }
+                setDragTabId(null);
+                setDragOverTabId(null);
+              }}
+              onContextMenu={(e) => {
+                if (tabIsFixed) return;
+                e.preventDefault();
                 onEditTab(tab);
               }}
-              title={`Configurar pestaña ${tab.title}`}
-              aria-label={`Configurar pestaña ${tab.title}`}
-              className={`${
-                device.isTouch ? 'p-1.5 opacity-100' : 'p-0.5 opacity-70 group-hover:opacity-100'
-              } rounded-md text-slate-500 hover:text-slate-900 hover:bg-black/10 transition-opacity`}
+              style={{
+                backgroundColor: isActive ? tab.color : `${tab.color}88`,
+              }}
+              title={tabIsFixed ? `${tab.title} (pestaña fija)` : undefined}
+              className={`group flex items-center gap-1.5 rounded-t-xl border border-b-0 ${
+                device.isTouch ? 'px-3.5 py-2.5 min-h-[42px]' : 'px-3 py-1.5'
+              } transition-all ${
+                device.isTouch || tabIsFixed ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+              } shrink-0 ${
+                isActive
+                  ? 'border-slate-300 text-slate-900 font-bold shadow-2xs translate-y-[1px] pb-[7px]'
+                  : 'border-slate-200/80 text-slate-700 font-medium hover:brightness-98'
+              } ${isOver ? 'ring-2 ring-blue-500' : ''}`}
             >
-              <Pencil className="w-3 h-3" aria-hidden="true" />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!tabIsFixed && longPress.wasJustTriggered()) return;
+                  selectTab(tab.id);
+                }}
+                className="flex items-center gap-1.5 text-xs whitespace-nowrap"
+              >
+                {tab.isLocked && !tabIsFixed && (
+                  <Lock className="w-3 h-3 text-slate-600" aria-hidden="true" />
+                )}
+                <span>{tab.title}</span>
+                {tabPendingCount > 0 && (
+                  <span
+                    className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold leading-none"
+                    title={`${tabPendingCount} nota(s) pendiente(s) en ${tab.title}`}
+                  >
+                    {tabPendingCount}
+                  </span>
+                )}
+              </button>
+
+              {tabIsFixed && tab.isLocked && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.confirm(`¿Desbloquear la edición de notas en "${tab.title}"?`)) {
+                      updateTab(tab.id, { isLocked: false });
+                    }
+                  }}
+                  title={`Pestaña bloqueada — pulsar para desbloquear ${tab.title}`}
+                  aria-label={`Desbloquear ${tab.title}`}
+                  className="p-0.5 rounded-md text-slate-600 hover:text-slate-900 hover:bg-black/10 transition-colors"
+                >
+                  <Lock className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
+
+              {!tabIsFixed && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEditTab(tab);
+                  }}
+                  title={`Configurar pestaña ${tab.title}`}
+                  aria-label={`Configurar pestaña ${tab.title}`}
+                  className={`${
+                    device.isTouch ? 'p-1.5 opacity-100' : 'p-0.5 opacity-70 group-hover:opacity-100'
+                  } rounded-md text-slate-500 hover:text-slate-900 hover:bg-black/10 transition-opacity`}
+                >
+                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </React.Fragment>
         );
       })}
 

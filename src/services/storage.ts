@@ -12,6 +12,11 @@ import {
   DEFAULT_LOMLOE_RELIGION_CURRICULA,
 } from '../data/lomloeReligion';
 import {
+  ensureFixedTabsForBook,
+  isFixedTabKey,
+  resolveInitialGlobalTabKey,
+} from '../engine/fixedTabs';
+import {
   migrateRedundantFolderAverageColumns,
   pruneOrphanAverageSources,
   recalculateBook,
@@ -26,6 +31,7 @@ import {
   type CellEntity,
   type ClassBook,
   type ColumnSummaryMetric,
+  type FixedTabKey,
   type GradebookWorkspace,
   type GroupCategoryDef,
   type LomloeCriterion,
@@ -268,6 +274,7 @@ function hydrateBook(
     tabs: toArray<ClassBook['tabs'][number]>(book.tabs).map((t, tIdx) => ({
       ...t,
       orderIndex: typeof t.orderIndex === 'number' ? t.orderIndex : tIdx,
+      fixedKey: !isTemplate && isFixedTabKey(t.fixedKey) ? t.fixedKey : undefined,
       isLocked: Boolean(t.isLocked),
       itemOrder: t.itemOrder ? toArray<string>(t.itemOrder) : undefined,
       folders: (() => {
@@ -328,7 +335,7 @@ function hydrateBook(
         decimals: typeof c.decimals === 'number' ? c.decimals : 2,
         passThreshold: typeof c.passThreshold === 'number' ? c.passThreshold : 5,
         colorMode: c.colorMode ?? 'NONE',
-        headerOrientation: c.headerOrientation ?? 'HORIZONTAL',
+        headerOrientation: 'HORIZONTAL',
         isLocked: Boolean(c.isLocked),
         editorMode: c.editorMode ?? undefined,
         counterStep: typeof c.counterStep === 'number' ? c.counterStep : undefined,
@@ -409,7 +416,8 @@ function hydrateBook(
     cells: hydrateCells(book.cells),
   };
 
-  const { book: migrated, removedCount } = migrateRedundantFolderAverageColumns(hydrated);
+  const withFixedTabs = isTemplate ? hydrated : ensureFixedTabsForBook(hydrated);
+  const { book: migrated, removedCount } = migrateRedundantFolderAverageColumns(withFixedTabs);
   const { book: pruned, prunedCount } = pruneOrphanAverageSources(migrated);
   return removedCount > 0 || prunedCount > 0 || recalcRubricsZeroDefault
     ? recalculateBook(pruned, rubrics)
@@ -495,14 +503,22 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
         ? { completedAt: item.completedAt }
         : {}),
     }));
+  const resolvedActiveClassId = raw.activeClassId ?? classes[0]?.id ?? null;
+  const resolvedActiveTabByBook = raw.activeTabByBook ?? {};
+  const resolvedGlobalTabKey: FixedTabKey = resolveInitialGlobalTabKey({
+    classes,
+    activeClassId: resolvedActiveClassId,
+    activeTabByBook: resolvedActiveTabByBook,
+    settings: (raw.settings ?? {}) as GradebookWorkspace['settings'],
+  });
   return {
     version: Math.max(rawVersion, 5),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',
-    activeClassId: raw.activeClassId ?? classes[0]?.id ?? null,
+    activeClassId: resolvedActiveClassId,
     activeTemplateId: raw.activeTemplateId ?? templates[0]?.id ?? null,
-    activeTabByBook: raw.activeTabByBook ?? {},
+    activeTabByBook: resolvedActiveTabByBook,
     rubrics,
     lomloeKeyCompetences,
     lomloeCurricula,
@@ -545,6 +561,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
       globalSummaryRows: raw.settings?.globalSummaryRows
         ? toArray<ColumnSummaryMetric>(raw.settings.globalSummaryRows)
         : undefined,
+      globalTabKey: resolvedGlobalTabKey,
     },
     updatedAt: raw.updatedAt ?? new Date().toISOString(),
   };
@@ -574,6 +591,7 @@ export interface UiMenuPrefs {
   activeClassId: string | null;
   activeTemplateId: string | null;
   activeTabByBook: Record<string, string>;
+  globalTabKey?: FixedTabKey;
   sidebarVisible: boolean;
   collapsedSchools: Record<string, boolean>;
   collapsedFoldersById: Record<string, boolean>;
@@ -624,6 +642,7 @@ export function saveUiMenuPrefs(ws: GradebookWorkspace): void {
       activeClassId: ws.activeClassId,
       activeTemplateId: ws.activeTemplateId,
       activeTabByBook: ws.activeTabByBook ?? {},
+      ...(isFixedTabKey(ws.settings.globalTabKey) ? { globalTabKey: ws.settings.globalTabKey } : {}),
       sidebarVisible: ws.settings.sidebarVisible,
       collapsedSchools: ws.settings.collapsedSchools ?? {},
       collapsedFoldersById,
@@ -686,6 +705,11 @@ export function mergeNewerLocalUiPrefs(
           : remote.settings.sidebarVisible,
       collapsedSchools:
         prefs.collapsedSchools ?? remote.settings.collapsedSchools ?? {},
+      ...(isFixedTabKey(prefs.globalTabKey)
+        ? { globalTabKey: prefs.globalTabKey }
+        : isFixedTabKey(remote.settings.globalTabKey)
+          ? { globalTabKey: remote.settings.globalTabKey }
+          : {}),
     },
     classes: remote.classes.map(applyFolderAndGroupState),
     templates: remote.templates.map(applyFolderAndGroupState),

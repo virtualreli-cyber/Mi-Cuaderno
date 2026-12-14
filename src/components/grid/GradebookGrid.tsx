@@ -72,6 +72,7 @@ import {
   computeColumnSummaryMetric,
   computeFolderFormulaValue,
   computeFolderSummary,
+  computeHorizontalHeaderLayout,
   computeRubricCriterionResult,
   computeTextColumnSummaryMetric,
   countEmptyGradesInColumns,
@@ -87,7 +88,6 @@ import {
   parseLiveMixedInput,
   parseMixedInput,
   resolveCellColors,
-  shouldRenderVerticalHeader,
 } from '../../engine/gradeMath';
 import {
   getColumnEducamosSummary,
@@ -3727,24 +3727,23 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     const titleFont = `700 ${Number((baseTextFs * 0.88).toFixed(1))}px Inter, system-ui, sans-serif`;
     let maxHeaderNeeded = 68;
 
-    const checkSlotHeight = (title: string, widthPx: number, isVertical: boolean, extraH: number) => {
-      if (isVertical) {
-        const textLen = measureTextPx(title.trim(), titleFont);
-        const usableW = Math.max(18, widthPx - 8);
-        const lines = Math.max(1, Math.ceil(textLen / Math.max(60, 140)));
-        const verticalSpan = lines > 1 ? Math.min(textLen, Math.max(84, textLen * 0.72)) : textLen;
-        maxHeaderNeeded = Math.max(maxHeaderNeeded, Math.min(210, verticalSpan + extraH));
-        void usableW;
-        return;
-      }
-      const usableW = Math.max(24, widthPx - 12);
+    const checkSlotHeight = (title: string, widthPx: number, extraH: number) => {
+      const usableW = Math.max(20, widthPx - 12);
       const words = title.trim().split(/\s+/).filter(Boolean);
       let lineCount = 1;
       let lineW = 0;
       const spaceW = measureTextPx(' ', titleFont);
       for (const word of words) {
         const w = measureTextPx(word, titleFont);
-        if (lineW > 0 && lineW + spaceW + w > usableW) {
+        if (w > usableW) {
+          if (lineW > 0) {
+            lineCount += 1;
+            lineW = 0;
+          }
+          const wrapped = Math.max(1, Math.ceil(w / usableW));
+          lineCount += wrapped - 1;
+          lineW = w - (wrapped - 1) * usableW;
+        } else if (lineW > 0 && lineW + spaceW + w > usableW) {
           lineCount += 1;
           lineW = w;
         } else {
@@ -3759,18 +3758,19 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       if (slot.kind === 'FOLDER_SUMMARY') {
         if (!slot.isOpen) {
           const fldW = slot.folder.width ?? 68;
-          checkSlotHeight(slot.folder.title, fldW, shouldRenderVerticalHeader(slot.folder.title, fldW), 22);
+          checkSlotHeight(slot.folder.title, fldW, 44);
         }
-      } else {
+      } else if (slot.kind === 'COL') {
         const col = slot.col;
         const isStandalone = col.folderId === null;
-        const vert = shouldRenderVerticalHeader(col.title, col.width, col.headerOrientation);
-        const extra = isStandalone ? 4 : 32; // standalone gets canopy height (+30px) too
-        checkSlotHeight(col.title, col.width, vert, extra);
+        const extra = isStandalone ? Math.max(16, 48 - canopyRowCount * 30) : 48;
+        checkSlotHeight(col.title, col.width, extra);
+      } else {
+        checkSlotHeight(slot.criterion.title, slot.width, 32);
       }
     }
 
-    const fitted = Math.max(56, Math.min(220, Math.ceil(maxHeaderNeeded)));
+    const fitted = Math.max(56, Math.min(240, Math.ceil(maxHeaderNeeded)));
     prevAutoFitSizesRef.current.set('headerHeight', { prev: currentH, fitted });
     updateSettings({ headerHeight: fitted });
   };
@@ -3795,9 +3795,82 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     height: baseSmallIconPx,
   };
 
-  const baseHeaderH = workspace.settings.headerHeight;
+  const measureHeaderTitleText = (text: string, fontSizePx: number) =>
+    measureTextPx(text, `700 ${fontSizePx}px Inter, system-ui, sans-serif`);
+  const measureCriterionTitleText = (text: string, fontSizePx: number) =>
+    measureTextPx(text, `600 ${fontSizePx}px Inter, system-ui, sans-serif`);
+
   const baseCanopyH = 30;
   const baseLomloeRowH = 60;
+  const activeCurriculum = resolveBookCurriculum(activeBook, workspace.lomloeCurricula);
+  const keyCompetencesCatalog =
+    workspace.lomloeKeyCompetences && workspace.lomloeKeyCompetences.length > 0
+      ? workspace.lomloeKeyCompetences
+      : DEFAULT_LOMLOE_KEY_COMPETENCES;
+  const showLomloeBar =
+    Boolean(activeCurriculum) && isLomloeRowVisible(activeBook, workspace.settings);
+
+  // Ensure every horizontal column/folder title fits completely (shrinking text & wrapping lines first,
+  // and expanding header height slightly only when a very long title still needs extra lines).
+  const autoRequiredBaseHeaderH = (() => {
+    let needed = workspace.settings.headerHeight;
+    for (const slot of displaySlots) {
+      if (slot.kind === 'FOLDER_SUMMARY') {
+        if (!slot.isOpen) {
+          const fldW = slot.folder.width ?? 68;
+          const bonusH = showLomloeBar ? baseLomloeRowH : 0;
+          const availH = Math.max(18, workspace.settings.headerHeight + bonusH - 44);
+          const fit = computeHorizontalHeaderLayout({
+            title: slot.folder.title,
+            availableWidthPx: Math.max(20, fldW - 12),
+            availableHeightPx: availH,
+            maxFontPx: baseTextFs * 0.86,
+            minFontPx: 7.5,
+            measureText: measureHeaderTitleText,
+          });
+          if (fit.requiredTextHeightPx > availH) {
+            needed = Math.max(needed, fit.requiredTextHeightPx + 44 - bonusH);
+          }
+        }
+      } else if (slot.kind === 'COL') {
+        const col = slot.col;
+        const isExpandedRubricSelf =
+          col.type === 'RUBRIC' && expandedRubricIds.has(col.id);
+        if (isExpandedRubricSelf) continue;
+        const isStandalone = col.folderId === null;
+        const canopyBonus = isStandalone ? canopyRowCount * baseCanopyH : 0;
+        const availH = Math.max(18, workspace.settings.headerHeight + canopyBonus - 46);
+        const fit = computeHorizontalHeaderLayout({
+          title: col.title,
+          availableWidthPx: Math.max(20, col.width - 12),
+          availableHeightPx: availH,
+          maxFontPx: baseTextFs * 0.88,
+          minFontPx: 7.5,
+          measureText: measureHeaderTitleText,
+        });
+        if (fit.requiredTextHeightPx > availH) {
+          needed = Math.max(needed, fit.requiredTextHeightPx + 46 - canopyBonus);
+        }
+      } else {
+        const bonusH = showLomloeBar ? baseLomloeRowH : 0;
+        const availH = Math.max(18, workspace.settings.headerHeight + bonusH - 28);
+        const fit = computeHorizontalHeaderLayout({
+          title: slot.criterion.title,
+          availableWidthPx: Math.max(20, slot.width - 10),
+          availableHeightPx: availH,
+          maxFontPx: baseTextFs * 0.8,
+          minFontPx: 7,
+          measureText: measureCriterionTitleText,
+        });
+        if (fit.requiredTextHeightPx > availH) {
+          needed = Math.max(needed, fit.requiredTextHeightPx + 28 - bonusH);
+        }
+      }
+    }
+    return Math.min(240, Math.ceil(needed));
+  })();
+
+  const baseHeaderH = Math.max(workspace.settings.headerHeight, autoRequiredBaseHeaderH);
 
   // On mobile (< 640px), clamp the sticky student column visually so grades remain readable without altering desktop settings
   const effectiveStudentBaseW = device.isMobile
@@ -3832,13 +3905,6 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   const rowH = Math.round(effectiveRowBaseH * gridZoom);
   const headerH = baseHeaderH * gridZoom;
   const canopyH = baseCanopyH * gridZoom;
-  const activeCurriculum = resolveBookCurriculum(activeBook, workspace.lomloeCurricula);
-  const keyCompetencesCatalog =
-    workspace.lomloeKeyCompetences && workspace.lomloeKeyCompetences.length > 0
-      ? workspace.lomloeKeyCompetences
-      : DEFAULT_LOMLOE_KEY_COMPETENCES;
-  const showLomloeBar =
-    Boolean(activeCurriculum) && isLomloeRowVisible(activeBook, workspace.settings);
   const lomloeRowH = baseLomloeRowH * gridZoom;
   const addColW = Math.round(86 * gridZoom);
   const groupRowH = Math.max(28, Math.round(34 * gridZoom));
@@ -3905,14 +3971,22 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     const hint = dropHint?.key === col.id ? dropHint.mode : null;
     const isDraggingThis = dragItem?.kind === 'COL' && dragItem.id === col.id;
     const isColSelected = isColumnIdSelected(col.id);
-    const isVertical =
-      !inExpandedRubricFolder && shouldRenderVerticalHeader(col.title, col.width, col.headerOrientation);
     const hasTopCanopy = isStandalone && !inExpandedRubricFolder;
     const cellHeight =
       heightOverride ?? (hasTopCanopy ? canopyRowCount * canopyH + headerH : headerH);
     const unzoomedCellH =
       unzoomedHeightOverride ??
       (hasTopCanopy ? canopyRowCount * baseCanopyH + baseHeaderH : baseHeaderH);
+    const titleLayout = !inExpandedRubricFolder
+      ? computeHorizontalHeaderLayout({
+          title: col.title,
+          availableWidthPx: Math.max(20, col.width - 12),
+          availableHeightPx: Math.max(18, unzoomedCellH - 46),
+          maxFontPx: baseTextFs * 0.88,
+          minFontPx: 7.5,
+          measureText: measureHeaderTitleText,
+        })
+      : null;
     const effectiveRowSpan = rowSpanOverride ?? (hasTopCanopy ? mainHeaderRowSpan : undefined);
     const educamosSummary = getColumnEducamosSummary(col, activeBook.students, activeBook.cells);
     const hasPendingGradesForEducamos =
@@ -4093,7 +4167,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             transform: `scale(${gridZoom})`,
             transformOrigin: 'top left',
           }}
-          className="pl-1.5 pr-2 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
+          className="pl-1 pr-1.5 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
         >
           {/* Top action row in flex flow so buttons NEVER overlap each other or sit over the title */}
           <div className="relative z-20 shrink-0 w-full flex flex-wrap items-center justify-between gap-0.5">
@@ -4328,7 +4402,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             </button>
           </div>
 
-          {/* Middle title area strictly bounded between top and bottom button bars */}
+          {/* Middle title area strictly bounded between top and bottom button bars — always horizontal & full-fit */}
           <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
             {inExpandedRubricFolder ? (
               <span className="text-[0.76em] font-semibold text-purple-950/75 uppercase tracking-wide leading-none">
@@ -4336,11 +4410,15 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               </span>
             ) : (
               <span
-                style={isVertical ? { maxHeight: Math.max(20, unzoomedCellH - 46) } : undefined}
-                className={`text-[0.88em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
-                  isVertical
-                    ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
-                    : 'text-center w-full'
+                data-col-title-horizontal="true"
+                style={{
+                  fontSize: `${titleLayout?.fontSizePx ?? Number((baseTextFs * 0.88).toFixed(1))}px`,
+                  lineHeight: titleLayout?.lineHeight ?? 1.14,
+                }}
+                className={`font-bold text-slate-900 text-center w-full whitespace-normal ${
+                  titleLayout?.allowBreakWord
+                    ? 'break-words [overflow-wrap:anywhere]'
+                    : 'break-normal [overflow-wrap:normal] [word-break:normal]'
                 }`}
               >
                 {col.title}
@@ -4351,7 +4429,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           {/* Bottom metadata + filter button row (never overlaps title or copy button) */}
           <div className="relative z-20 shrink-0 w-full flex items-center justify-between gap-0.5 min-h-[18px]">
             <div className="min-w-0 flex-1 flex items-center justify-center gap-0.5 text-[0.76em] text-slate-600 overflow-hidden">
-              {col.date && !isVertical && <span className="truncate">{col.date}</span>}
+              {col.date && <span className="truncate">{col.date}</span>}
               {col.isLocked && <Lock style={baseSmallIconStyle} className="text-slate-600 shrink-0" />}
               {!inExpandedRubricFolder && col.type === 'AVERAGE' && (
                 <Calculator style={baseSmallIconStyle} className="text-amber-700 shrink-0" />
@@ -4776,7 +4854,28 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 className="text-slate-600/60 shrink-0"
               />
             )}
-            <span className="truncate flex-1 text-center leading-tight">
+            <span
+              className="flex-1 text-center leading-tight min-w-0 whitespace-normal overflow-hidden"
+              style={
+                !isClosed
+                  ? (() => {
+                      const canopyFit = computeHorizontalHeaderLayout({
+                        title: folder.title,
+                        availableWidthPx: Math.max(24, unzoomedCanopyW - 36),
+                        availableHeightPx: Math.max(16, baseCanopyH - 4),
+                        maxFontPx: baseTextFs * 0.86,
+                        minFontPx: 7.5,
+                        measureText: measureHeaderTitleText,
+                      });
+                      return {
+                        fontSize: `${canopyFit.fontSizePx}px`,
+                        lineHeight: canopyFit.lineHeight,
+                        overflowWrap: canopyFit.allowBreakWord ? 'anywhere' : 'normal',
+                      };
+                    })()
+                  : undefined
+              }
+            >
               {!isClosed ? (
                 folder.title
               ) : (
@@ -4823,7 +4922,6 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       const { slot, depth } = item;
       const { folder, childCols, directItemCount, key, isOpen } = slot;
       const fldW = folder.width ?? 68;
-      const isVertical = shouldRenderVerticalHeader(folder.title, fldW);
       const isFldSelected =
         selectedColumnTarget?.kind === 'FOLDER' &&
         selectedColumnTarget.folder.id === folder.id;
@@ -4831,6 +4929,16 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       const fldH = extraCanopyRows * canopyH + headerH + (showLomloeBar ? lomloeRowH : 0);
       const unzoomedFldSummaryH =
         extraCanopyRows * baseCanopyH + baseHeaderH + (showLomloeBar ? baseLomloeRowH : 0);
+      const fldTitleLayout = !isOpen
+        ? computeHorizontalHeaderLayout({
+            title: folder.title,
+            availableWidthPx: Math.max(20, fldW - 12),
+            availableHeightPx: Math.max(18, unzoomedFldSummaryH - 44),
+            maxFontPx: baseTextFs * 0.86,
+            minFontPx: 7.5,
+            measureText: measureHeaderTitleText,
+          })
+        : null;
       const fldRowSpan =
         extraCanopyRows + (hasExpandedChildRubric ? 2 : 1) + (showLomloeBar ? 1 : 0);
 
@@ -4917,7 +5025,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
               transform: `scale(${gridZoom})`,
               transformOrigin: 'top left',
             }}
-            className="pl-1.5 pr-2 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
+            className="pl-1 pr-1.5 py-1 relative overflow-hidden flex flex-col justify-between gap-0.5"
           >
             <div className="relative z-20 shrink-0 w-full flex items-center justify-end min-h-[18px]">
               {/* 1-click Copy Folder Summary Column button */}
@@ -4945,11 +5053,15 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             <div className="flex-1 flex flex-col items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
               {!isOpen ? (
                 <span
-                  style={isVertical ? { maxHeight: Math.max(20, baseHeaderH - 44) } : undefined}
-                  className={`text-[0.86em] font-bold text-slate-900 leading-tight whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] ${
-                    isVertical
-                      ? '[writing-mode:vertical-rl] rotate-180 overflow-hidden text-left'
-                      : 'text-center w-full'
+                  data-folder-title-horizontal="true"
+                  style={{
+                    fontSize: `${fldTitleLayout?.fontSizePx ?? Number((baseTextFs * 0.86).toFixed(1))}px`,
+                    lineHeight: fldTitleLayout?.lineHeight ?? 1.14,
+                  }}
+                  className={`font-bold text-slate-900 text-center w-full whitespace-normal ${
+                    fldTitleLayout?.allowBreakWord
+                      ? 'break-words [overflow-wrap:anywhere]'
+                      : 'break-normal [overflow-wrap:normal] [word-break:normal]'
                   }`}
                 >
                   {folder.title}
@@ -5130,9 +5242,31 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             C{criterionIndex + 1} · {criterion.weight}%
           </span>
           <div className="flex-1 flex items-center justify-center w-full min-h-0 overflow-hidden px-0.5">
-            <span className="text-[0.8em] font-semibold text-slate-800 leading-tight text-center line-clamp-3 break-words">
-              {criterion.title}
-            </span>
+            {(() => {
+              const critLayout = computeHorizontalHeaderLayout({
+                title: criterion.title,
+                availableWidthPx: Math.max(20, width - 10),
+                availableHeightPx: Math.max(16, critUnzoomedH - 26),
+                maxFontPx: baseTextFs * 0.8,
+                minFontPx: 7,
+                measureText: measureCriterionTitleText,
+              });
+              return (
+                <span
+                  style={{
+                    fontSize: `${critLayout.fontSizePx}px`,
+                    lineHeight: critLayout.lineHeight,
+                  }}
+                  className={`font-semibold text-slate-800 text-center w-full whitespace-normal ${
+                    critLayout.allowBreakWord
+                      ? 'break-words [overflow-wrap:anywhere]'
+                      : 'break-normal [overflow-wrap:normal] [word-break:normal]'
+                  }`}
+                >
+                  {criterion.title}
+                </span>
+              );
+            })()}
           </div>
         </div>
       </th>

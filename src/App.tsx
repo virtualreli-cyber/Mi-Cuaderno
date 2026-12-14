@@ -65,6 +65,8 @@ const CuadernoShell: React.FC = () => {
     workspace,
     activeBook,
     activeTab,
+    globalTabKey,
+    isTemplateMode,
     user,
     vaultStatus,
     syncConflicts,
@@ -168,11 +170,15 @@ const CuadernoShell: React.FC = () => {
       map[cls.id] = getActiveTabPendingCountForBook(
         cls,
         workspace.activeTabByBook,
-        workspace.rubrics
+        workspace.rubrics,
+        {
+          isCurrentActiveClass: !isTemplateMode && activeBook?.id === cls.id,
+          globalTabKey,
+        }
       );
     }
     return map;
-  }, [workspace.classes, workspace.activeTabByBook, workspace.rubrics]);
+  }, [workspace.classes, workspace.activeTabByBook, workspace.rubrics, isTemplateMode, activeBook?.id, globalTabKey]);
 
   useEffect(() => {
     if (!device.isOverlaySidebar && drawerOpen) {

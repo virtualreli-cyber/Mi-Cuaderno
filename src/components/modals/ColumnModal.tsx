@@ -84,7 +84,6 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
   const [type, setType] = useState<ColumnType>('NUMERIC');
   const [width, setWidth] = useState(80);
   const [folderId, setFolderId] = useState<string>('');
-  const [orientation, setOrientation] = useState<'HORIZONTAL' | 'VERTICAL'>('HORIZONTAL');
   const [isLocked, setIsLocked] = useState(false);
 
   // Numeric & counter editor settings (defaults: 0-10, 2 decimals)
@@ -175,7 +174,6 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       setType(editingColumn.type);
       setWidth(editingColumn.width);
       setFolderId(editingColumn.folderId ?? '');
-      setOrientation(editingColumn.headerOrientation ?? 'HORIZONTAL');
       setIsLocked(Boolean(editingColumn.isLocked));
       setEditorMode(editingColumn.editorMode ?? 'STANDARD');
       setCounterStep(
@@ -225,7 +223,6 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       setType(presetType);
       setWidth(presetType === 'TEXT' ? DEFAULT_TEXT_COLUMN_WIDTH : 80);
       setFolderId(presetFolderId ?? '');
-      setOrientation('HORIZONTAL');
       setIsLocked(false);
       setEditorMode('STANDARD');
       setCounterStep(1);
@@ -371,7 +368,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       color,
       width: clampedWidth,
       type,
-      headerOrientation: orientation,
+      headerOrientation: 'HORIZONTAL' as const,
       isLocked,
       editorMode: type === 'NUMERIC' ? editorMode : undefined,
       counterStep: type === 'NUMERIC' && editorMode !== 'STANDARD' ? safeStep : undefined,
@@ -669,7 +666,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Carpeta contenedora</label>
             <select
@@ -699,18 +696,6 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
               onChange={(e) => setWidth(Number(e.target.value))}
               className="w-full accent-blue-600 mt-2 cursor-pointer"
             />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Orientación título</label>
-            <select
-              value={orientation}
-              onChange={(e) => setOrientation(e.target.value as 'HORIZONTAL' | 'VERTICAL')}
-              className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white"
-            >
-              <option value="HORIZONTAL">Horizontal</option>
-              <option value="VERTICAL">Vertical (90°)</option>
-            </select>
           </div>
         </div>
 

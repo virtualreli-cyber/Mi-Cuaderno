@@ -3,10 +3,12 @@ import {
   isCellOutdatedForEducamos,
   normalizeEducamosComment,
 } from './educamos';
+import { findFixedTabInBook, isFixedTabKey } from './fixedTabs';
 import { isAutoEducamosCandidate, isGradableTaskColumn } from './pendingItems';
 import {
   cellKey,
   type ClassBook,
+  type FixedTabKey,
   type RubricEntity,
   type TabEntity,
 } from '../types/gradebook';
@@ -219,11 +221,17 @@ export function collectClassTabPendingSummary(
 export function getActiveTabPendingCountForBook(
   book: ClassBook,
   activeTabByBook: Record<string, string>,
-  rubrics: RubricEntity[]
+  rubrics: RubricEntity[],
+  options?: { isCurrentActiveClass?: boolean; globalTabKey?: FixedTabKey }
 ): number {
   if (book.isTemplate || !book.tabs || book.tabs.length === 0) return 0;
   const sortedTabs = [...book.tabs].sort((a, b) => a.orderIndex - b.orderIndex);
-  const preferredId = activeTabByBook[book.id];
-  const targetTab = sortedTabs.find((t) => t.id === preferredId) ?? sortedTabs[0];
+  let targetTab: TabEntity | undefined;
+  if (options && !options.isCurrentActiveClass && isFixedTabKey(options.globalTabKey)) {
+    targetTab = findFixedTabInBook(book, options.globalTabKey) ?? sortedTabs[0];
+  } else {
+    const preferredId = activeTabByBook[book.id];
+    targetTab = sortedTabs.find((t) => t.id === preferredId) ?? sortedTabs[0];
+  }
   return collectClassTabPendingSummary(book, targetTab, rubrics, 'NONE').counts.allCells;
 }

@@ -1,3 +1,4 @@
+import { ensureFixedTabsForBook } from './fixedTabs';
 import { ensureGroupCategories, recalculateBook } from './gradeMath';
 import type {
   CellEntity,
@@ -810,8 +811,14 @@ function mergeBook(
     cells: mergedCells,
   };
 
+  const shouldEnsureFixed =
+    !mergedBookRaw.isTemplate &&
+    (localBook.tabs.some((t) => Boolean(t.fixedKey)) ||
+      remoteBook.tabs.some((t) => Boolean(t.fixedKey)));
+  const finalBook = shouldEnsureFixed ? ensureFixedTabsForBook(mergedBookRaw) : mergedBookRaw;
+
   return {
-    book: recalculateBook(mergedBookRaw, rubrics),
+    book: recalculateBook(finalBook, rubrics),
     localChanges,
     remoteChanges,
     cellConflicts,

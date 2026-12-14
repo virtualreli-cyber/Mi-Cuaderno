@@ -17,6 +17,7 @@ import {
   GraduationCap,
   HardDrive,
   History,
+  Layers,
   LayoutDashboard,
   Lock,
   MoreHorizontal,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import { blendWithWhite, SCHOOL_DEFAULT_COLORS } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
+import { FIXED_TABS } from '../../engine/fixedTabs';
 import {
   getEffectiveBookGroups,
   getStudentActiveGroup,
@@ -143,10 +145,12 @@ export const TopBar: React.FC<TopBarProps> = ({
     workspace,
     activeBook,
     activeTab,
+    globalTabKey,
     isTemplateMode,
     updateSettings,
     selectClass,
     selectTemplate,
+    selectGlobalTab,
     canUndo,
     undo,
     canUndoAspect,
@@ -711,6 +715,46 @@ export const TopBar: React.FC<TopBarProps> = ({
                   style={{ top: menuPos.top, left: menuPos.left }}
                   className="fixed z-50 w-[min(310px,calc(100vw-16px))] max-h-[min(72vh,540px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl p-2 space-y-2.5 text-xs select-none"
                 >
+                  <div
+                    data-global-tab-selector="class-menu"
+                    className="p-1.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1"
+                  >
+                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-500 px-0.5">
+                      <Layers className="w-3 h-3 text-blue-600 shrink-0" aria-hidden="true" />
+                      <span>Abrir siempre en pestaña</span>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Selector global de pestaña"
+                      className="grid grid-cols-4 gap-0.5 p-0.5 rounded-lg bg-slate-200/70"
+                    >
+                      {FIXED_TABS.map((ft) => {
+                        const selected = globalTabKey === ft.key;
+                        return (
+                          <button
+                            key={ft.key}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            data-global-tab-option={ft.key}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectGlobalTab(ft.key);
+                            }}
+                            title={`Al cambiar de clase abrir «${ft.title}»`}
+                            className={`py-1 px-1 rounded-md text-[10.5px] font-bold transition-all truncate ${
+                              selected
+                                ? 'bg-blue-600 text-white shadow-2xs'
+                                : 'text-slate-700 hover:bg-white/80'
+                            }`}
+                          >
+                            {ft.key === 'GENERAL' ? 'General' : ft.compactLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {groupedClasses.map((grp) => {
                     const accentHex = SCHOOL_DEFAULT_COLORS[grp.key] ?? '#CBD5E1';
                     const isSectionCollapsed = collapsedMenuSections.has(grp.key);
@@ -1154,6 +1198,41 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-label="Acciones del cuaderno"
           className="shrink-0 flex items-center gap-1"
         >
+          {!isTemplateMode && (
+            <div
+              data-global-tab-selector="topbar"
+              role="radiogroup"
+              aria-label="Selector global de pestaña al cambiar de clase"
+              title="Pestaña global: al cambiar de clase te llevará directamente a la pestaña elegida"
+              className="hidden lg:inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 border border-slate-200 shrink-0 mr-0.5"
+            >
+              <Layers className="w-3.5 h-3.5 text-blue-600 ml-1.5 mr-0.5 shrink-0" aria-hidden="true" />
+              {FIXED_TABS.map((ft) => {
+                const selected = globalTabKey === ft.key;
+                return (
+                  <button
+                    key={ft.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-global-tab-option={ft.key}
+                    onClick={() => selectGlobalTab(ft.key)}
+                    title={`${ft.title} — al cambiar de clase abrir directamente «${ft.title}»`}
+                    className={`${
+                      device.isTouch ? 'h-8 px-2' : 'h-7 px-2'
+                    } rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+                      selected
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
+                    }`}
+                  >
+                    {ft.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {renderSearchButtons()}
 
           <span

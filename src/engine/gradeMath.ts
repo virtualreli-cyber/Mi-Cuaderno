@@ -1322,41 +1322,158 @@ export const STUDENT_SORT_OPTIONS: Array<{
   { mode: 'MANUAL', label: 'Orden manual (arrastrar filas)', shortLabel: 'Manual' },
 ];
 
+export interface HorizontalHeaderLayout {
+  fontSizePx: number;
+  lineHeight: number;
+  estimatedLines: number;
+  requiredTextHeightPx: number;
+  allowBreakWord: boolean;
+}
+
 /**
- * Decides whether a column or folder header title should render vertically (like iDoceo)
- * based on explicit orientation or whether the title fits cleanly horizontally within widthPx.
+ * Column and folder header titles are always rendered horizontally.
  */
 export function shouldRenderVerticalHeader(
-  title: string,
-  widthPx: number,
-  explicitOrientation?: 'HORIZONTAL' | 'VERTICAL'
+  _title: string,
+  _widthPx: number,
+  _explicitOrientation?: 'HORIZONTAL' | 'VERTICAL'
 ): boolean {
-  if (explicitOrientation === 'VERTICAL') return true;
-  const clean = title.trim();
-  if (!clean) return false;
-  if (widthPx < 66) return true;
+  return false;
+}
 
-  const usableWidth = Math.max(16, widthPx - 14);
+/**
+ * Computes the largest horizontal font size (and wrapping behavior) that lets a column
+ * or folder header title display completely without clipping inside (availableWidthPx, availableHeightPx).
+ * Prefers keeping words intact (shrinking font size and wrapping onto more lines first)
+ * before allowing mid-word wrapping on ultra-narrow columns.
+ */
+export function computeHorizontalHeaderLayout(params: {
+  title: string;
+  availableWidthPx: number;
+  availableHeightPx: number;
+  maxFontPx: number;
+  minFontPx?: number;
+  measureText?: (text: string, fontSizePx: number) => number;
+}): HorizontalHeaderLayout {
+  const clean = (params.title ?? '').trim();
+  const maxFont = Math.max(7, Number(params.maxFontPx.toFixed(1)));
+  const minFont = Math.max(6.5, Math.min(maxFont, Number((params.minFontPx ?? 7.5).toFixed(1))));
+
+  if (!clean) {
+    return {
+      fontSizePx: maxFont,
+      lineHeight: 1.16,
+      estimatedLines: 1,
+      requiredTextHeightPx: Math.ceil(maxFont * 1.16),
+      allowBreakWord: false,
+    };
+  }
+
+  const availW = Math.max(20, params.availableWidthPx);
+  const availH = Math.max(14, params.availableHeightPx);
   const words = clean.split(/\s+/).filter(Boolean);
-  const longestWordLen = words.reduce((max, w) => Math.max(max, w.length), 0);
-  // Approx 6.7px per character at 11px bold
-  if (longestWordLen * 6.7 > usableWidth) return true;
 
-  // Check if wrapped text would exceed ~3 horizontal lines
-  const charsPerLine = Math.max(1, Math.floor(usableWidth / 6.7));
-  let lines = 1;
-  let lineLen = 0;
-  for (const w of words) {
-    if (lineLen === 0) {
-      lineLen = w.length;
-    } else if (lineLen + 1 + w.length <= charsPerLine) {
-      lineLen += 1 + w.length;
-    } else {
-      lines += 1;
-      lineLen = w.length;
+  const measure = (text: string, fontSizePx: number): number => {
+    if (params.measureText) {
+      return params.measureText(text, fontSizePx) * 1.04;
+    }
+    return text.length * fontSizePx * 0.62;
+  };
+
+  const evaluate = (fontSizePx: number, allowWordBreak: boolean) => {
+    const spaceW = measure(' ', fontSizePx);
+    let lines = 1;
+    let lineW = 0;
+    let anyWordTooWide = false;
+
+    for (const word of words) {
+      const wordW = measure(word, fontSizePx);
+      if (wordW > availW) {
+        anyWordTooWide = true;
+        if (!allowWordBreak) {
+          return {
+            fitsWords: false,
+            lines: Number.POSITIVE_INFINITY,
+            lineHeight: 1.12,
+            requiredH: Number.POSITIVE_INFINITY,
+          };
+        }
+        if (lineW > 0) {
+          lines += 1;
+          lineW = 0;
+        }
+        const wrappedWordLines = Math.max(1, Math.ceil(wordW / availW));
+        lines += wrappedWordLines - 1;
+        const remainder = wordW - (wrappedWordLines - 1) * availW;
+        lineW = remainder > 0 ? remainder : availW;
+      } else if (lineW === 0) {
+        lineW = wordW;
+      } else if (lineW + spaceW + wordW <= availW) {
+        lineW += spaceW + wordW;
+      } else {
+        lines += 1;
+        lineW = wordW;
+      }
+    }
+
+    const lineHeight = fontSizePx <= 8.5 ? 1.08 : fontSizePx <= 10.5 ? 1.12 : 1.16;
+    const requiredH = Math.ceil(lines * fontSizePx * lineHeight) + 2;
+    return {
+      fitsWords: !anyWordTooWide,
+      lines,
+      lineHeight,
+      requiredH,
+    };
+  };
+
+  const candidates: number[] = [];
+  for (let fs = maxFont; fs >= minFont - 0.01; fs -= 0.5) {
+    const rounded = Math.max(minFont, Number(fs.toFixed(1)));
+    if (candidates.length === 0 || candidates[candidates.length - 1] !== rounded) {
+      candidates.push(rounded);
     }
   }
-  return lines > 3;
+  if (candidates[candidates.length - 1] !== minFont) {
+    candidates.push(minFont);
+  }
+
+  // Pass 1: fit cleanly without breaking any word mid-word
+  for (const fs of candidates) {
+    const res = evaluate(fs, false);
+    if (res.fitsWords && res.requiredH <= availH) {
+      return {
+        fontSizePx: fs,
+        lineHeight: res.lineHeight,
+        estimatedLines: res.lines,
+        requiredTextHeightPx: res.requiredH,
+        allowBreakWord: false,
+      };
+    }
+  }
+
+  // Pass 2: allow breaking over-wide words when column is narrower than a single word
+  for (const fs of candidates) {
+    const res = evaluate(fs, true);
+    if (res.requiredH <= availH) {
+      return {
+        fontSizePx: fs,
+        lineHeight: res.lineHeight,
+        estimatedLines: res.lines,
+        requiredTextHeightPx: res.requiredH,
+        allowBreakWord: !res.fitsWords,
+      };
+    }
+  }
+
+  // Pass 3: even at minFont it needs extra height — return exact required height so header expands
+  const fallback = evaluate(minFont, true);
+  return {
+    fontSizePx: minFont,
+    lineHeight: fallback.lineHeight,
+    estimatedLines: fallback.lines,
+    requiredTextHeightPx: fallback.requiredH,
+    allowBreakWord: !fallback.fitsWords,
+  };
 }
 
 function getLegacyEffectiveGroups(book: ClassBook): StudentGroupDef[] {

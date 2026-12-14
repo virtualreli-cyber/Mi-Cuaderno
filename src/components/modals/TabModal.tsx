@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Check, Copy, Lock, Trash2 } from 'lucide-react';
 import { PASTEL_SWATCHES } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
 import { findCopyConflicts } from '../../engine/copyConflictEngine';
+import { isFixedTab } from '../../engine/fixedTabs';
 import type { TabEntity } from '../../types/gradebook';
 import { Modal } from '../common/Modal';
 import { CopyConflictModal, type PendingCopyConflict } from './CopyConflictModal';
@@ -40,6 +41,9 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, tab }) => {
 
   const sortedTabs = [...activeBook.tabs].sort((a, b) => a.orderIndex - b.orderIndex);
   const idx = sortedTabs.findIndex((t) => t.id === tab.id);
+  const tabIsFixed = isFixedTab(tab, Boolean(activeBook.isTemplate));
+  const canMoveLeft = !tabIsFixed && idx > 0 && !isFixedTab(sortedTabs[idx - 1], Boolean(activeBook.isTemplate));
+  const canMoveRight = !tabIsFixed && idx >= 0 && idx < sortedTabs.length - 1;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,8 +150,8 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, tab }) => {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={idx <= 0}
-                onClick={() => idx > 0 && reorderTabs(tab.id, sortedTabs[idx - 1].id)}
+                disabled={!canMoveLeft}
+                onClick={() => canMoveLeft && reorderTabs(tab.id, sortedTabs[idx - 1].id)}
                 className="flex-1 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-center gap-1 font-medium"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -155,9 +159,9 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, tab }) => {
               </button>
               <button
                 type="button"
-                disabled={idx < 0 || idx >= sortedTabs.length - 1}
+                disabled={!canMoveRight}
                 onClick={() =>
-                  idx < sortedTabs.length - 1 && reorderTabs(tab.id, sortedTabs[idx + 1].id)
+                  canMoveRight && reorderTabs(tab.id, sortedTabs[idx + 1].id)
                 }
                 className="flex-1 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 flex items-center justify-center gap-1 font-medium"
               >
@@ -208,7 +212,7 @@ export const TabModal: React.FC<TabModalProps> = ({ open, onClose, tab }) => {
           </div>
 
           <div className="flex items-center justify-between pt-3 border-t border-slate-200">
-            {sortedTabs.length > 1 ? (
+            {sortedTabs.length > 1 && !tabIsFixed ? (
               <button
                 type="button"
                 onClick={() => {

@@ -1,3 +1,4 @@
+import { ensureFixedTabsForBook } from './fixedTabs';
 import { makeId } from './gradeMath';
 import type {
   ClassBook,
@@ -27,8 +28,10 @@ export function cloneTabsWithRemappedIds(sourceTabs: TabEntity[]): TabEntity[] {
 
   const combinedMap = new Map<string, string>([...folderMap, ...colMap]);
 
-  return sourceTabs.map((tab) => ({
-    ...tab,
+  return sourceTabs.map((tab) => {
+    const { fixedKey: _fixedKey, ...tabWithoutFixed } = tab;
+    return {
+    ...tabWithoutFixed,
     id: makeId('tab'),
     itemOrder: tab.itemOrder
       ? tab.itemOrder.map((id) => combinedMap.get(id) ?? id)
@@ -55,7 +58,8 @@ export function cloneTabsWithRemappedIds(sourceTabs: TabEntity[]): TabEntity[] {
           }
         : undefined,
     })),
-  }));
+    };
+  });
 }
 
 export function cloneSingleColumn(
@@ -246,7 +250,7 @@ export function createClassBookFromTemplate(
   color: string
 ): ClassBook {
   const clonedTabs = cloneTabsWithRemappedIds(template.tabs);
-  return {
+  return ensureFixedTabsForBook({
     id: makeId('cls'),
     name: name.trim() || template.name,
     subject: subject.trim() || template.subject,
@@ -258,5 +262,5 @@ export function createClassBookFromTemplate(
     tabs: clonedTabs,
     students: [],
     cells: {},
-  };
+  });
 }

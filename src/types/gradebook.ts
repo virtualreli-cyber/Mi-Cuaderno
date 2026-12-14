@@ -242,11 +242,15 @@ export interface FolderEntity {
   groupSummaryRowOverrides?: Record<number, ColumnSummaryMetric>;
 }
 
+export type FixedTabKey = 'GENERAL' | 'EVAL_1' | 'EVAL_2' | 'EVAL_3';
+
 export interface TabEntity {
   id: string;
   title: string;
   color: string;
   orderIndex: number;
+  /** Identificador estable para las 4 pestañas fijas estándar de todas las clases */
+  fixedKey?: FixedTabKey;
   isLocked?: boolean;
   folders: FolderEntity[];
   columns: ColumnEntity[];
@@ -338,6 +342,8 @@ export interface ViewSettings {
   collapsedSchools?: Record<string, boolean>;
   /** Filas de estadísticas inferiores compartidas globalmente entre todas las clases y pestañas */
   globalSummaryRows?: ColumnSummaryMetric[];
+  /** Pestaña fija seleccionada en el selector global (se abre automáticamente al cambiar de clase) */
+  globalTabKey?: FixedTabKey;
 }
 
 export interface PendingTaskItem {

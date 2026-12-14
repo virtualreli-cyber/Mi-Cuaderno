@@ -314,7 +314,8 @@ describe('LOMLOE Religión Católica curriculum engine', () => {
 
     expect(hydrated).not.toBeNull();
     expect(hydrated?.version).toBe(5);
-    const cols = hydrated!.classes[0].tabs[0].columns;
+    const eval1Tab = hydrated!.classes[0].tabs.find((t) => t.fixedKey === 'EVAL_1')!;
+    const cols = eval1Tab.columns;
     expect(cols).toHaveLength(3);
     expect(cols[0].lomloeCriteriaIds).toEqual(['1.2', '3.1']);
     expect(cols[1].lomloeCriteriaIds).toBeUndefined();

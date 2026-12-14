@@ -42,6 +42,15 @@ import {
   markEducamosCellSynced,
 } from '../engine/educamos';
 import {
+  createDefaultFixedTabs,
+  DEFAULT_GLOBAL_TAB_KEY,
+  ensureFixedTabsForBook,
+  findFixedTabInBook,
+  FIXED_TABS,
+  isFixedTab,
+  resolveInitialGlobalTabKey,
+} from '../engine/fixedTabs';
+import {
   applyCounterDelta,
   clampGradeForColumn,
   computeFolderSourceSignature,
@@ -143,6 +152,7 @@ import {
   type ClassBook,
   type ColumnEntity,
   type ColumnSummaryMetric,
+  type FixedTabKey,
   type FolderEntity,
   type GradebookWorkspace,
   type GroupCategoryDef,
@@ -174,6 +184,7 @@ interface GradebookContextValue {
   workspace: GradebookWorkspace;
   activeBook: ClassBook | null;
   activeTab: TabEntity | null;
+  globalTabKey: FixedTabKey;
   isTemplateMode: boolean;
 
   // Auth, E2EE Vault & Firebase Sync (Offline-first 3-way merge)
@@ -206,6 +217,7 @@ interface GradebookContextValue {
   selectClass: (classId: string) => void;
   selectTemplate: (templateId: string) => void;
   selectTab: (tabId: string) => void;
+  selectGlobalTab: (key: FixedTabKey) => void;
   updateSettings: (patch: Partial<ViewSettings>) => void;
   pendingNavTarget: GridNavigationTarget | null;
   navigateToTarget: (target: Omit<GridNavigationTarget, 'seq'>) => void;
@@ -561,7 +573,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const base =
       initialLocalSync.current && initialLocalSync.current.classes.length > 0
         ? initialLocalSync.current
-        : createSeedWorkspace();
+        : (hydrateWorkspace(createSeedWorkspace()) ?? createSeedWorkspace());
     return mergeNewerLocalUiPrefs(base, loadUiMenuPrefs()).workspace;
   });
   const [hydrated, setHydrated] = useState(() =>
@@ -1221,6 +1233,11 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return sorted.find((t) => t.id === savedId) ?? sorted[0] ?? null;
   }, [activeBook, workspace.activeTabByBook]);
 
+  const globalTabKey: FixedTabKey = useMemo(
+    () => resolveInitialGlobalTabKey(workspace),
+    [workspace]
+  );
+
   const pushAspectUndo = useCallback((snapshot: AspectUndoSnapshot) => {
     const next = [...aspectUndoStackRef.current.slice(-39), snapshot];
     aspectUndoStackRef.current = next;
@@ -1804,12 +1821,24 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setActiveMode = useCallback(
     (mode: 'CLASS' | 'TEMPLATE') => {
       commit(
-        (prev) => ({
-          ...prev,
-          activeMode: mode,
-          activeClassId: prev.activeClassId ?? prev.classes[0]?.id ?? null,
-          activeTemplateId: prev.activeTemplateId ?? prev.templates[0]?.id ?? null,
-        }),
+        (prev) => {
+          const nextClassId = prev.activeClassId ?? prev.classes[0]?.id ?? null;
+          let nextActiveTabByBook = prev.activeTabByBook;
+          if (mode === 'CLASS' && prev.activeMode === 'TEMPLATE' && nextClassId) {
+            const targetClass = prev.classes.find((c) => c.id === nextClassId);
+            const targetTab = findFixedTabInBook(targetClass, resolveInitialGlobalTabKey(prev));
+            if (targetTab) {
+              nextActiveTabByBook = { ...prev.activeTabByBook, [nextClassId]: targetTab.id };
+            }
+          }
+          return {
+            ...prev,
+            activeMode: mode,
+            activeClassId: nextClassId,
+            activeTemplateId: prev.activeTemplateId ?? prev.templates[0]?.id ?? null,
+            activeTabByBook: nextActiveTabByBook,
+          };
+        },
         false
       );
     },
@@ -1818,7 +1847,18 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const selectClass = useCallback(
     (classId: string) => {
-      commit((prev) => ({ ...prev, activeMode: 'CLASS', activeClassId: classId }), false);
+      commit((prev) => {
+        const targetClass = prev.classes.find((c) => c.id === classId);
+        const targetTab = findFixedTabInBook(targetClass, resolveInitialGlobalTabKey(prev));
+        return {
+          ...prev,
+          activeMode: 'CLASS',
+          activeClassId: classId,
+          activeTabByBook: targetTab
+            ? { ...prev.activeTabByBook, [classId]: targetTab.id }
+            : prev.activeTabByBook,
+        };
+      }, false);
     },
     [commit]
   );
@@ -1841,6 +1881,29 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return {
           ...prev,
           activeTabByBook: { ...prev.activeTabByBook, [bookId]: tabId },
+        };
+      }, false);
+    },
+    [commit]
+  );
+
+  const selectGlobalTab = useCallback(
+    (key: FixedTabKey) => {
+      commit((prev) => {
+        const nextActiveTabByBook: Record<string, string> = { ...prev.activeTabByBook };
+        for (const cls of prev.classes) {
+          const targetTab = findFixedTabInBook(cls, key);
+          if (targetTab) {
+            nextActiveTabByBook[cls.id] = targetTab.id;
+          }
+        }
+        return {
+          ...prev,
+          activeTabByBook: nextActiveTabByBook,
+          settings: {
+            ...prev.settings,
+            globalTabKey: key,
+          },
         };
       }, false);
     },
@@ -1908,6 +1971,35 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
       const tabId = makeId('tab');
       const colId = makeId('col');
 
+      const initialCol: ColumnEntity = {
+        id: colId,
+        folderId: null,
+        title: 'Actividad 1',
+        color: '#DBEAFE',
+        width: 80,
+        orderIndex: 0,
+        type: 'NUMERIC',
+        headerOrientation: 'HORIZONTAL',
+        minValue: 0,
+        maxValue: 10,
+        decimals: 2,
+        passThreshold: 5,
+        colorMode: 'CELL_BG',
+      };
+
+      const initialTabs: TabEntity[] = isTpl
+        ? [
+            {
+              id: tabId,
+              title: 'Evaluación Modelo',
+              color: '#DBEAFE',
+              orderIndex: 0,
+              folders: [],
+              columns: [initialCol],
+            },
+          ]
+        : createDefaultFixedTabs(bookId, { initialEval1Columns: [initialCol] });
+
       const newBook: ClassBook = {
         id: bookId,
         name: data.name.trim() || (isTpl ? 'Nueva Plantilla' : 'Nueva Clase'),
@@ -1931,31 +2023,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
               },
             ]
           : [],
-        tabs: [
-          {
-            id: tabId,
-            title: isTpl ? 'Evaluación Modelo' : '1.ª Evaluación',
-            color: '#DBEAFE',
-            orderIndex: 0,
-            folders: [],
-            columns: [
-              {
-                id: colId,
-                folderId: null,
-                title: 'Actividad 1',
-                color: '#DBEAFE',
-                width: 80,
-                orderIndex: 0,
-                type: 'NUMERIC',
-                minValue: 0,
-                maxValue: 10,
-                decimals: 2,
-                passThreshold: 5,
-                colorMode: 'CELL_BG',
-              },
-            ],
-          },
-        ],
+        tabs: initialTabs,
         cells: {},
       };
 
@@ -1964,12 +2032,17 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
           ...newBook,
           summaryRows: resolveGlobalSummaryRows(prev),
         };
+        const initialActiveTabId = isTpl
+          ? tabId
+          : (findFixedTabInBook(syncedNewBook, resolveInitialGlobalTabKey(prev))?.id ??
+            syncedNewBook.tabs[0]?.id ??
+            tabId);
         return {
           ...prev,
           activeMode: kind,
           activeClassId: isTpl ? prev.activeClassId : bookId,
           activeTemplateId: isTpl ? bookId : prev.activeTemplateId,
-          activeTabByBook: { ...prev.activeTabByBook, [bookId]: tabId },
+          activeTabByBook: { ...prev.activeTabByBook, [bookId]: initialActiveTabId },
           classes: isTpl ? prev.classes : [...prev.classes, syncedNewBook],
           templates: isTpl ? [...prev.templates, syncedNewBook] : prev.templates,
         };
@@ -2043,13 +2116,19 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
       const tpl = workspace.templates.find((t) => t.id === templateId);
       if (!tpl) return;
       const newCls = createClassBookFromTemplate(tpl, name, subject, color);
-      commit((prev) => ({
-        ...prev,
-        activeMode: 'CLASS',
-        activeClassId: newCls.id,
-        activeTabByBook: { ...prev.activeTabByBook, [newCls.id]: newCls.tabs[0]?.id ?? '' },
-        classes: [...prev.classes, { ...newCls, summaryRows: resolveGlobalSummaryRows(prev) }],
-      }));
+      commit((prev) => {
+        const initialTabId =
+          findFixedTabInBook(newCls, resolveInitialGlobalTabKey(prev))?.id ??
+          newCls.tabs[0]?.id ??
+          '';
+        return {
+          ...prev,
+          activeMode: 'CLASS',
+          activeClassId: newCls.id,
+          activeTabByBook: { ...prev.activeTabByBook, [newCls.id]: initialTabId },
+          classes: [...prev.classes, { ...newCls, summaryRows: resolveGlobalSummaryRows(prev) }],
+        };
+      });
     },
     [workspace.templates, commit]
   );
@@ -2516,7 +2595,17 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
                 const colPart = k.split('::')[1];
                 if (colPart && oldColIds.has(colPart)) delete nextCells[k];
               }
-              const cloned = cloneTabEntity(srcTab, oldTab.orderIndex);
+              const clonedBase = cloneTabEntity(srcTab, oldTab.orderIndex);
+              const cloned: TabEntity =
+                !book.isTemplate && isFixedTab(oldTab, false)
+                  ? {
+                      ...clonedBase,
+                      id: oldTab.id,
+                      title: oldTab.title,
+                      orderIndex: oldTab.orderIndex,
+                      fixedKey: oldTab.fixedKey,
+                    }
+                  : clonedBase;
               replacementNewTabId = cloned.id;
               const nextTabs = book.tabs.map((t) => (t.id === replaceId ? cloned : t));
               return recalculateBook(
@@ -2557,29 +2646,32 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   const addTab = useCallback<GradebookContextValue['addTab']>(
     (title, color) => {
       if (!activeBook) return null;
-      const newTab: TabEntity = {
-        id: makeId('tab'),
-        title: title.trim() || `Pestaña ${activeBook.tabs.length + 1}`,
-        color: color || '#DBEAFE',
-        orderIndex: activeBook.tabs.length,
-        folders: [],
-        columns: [
-          {
-            id: makeId('col'),
-            folderId: null,
-            title: 'Actividad 1',
-            color: color || '#DBEAFE',
-            width: 80,
-            orderIndex: 0,
-            type: 'NUMERIC',
-            minValue: 0,
-            maxValue: 10,
-            decimals: 2,
-            passThreshold: activeBook.passThreshold,
-            colorMode: 'CELL_BG',
-          },
-        ],
-      };
+        const newTab: TabEntity = {
+          id: makeId('tab'),
+          title: title.trim() || `Pestaña ${activeBook.tabs.length + 1}`,
+          color: color || '#DBEAFE',
+          orderIndex: activeBook.isTemplate
+            ? activeBook.tabs.length
+            : Math.max(activeBook.tabs.length, FIXED_TABS.length),
+          folders: [],
+          columns: [
+            {
+              id: makeId('col'),
+              folderId: null,
+              title: 'Actividad 1',
+              color: color || '#DBEAFE',
+              width: 80,
+              orderIndex: 0,
+              type: 'NUMERIC',
+              headerOrientation: 'HORIZONTAL',
+              minValue: 0,
+              maxValue: 10,
+              decimals: 2,
+              passThreshold: activeBook.passThreshold,
+              colorMode: 'CELL_BG',
+            },
+          ],
+        };
 
       mutateActiveBook((book) => ({
         ...book,
@@ -2595,7 +2687,19 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     (tabId, patch) => {
       mutateActiveBook((book) => ({
         ...book,
-        tabs: book.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+        tabs: book.tabs.map((t) => {
+          if (t.id !== tabId) return t;
+          if (!book.isTemplate && isFixedTab(t, false)) {
+            // Fixed tabs are non-editable (title, color, position & identity stay immutable;
+            // only unlocking a previously locked legacy tab is permitted if explicitly passed)
+            if (typeof patch.isLocked === 'boolean') {
+              return { ...t, isLocked: patch.isLocked };
+            }
+            return t;
+          }
+          const { fixedKey: _ignoredFixedKey, ...safePatch } = patch;
+          return { ...t, ...safePatch };
+        }),
       }));
     },
     [mutateActiveBook]
@@ -2634,10 +2738,15 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     (tabId) => {
       mutateActiveBook((book, ws) => {
         if (book.tabs.length <= 1) return book;
+        const target = book.tabs.find((t) => t.id === tabId);
+        if (!target || (!book.isTemplate && isFixedTab(target, false))) return book;
         const remaining = book.tabs
           .filter((t) => t.id !== tabId)
-          .map((t, idx) => ({ ...t, orderIndex: idx }));
-        const { book: pruned } = pruneOrphanAverageSources({ ...book, tabs: remaining });
+          .sort((a, b) => a.orderIndex - b.orderIndex);
+        const reindexed = book.isTemplate
+          ? remaining.map((t, idx) => ({ ...t, orderIndex: idx }))
+          : ensureFixedTabsForBook({ ...book, tabs: remaining }).tabs;
+        const { book: pruned } = pruneOrphanAverageSources({ ...book, tabs: reindexed });
         return recalculateBook(pruned, ws.rubrics);
       });
     },
@@ -2652,11 +2761,23 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
         const from = sorted.findIndex((t) => t.id === draggedTabId);
         const to = sorted.findIndex((t) => t.id === targetTabId);
         if (from < 0 || to < 0) return book;
+        if (
+          !book.isTemplate &&
+          (isFixedTab(sorted[from], false) || isFixedTab(sorted[to], false))
+        ) {
+          return book;
+        }
         const [moved] = sorted.splice(from, 1);
         sorted.splice(to, 0, moved);
         return {
           ...book,
-          tabs: sorted.map((t, idx) => ({ ...t, orderIndex: idx })),
+          tabs: sorted.map((t, idx) => ({
+            ...t,
+            orderIndex:
+              !book.isTemplate && isFixedTab(t, false)
+                ? (FIXED_TABS.find((f) => f.key === t.fixedKey)?.orderIndex ?? idx)
+                : idx,
+          })),
         };
       });
     },
@@ -5679,7 +5800,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   }, [runAutoBackupWrite]);
 
   const loadDemoData = useCallback(() => {
-    const seeded = createSeedWorkspace();
+    const seeded = hydrateWorkspace(createSeedWorkspace()) ?? createSeedWorkspace();
     setUndoStack([]);
     dataMutationSeqRef.current += 1;
     markLocalDirty();
@@ -5708,14 +5829,35 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
   }, [markLocalDirty]);
 
   const resetAll = useCallback(() => {
-    const seeded = createSeedWorkspace();
+    const seeded = hydrateWorkspace(createSeedWorkspace()) ?? createSeedWorkspace();
     const blankClsId = makeId('cls');
-    const blankTabId = makeId('tab');
+    const initialCol: ColumnEntity = {
+      id: makeId('col'),
+      folderId: null,
+      title: 'Actividad 1',
+      color: '#DBEAFE',
+      width: 80,
+      orderIndex: 0,
+      type: 'NUMERIC',
+      headerOrientation: 'HORIZONTAL',
+      minValue: 0,
+      maxValue: 10,
+      decimals: 2,
+      passThreshold: 5,
+      colorMode: 'CELL_BG',
+    };
+    const blankTabs = createDefaultFixedTabs(blankClsId, { initialEval1Columns: [initialCol] });
+    const defaultEvalTabId =
+      blankTabs.find((t) => t.fixedKey === DEFAULT_GLOBAL_TAB_KEY)?.id ?? blankTabs[0].id;
     const blankWs: GradebookWorkspace = {
       ...seeded,
       activeMode: 'CLASS',
       activeClassId: blankClsId,
-      activeTabByBook: { [blankClsId]: blankTabId },
+      activeTabByBook: { [blankClsId]: defaultEvalTabId },
+      settings: {
+        ...seeded.settings,
+        globalTabKey: DEFAULT_GLOBAL_TAB_KEY,
+      },
       classes: [
         {
           id: blankClsId,
@@ -5726,31 +5868,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
           passThreshold: 5,
           sortMode: 'LAST_ASC',
           students: [],
-          tabs: [
-            {
-              id: blankTabId,
-              title: '1.ª Evaluación',
-              color: '#DBEAFE',
-              orderIndex: 0,
-              folders: [],
-              columns: [
-                {
-                  id: makeId('col'),
-                  folderId: null,
-                  title: 'Actividad 1',
-                  color: '#DBEAFE',
-                  width: 80,
-                  orderIndex: 0,
-                  type: 'NUMERIC',
-                  minValue: 0,
-                  maxValue: 10,
-                  decimals: 2,
-                  passThreshold: 5,
-                  colorMode: 'CELL_BG',
-                },
-              ],
-            },
-          ],
+          tabs: blankTabs,
           cells: {},
         },
       ],
@@ -5767,6 +5885,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     workspace,
     activeBook,
     activeTab,
+    globalTabKey,
     isTemplateMode,
     user,
     authLoading,
@@ -5795,6 +5914,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     selectClass,
     selectTemplate,
     selectTab,
+    selectGlobalTab,
     updateSettings,
     pendingNavTarget,
     navigateToTarget,

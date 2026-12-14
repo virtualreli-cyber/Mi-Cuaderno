@@ -11,6 +11,7 @@ import {
   GraduationCap,
   LayoutDashboard,
   LayoutGrid,
+  Layers,
   Pencil,
   Plus,
   Send,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { blendWithWhite, SCHOOL_DEFAULT_COLORS } from '../../constants/colors';
 import { useGradebook } from '../../context/GradebookContext';
+import { FIXED_TABS } from '../../engine/fixedTabs';
 import { useDeviceProfile } from '../../hooks/useDeviceProfile';
 import { useTouchLongPress } from '../../hooks/useLongPress';
 import type { ClassBook } from '../../types/gradebook';
@@ -68,10 +70,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const {
     workspace,
     activeBook,
+    globalTabKey,
     isTemplateMode,
     setActiveMode,
     selectClass,
     selectTemplate,
+    selectGlobalTab,
     deleteBook,
     saveBookAsTemplate,
     updateSettings,
@@ -469,7 +473,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Vertical List (Clases o Plantillas) */}
       {!isTemplateMode ? (
         <div className="flex-1 min-h-0 flex flex-col px-3 pb-2 gap-2">
-          <div className="flex items-center justify-between pt-1">
+          {/* Global Tab Selector: opens this evaluation tab directly when switching classes */}
+          <div
+            data-global-tab-selector="sidebar"
+            className="pt-2 space-y-1"
+          >
+            <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <Layers className="w-3 h-3 text-blue-500 shrink-0" aria-hidden="true" />
+              <span className="truncate">Pestaña al cambiar de clase</span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Selector global de pestaña al cambiar de clase"
+              className="grid grid-cols-4 gap-0.5 p-0.5 rounded-xl bg-slate-100 border border-slate-200/80"
+            >
+              {FIXED_TABS.map((ft) => {
+                const selected = globalTabKey === ft.key;
+                return (
+                  <button
+                    key={ft.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-global-tab-option={ft.key}
+                    onClick={() => selectGlobalTab(ft.key)}
+                    title={`${ft.title} — al cambiar de clase abrir directamente «${ft.title}»`}
+                    className={`${
+                      device.isTouch ? 'min-h-[34px]' : 'py-1'
+                    } px-1 rounded-lg text-[10.5px] font-bold transition-all text-center truncate ${
+                      selected
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                    }`}
+                  >
+                    {ft.key === 'GENERAL' ? 'General' : ft.compactLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-0.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Clases ({workspace.classes.length})
             </span>

@@ -12,6 +12,7 @@ import {
   computeFolderFormulaValue,
   computeFolderSourceSignature,
   computeFolderSummary,
+  computeHorizontalHeaderLayout,
   computeRubricCriterionResult,
   computeRubricPercentage,
   computeRubricScore,
@@ -422,11 +423,45 @@ describe('Weighted Averages, Cross-Tab Chaining, Rubrics & Folders', () => {
     expect(collapsed.visibleStudents).toHaveLength(book.students.length - 2);
   });
 
-  it('auto-switches column titles to vertical when narrow or when title cannot fit horizontally', () => {
-    expect(shouldRenderVerticalHeader('TD', 44)).toBe(true);
-    expect(shouldRenderVerticalHeader('Participación', 82)).toBe(true);
+  it('keeps column titles always horizontal and auto-fits font size and multi-line wrapping to show full titles', () => {
+    expect(shouldRenderVerticalHeader('TD', 44)).toBe(false);
+    expect(shouldRenderVerticalHeader('Participación', 82)).toBe(false);
     expect(shouldRenderVerticalHeader('Prueba Inicial', 120)).toBe(false);
-    expect(shouldRenderVerticalHeader('Nota', 140, 'VERTICAL')).toBe(true);
+    expect(shouldRenderVerticalHeader('Nota', 140, 'VERTICAL')).toBe(false);
+
+    const shortFit = computeHorizontalHeaderLayout({
+      title: 'Examen',
+      availableWidthPx: 72,
+      availableHeightPx: 40,
+      maxFontPx: 12,
+    });
+    expect(shortFit.fontSizePx).toBe(12);
+    expect(shortFit.estimatedLines).toBe(1);
+    expect(shortFit.allowBreakWord).toBe(false);
+
+    const longWordFit = computeHorizontalHeaderLayout({
+      title: 'Preguntas fundamentales',
+      availableWidthPx: 68,
+      availableHeightPx: 40,
+      maxFontPx: 12,
+      minFontPx: 7.5,
+    });
+    expect(longWordFit.fontSizePx).toBeLessThan(12);
+    expect(longWordFit.fontSizePx).toBeGreaterThanOrEqual(7.5);
+    expect(longWordFit.estimatedLines).toBeGreaterThanOrEqual(2);
+    expect(longWordFit.allowBreakWord).toBe(false);
+    expect(longWordFit.requiredTextHeightPx).toBeLessThanOrEqual(40);
+
+    const ultraLongFit = computeHorizontalHeaderLayout({
+      title: 'Revisión y Evaluación Intermedia del Diario Personal Completo',
+      availableWidthPx: 60,
+      availableHeightPx: 36,
+      maxFontPx: 12,
+      minFontPx: 7.5,
+    });
+    expect(ultraLongFit.fontSizePx).toBe(7.5);
+    expect(ultraLongFit.estimatedLines).toBeGreaterThanOrEqual(4);
+    expect(ultraLongFit.requiredTextHeightPx).toBeGreaterThan(36);
   });
 
   it('supports multiple independent group categories per class', () => {

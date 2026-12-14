@@ -89,7 +89,7 @@ export function getVerifiedLomloeCriteriaForColumn(
   const normTab = normalizeLomloeMatchText(tabTitle);
   const normCol = normalizeLomloeMatchText(columnTitle);
   if (!normBook || !normCol) return undefined;
-  if (!/^1[aªº°]?\s*evaluacion$/.test(normTab)) return undefined;
+  if (!/^1\.?[aªº°]?\s*evaluacion$/.test(normTab)) return undefined;
 
   let courseKey: '1_ESO' | '3_ESO' | null = null;
   if (/\b(?:1(?:\.?[ºoaª°])?|primero)\s*(?:de\s*)?eso\b/.test(normBook)) {

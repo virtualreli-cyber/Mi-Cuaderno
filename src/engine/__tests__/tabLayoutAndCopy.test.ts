@@ -220,10 +220,10 @@ describe('RTDB serialization & hydration', () => {
 
     const hydrated = hydrateWorkspace(simulatedRtdb);
     expect(hydrated).not.toBeNull();
-    expect(hydrated!.classes[1].tabs[0].folders).toEqual([]);
+    expect(hydrated!.classes[1].tabs.find((t) => t.fixedKey === 'EVAL_1')!.folders).toEqual([]);
     expect(hydrated!.classes[0].students[1].tags).toEqual([]);
     expect(hydrated!.templates[1].cells).toEqual({});
-    expect(hydrated!.classes[0].tabs[0].columns.length).toBeGreaterThan(0);
+    expect(hydrated!.classes[0].tabs.find((t) => t.fixedKey === 'EVAL_1')!.columns.length).toBeGreaterThan(0);
   });
 
   it('preserves student row fill color through RTDB sanitize and hydrate roundtrip', () => {
