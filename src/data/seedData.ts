@@ -1,4 +1,5 @@
 import { recalculateBook } from '../engine/gradeMath';
+import { createReligiones3EsoRubric } from './religiones3EsoPreset';
 import {
   cellKey,
   type CellEntity,
@@ -75,6 +76,7 @@ export const DEFAULT_RUBRICS: RubricEntity[] = [
       'crit-pro-3::lvl-4': 'Propuesta muy original acompañada de autoevaluación crítica.',
     },
   },
+  createReligiones3EsoRubric(),
 ];
 
 function mkStudents(prefix: string, list: [string, string, string?, string[]?][]): StudentEntity[] {

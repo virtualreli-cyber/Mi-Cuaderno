@@ -11,6 +11,7 @@ import {
   DEFAULT_LOMLOE_KEY_COMPETENCES,
   DEFAULT_LOMLOE_RELIGION_CURRICULA,
 } from '../data/lomloeReligion';
+import { applyReligiones3EsoMigration } from '../data/religiones3EsoPreset';
 import {
   ensureFixedTabsForBook,
   isFixedTabKey,
@@ -429,7 +430,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const rawClasses = toArray<ClassBook>(raw.classes);
   if (rawClasses.length === 0) return null;
 
-  const rubrics = toArray<GradebookWorkspace['rubrics'][number]>(raw.rubrics).map((r) => ({
+  let rubrics = toArray<GradebookWorkspace['rubrics'][number]>(raw.rubrics).map((r) => ({
     ...r,
     levels: toArray<RubricLevel>(r.levels),
     criteria: toArray<RubricCriterion>(r.criteria),
@@ -473,7 +474,8 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const shouldBackfillLomloe = rawVersion < 3;
   const shouldRecalcRubrics = rawVersion < 4;
   const shouldSyncCatalogLomloe = rawVersion < 5;
-  const classes = rawClasses.map((c) =>
+  const shouldProvisionReligiones3Eso = rawVersion < 6;
+  let classes = rawClasses.map((c) =>
     hydrateBook(
       c,
       rubrics,
@@ -483,6 +485,17 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
       shouldSyncCatalogLomloe
     )
   );
+  if (shouldProvisionReligiones3Eso) {
+    const migratedV6 = applyReligiones3EsoMigration(
+      rubrics,
+      classes,
+      typeof raw.settings?.defaultColumnWidth === 'number'
+        ? raw.settings.defaultColumnWidth
+        : 108
+    );
+    rubrics = migratedV6.rubrics;
+    classes = migratedV6.classes;
+  }
   const templates = toArray<ClassBook>(raw.templates).map((t) =>
     hydrateBook(t, rubrics, true, false, shouldRecalcRubrics, false)
   );
@@ -512,7 +525,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     settings: (raw.settings ?? {}) as GradebookWorkspace['settings'],
   });
   return {
-    version: Math.max(rawVersion, 5),
+    version: Math.max(rawVersion, 6),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',
