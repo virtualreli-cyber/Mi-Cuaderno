@@ -9,9 +9,10 @@ import {
 } from '../../data/religiones3EsoPreset';
 import { DEFAULT_RUBRICS } from '../../data/seedData';
 import { hydrateWorkspace } from '../../services/storage';
-import type { ClassBook, GradebookWorkspace } from '../../types/gradebook';
+import { cellKey, type ClassBook, type GradebookWorkspace } from '../../types/gradebook';
 import { findFixedTabInBook } from '../fixedTabs';
 import { computeRubricScore } from '../gradeMath';
+import { collectPendingItems } from '../pendingItems';
 import { mergeWorkspaces3Way } from '../syncEngine';
 
 function makeBook(overrides: Partial<ClassBook>): ClassBook {
@@ -30,8 +31,8 @@ function makeBook(overrides: Partial<ClassBook>): ClassBook {
   };
 }
 
-describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', () => {
-  it('defines the 3-criterion rubric with weights 50/30/20 and levels 10/7.5/5/2.5/0', () => {
+describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6/v7)', () => {
+  it('defines the 2-criterion rubric (50% Contenido, 50% Comunicación oral) with levels 10/7.5/5/2.5/0', () => {
     const rubric = createReligiones3EsoRubric();
     expect(rubric.id).toBe(RUBRIC_3ESO_RELIGIONES_ID);
     expect(rubric.minScore).toBe(0);
@@ -43,27 +44,32 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', (
       { title: 'Muy insuficiente', pct: 25 },
       { title: 'Sin evidencia', pct: 0 },
     ]);
-    expect(rubric.criteria.map((c) => c.weight)).toEqual([50, 30, 20]);
+    expect(rubric.criteria).toEqual([
+      { id: 'crit-rel3-1', title: '1. Contenido', weight: 50 },
+      { id: 'crit-rel3-2', title: '2. Comunicación oral', weight: 50 },
+    ]);
     expect(rubric.criteria.reduce((s, c) => s + c.weight, 0)).toBe(100);
 
-    // Every criterion x level cell has a non-empty descriptor
-    for (const crit of rubric.criteria) {
-      for (const lvl of rubric.levels) {
-        expect(rubric.descriptors[`${crit.id}::${lvl.id}`]?.trim().length).toBeGreaterThan(20);
-      }
+    // Criterion 1 must stay general (without mentioning "5 apartados" or specific religions)
+    for (const lvl of rubric.levels) {
+      const desc1 = rubric.descriptors[`crit-rel3-1::${lvl.id}`] ?? '';
+      expect(desc1.trim().length).toBeGreaterThan(20);
+      expect(desc1.toLowerCase()).not.toContain('5 apartados');
+      expect(desc1.toLowerCase()).not.toContain('religión');
+
+      const desc2 = rubric.descriptors[`crit-rel3-2::${lvl.id}`] ?? '';
+      expect(desc2.trim().length).toBeGreaterThan(20);
     }
 
-    // Score sanity check: Sobresaliente (50%) + Notable (30%) + Suficiente (20%)
-    // = (100*0.5 + 75*0.3 + 50*0.2) / 100 * 10 = (50 + 22.5 + 10) / 10 = 8.25
+    // Score sanity check: Sobresaliente (50%) + Notable (50%) = (100*0.5 + 75*0.5) / 10 = 8.75
     const score = computeRubricScore(rubric, {
       rubricId: rubric.id,
       selections: {
         'crit-rel3-1': { levelId: 'lvl-rel3-100' },
         'crit-rel3-2': { levelId: 'lvl-rel3-75' },
-        'crit-rel3-3': { levelId: 'lvl-rel3-50' },
       },
     });
-    expect(score).toBe(8.25);
+    expect(score).toBe(8.75);
     expect(DEFAULT_RUBRICS.some((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID)).toBe(true);
   });
 
@@ -107,7 +113,11 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', (
                   decimals: 2,
                   passThreshold: 5,
                   colorMode: 'CELL_BG',
-                  averageConfig: { sourceColumnIds: ['fld-proy-3a'], weights: { 'fld-proy-3a': 100 }, ignoreEmpty: true },
+                  averageConfig: {
+                    sourceColumnIds: ['fld-proy-3a'],
+                    weights: { 'fld-proy-3a': 100 },
+                    ignoreEmpty: true,
+                  },
                 },
               ],
             },
@@ -168,10 +178,12 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', (
     };
 
     const hydrated = hydrateWorkspace(raw)!;
-    expect(hydrated.version).toBe(6);
+    expect(hydrated.version).toBe(7);
 
-    // Rubric added once
-    expect(hydrated.rubrics.filter((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID)).toHaveLength(1);
+    // Rubric added once with 2 criteria at 50%/50%
+    const rubricsMatch = hydrated.rubrics.filter((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID);
+    expect(rubricsMatch).toHaveLength(1);
+    expect(rubricsMatch[0].criteria).toHaveLength(2);
 
     // 3º ESO A (with Proyectos folder): placed inside Proyectos folder
     const cls3a = hydrated.classes.find((c) => c.id === 'cls-3a-m')!;
@@ -201,6 +213,156 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', (
     expect(hydrated.templates[0].tabs).toHaveLength(0);
   });
 
+  it('migrates v6 workspace preserving already-entered criteria 1 & 2 selections and recalculating 50/50 grades', () => {
+    const colId = makeReligiones3EsoColumnId('cls-3a');
+    const v6Workspace: Partial<GradebookWorkspace> = {
+      version: 6,
+      rubrics: [
+        {
+          id: RUBRIC_3ESO_RELIGIONES_ID,
+          title: 'Rúbrica: Trabajo sobre las religiones (3º ESO)',
+          description: 'Antigua de 3 criterios',
+          minScore: 0,
+          maxScore: 10,
+          decimals: 2,
+          levels: [
+            { id: 'lvl-rel3-100', title: 'Sobresaliente', percentage: 100, color: '#DCFCE7' },
+            { id: 'lvl-rel3-75', title: 'Notable', percentage: 75, color: '#E0F2FE' },
+            { id: 'lvl-rel3-50', title: 'Suficiente', percentage: 50, color: '#FEF9C3' },
+            { id: 'lvl-rel3-25', title: 'Muy insuficiente', percentage: 25, color: '#FFEDD5' },
+            { id: 'lvl-rel3-0', title: 'Sin evidencia', percentage: 0, color: '#FFE4E6' },
+          ],
+          criteria: [
+            { id: 'crit-rel3-1', title: '1. Investigación y dominio del contenido', weight: 50 },
+            { id: 'crit-rel3-2', title: '2. Producto visual y exposición', weight: 30 },
+            { id: 'crit-rel3-3', title: '3. Trabajo en grupo y cooperación', weight: 20 },
+          ],
+          descriptors: {
+            'crit-rel3-1::lvl-rel3-100': 'Old 1',
+            'crit-rel3-3::lvl-rel3-100': 'Old 3',
+          },
+        },
+      ],
+      classes: [
+        makeBook({
+          id: 'cls-3a',
+          name: '3º ESO A · Manises',
+          subject: 'Religión',
+          students: [
+            { id: 'st-1', firstName: 'Ana', lastName: 'García', tags: [], orderIndex: 0 },
+            { id: 'st-2', firstName: 'Luis', lastName: 'Pérez', tags: [], orderIndex: 1 },
+            { id: 'st-3', firstName: 'Marta', lastName: 'Ruiz', tags: [], orderIndex: 2 },
+          ],
+          tabs: [
+            {
+              id: 'cls-3a_fixed_eval_2',
+              fixedKey: 'EVAL_2',
+              title: '2.ª Evaluación',
+              color: '#FEF9C3',
+              orderIndex: 2,
+              folders: [],
+              columns: [
+                {
+                  id: colId,
+                  folderId: null,
+                  title: RELIGIONES_3ESO_TASK_TITLE,
+                  color: '#DBEAFE',
+                  width: 108,
+                  orderIndex: 0,
+                  type: 'RUBRIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                  rubricId: RUBRIC_3ESO_RELIGIONES_ID,
+                },
+              ],
+            },
+          ],
+          cells: {
+            // Ana had Sobresaliente (1) + Sobresaliente (2) -> under 50/30/20 was 8.00, now 50/50 = 10.00
+            [cellKey('st-1', colId)]: {
+              grade: 8,
+              comment: 'Buen trabajo',
+              rubricEval: {
+                rubricId: RUBRIC_3ESO_RELIGIONES_ID,
+                selections: {
+                  'crit-rel3-1': { levelId: 'lvl-rel3-100' },
+                  'crit-rel3-2': { levelId: 'lvl-rel3-100' },
+                },
+              },
+            },
+            // Luis had Notable (1) + Suficiente (2) -> under 50/30/20 was 5.25, now 50/50 = 6.25
+            [cellKey('st-2', colId)]: {
+              grade: 5.25,
+              comment: '',
+              rubricEval: {
+                rubricId: RUBRIC_3ESO_RELIGIONES_ID,
+                selections: {
+                  'crit-rel3-1': { levelId: 'lvl-rel3-75' },
+                  'crit-rel3-2': { levelId: 'lvl-rel3-50' },
+                },
+              },
+            },
+            // Marta had manual override 9.10 -> must remain 9.10
+            [cellKey('st-3', colId)]: {
+              grade: 9.1,
+              comment: 'Manual',
+              manualOverride: true,
+              rubricEval: {
+                rubricId: RUBRIC_3ESO_RELIGIONES_ID,
+                selections: {
+                  'crit-rel3-1': { levelId: 'lvl-rel3-75' },
+                  'crit-rel3-2': { levelId: 'lvl-rel3-75' },
+                },
+              },
+            },
+          },
+        }),
+      ],
+    };
+
+    const migrated = hydrateWorkspace(v6Workspace)!;
+    expect(migrated.version).toBe(7);
+
+    const rubric = migrated.rubrics.find((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID)!;
+    expect(rubric.criteria).toEqual([
+      { id: 'crit-rel3-1', title: '1. Contenido', weight: 50 },
+      { id: 'crit-rel3-2', title: '2. Comunicación oral', weight: 50 },
+    ]);
+
+    const cls = migrated.classes[0];
+    const st1Cell = cls.cells[cellKey('st-1', colId)];
+    expect(st1Cell.rubricEval?.selections).toEqual({
+      'crit-rel3-1': { levelId: 'lvl-rel3-100' },
+      'crit-rel3-2': { levelId: 'lvl-rel3-100' },
+    });
+    expect(st1Cell.grade).toBe(10);
+    expect(st1Cell.comment).toBe('Buen trabajo');
+
+    const st2Cell = cls.cells[cellKey('st-2', colId)];
+    expect(st2Cell.rubricEval?.selections).toEqual({
+      'crit-rel3-1': { levelId: 'lvl-rel3-75' },
+      'crit-rel3-2': { levelId: 'lvl-rel3-50' },
+    });
+    expect(st2Cell.grade).toBe(6.25);
+
+    const st3Cell = cls.cells[cellKey('st-3', colId)];
+    expect(st3Cell.manualOverride).toBe(true);
+    expect(st3Cell.grade).toBe(9.1);
+
+    // Since criterion 3 is removed, st-1 and st-2 are now complete rubrics (not flagged as incomplete)
+    const pending = collectPendingItems(migrated);
+    expect(pending.incompleteRubrics).toHaveLength(0);
+
+    // Once at v7, teacher edits to the rubric are preserved on re-hydration
+    const editedV7 = structuredClone(migrated);
+    editedV7.rubrics[0].criteria[0].title = '1. Contenido adaptado';
+    const reHydrated = hydrateWorkspace(editedV7)!;
+    expect(reHydrated.rubrics[0].criteria[0].title).toBe('1. Contenido adaptado');
+  });
+
   it('is idempotent and merges deterministically across two offline devices', () => {
     const raw: Partial<GradebookWorkspace> = {
       version: 5,
@@ -211,7 +373,7 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', (
     const devA = hydrateWorkspace(structuredClone(raw))!;
     const devB = hydrateWorkspace(structuredClone(raw))!;
 
-    // Re-running migration directly or hydrating v6 does not duplicate
+    // Re-running migration directly or hydrating v7 does not duplicate
     const reMigrated = applyReligiones3EsoMigration(devA.rubrics, devA.classes);
     expect(reMigrated.rubrics).toHaveLength(1);
     expect(findFixedTabInBook(reMigrated.classes[0], 'EVAL_2')!.columns).toHaveLength(1);
@@ -222,7 +384,7 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6)', (
     expect(merged.workspace.rubrics).toHaveLength(1);
     expect(findFixedTabInBook(merged.workspace.classes[0], 'EVAL_2')!.columns).toHaveLength(1);
 
-    // Once at v6, deleting the column is respected on subsequent hydrations
+    // Once at v7, deleting the column is respected on subsequent hydrations
     const withoutCol = structuredClone(devA);
     const ev2 = findFixedTabInBook(withoutCol.classes[0], 'EVAL_2')!;
     ev2.columns = [];

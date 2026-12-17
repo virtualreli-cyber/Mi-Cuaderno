@@ -313,7 +313,7 @@ describe('LOMLOE Religión Católica curriculum engine', () => {
     });
 
     expect(hydrated).not.toBeNull();
-    expect(hydrated?.version).toBe(6);
+    expect(hydrated?.version).toBe(7);
     const eval1Tab = hydrated!.classes[0].tabs.find((t) => t.fixedKey === 'EVAL_1')!;
     const cols = eval1Tab.columns;
     expect(cols).toHaveLength(3);

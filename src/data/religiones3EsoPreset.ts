@@ -16,7 +16,7 @@ export const RELIGIONES_3ESO_TASK_TITLE = 'Trabajo: Las religiones';
 export const RELIGIONES_3ESO_LOMLOE_CRITERIA = ['5.2', '4.1', '2.2'];
 
 const RELIGIONES_3ESO_TASK_DESCRIPTION =
-  'Trabajo de investigación en grupo sobre las grandes religiones del mundo (Hinduismo, Budismo, Judaísmo, Islam y Cristianismo): origen y fundador, principales creencias, textos sagrados, lugares sagrados y fiestas, prácticas y ritos.';
+  'Evaluación individual del trabajo de investigación sobre las grandes religiones del mundo: dominio del contenido asignado y comunicación oral.';
 
 function normalizeMatch(value: string | null | undefined): string {
   return (value ?? '')
@@ -28,8 +28,8 @@ function normalizeMatch(value: string | null | undefined): string {
 }
 
 /**
- * Crea la rúbrica oficial de 3º ESO para el trabajo de investigación en grupo
- * sobre las grandes religiones del mundo (3 criterios · 5 niveles 10 -> 0).
+ * Crea la rúbrica oficial de 3º ESO para el trabajo de investigación
+ * sobre las grandes religiones del mundo (2 criterios · 50 % / 50 % · 5 niveles 10 -> 0).
  */
 export function createReligiones3EsoRubric(): RubricEntity {
   return {
@@ -49,53 +49,37 @@ export function createReligiones3EsoRubric(): RubricEntity {
     criteria: [
       {
         id: 'crit-rel3-1',
-        title: '1. Investigación y dominio del contenido',
+        title: '1. Contenido',
         weight: 50,
       },
       {
         id: 'crit-rel3-2',
-        title: '2. Producto visual y exposición',
-        weight: 30,
-      },
-      {
-        id: 'crit-rel3-3',
-        title: '3. Trabajo en grupo y cooperación',
-        weight: 20,
+        title: '2. Comunicación oral',
+        weight: 50,
       },
     ],
     descriptors: {
       'crit-rel3-1::lvl-rel3-100':
-        'Responde con rigor a los 5 apartados de la religión, amplía con datos o ejemplos propios de fuentes fiables y resuelve dudas con soltura.',
+        'Explica la parte asignada con rigor y claridad, demuestra comprensión profunda y amplía con datos o ejemplos propios de fuentes fiables.',
       'crit-rel3-1::lvl-rel3-75':
-        'Responde con precisión a los 5 apartados e incluye algún dato o ejemplo propio, demostrando buena comprensión del tema.',
+        'Explica la parte asignada con precisión y claridad, aportando la información clave e incorporando algún dato o ejemplo propio.',
       'crit-rel3-1::lvl-rel3-50':
-        'Cubre lo básico de los apartados de forma correcta, pero sin ampliar información ni aportar ejemplos propios.',
+        'Expone los contenidos básicos de su parte de forma correcta, aunque sin profundizar ni aportar ejemplos o ampliación propia.',
       'crit-rel3-1::lvl-rel3-25':
-        'Faltan apartados importantes, hay errores conceptuales o se nota copia superficial sin comprender lo investigado.',
+        'Información incompleta, con errores conceptuales o copia superficial sin demostrar comprensión de lo que explica.',
       'crit-rel3-1::lvl-rel3-0':
-        'No aborda los apartados pedidos, copia sin sentido o la información es incorrecta e incomprensible.',
+        'No aborda el contenido asignado, copia sin sentido o presenta información incorrecta e incomprensible.',
 
       'crit-rel3-2::lvl-rel3-100':
-        'Soporte muy visual, claro y esquemático (cero párrafos largos) y exposición oral fluida, con voz clara y contacto visual sin leer.',
+        'Expone con total soltura sin leer; modula la voz con claridad y buen ritmo, y mantiene contacto visual constante con el público.',
       'crit-rel3-2::lvl-rel3-75':
-        'Soporte bien estructurado con esquemas y apoyo gráfico claro; expone con claridad mirando el soporte solo para guiarse.',
+        'Expone con fluidez y buena entonación, mirando al público con frecuencia y consultando el apoyo solo de forma puntual para guiarse.',
       'crit-rel3-2::lvl-rel3-50':
-        'Combina esquemas con bloques algo densos; exposición comprensible, aunque lee con frecuencia o duda bastante.',
+        'Se expresa de forma comprensible, aunque lee con frecuencia, duda en algunos momentos o mantiene poco contacto visual.',
       'crit-rel3-2::lvl-rel3-25':
-        'Predomina texto continuo poco visual y desordenado; lee casi todo el tiempo con notable inseguridad.',
+        'Lee casi todo el tiempo con inseguridad, voz baja o monótona, y apenas mira al público.',
       'crit-rel3-2::lvl-rel3-0':
-        'Párrafos copiados sin diseño ni gráficos; se limita a leer mecánicamente, no participa o no presenta.',
-
-      'crit-rel3-3::lvl-rel3-100':
-        'Reparto equilibrado: cumple su parte a tiempo, coordina con el equipo, ayuda a sus compañeros e integra todo con coherencia.',
-      'crit-rel3-3::lvl-rel3-75':
-        'Cumple bien con su parte, coopera con el grupo y participa de forma activa en la preparación común.',
-      'crit-rel3-3::lvl-rel3-50':
-        'Cumple lo mínimo de su parte, aunque con poca coordinación o implicación irregular en el conjunto del trabajo.',
-      'crit-rel3-3::lvl-rel3-25':
-        'Trabajo muy desigual o individualista; apenas se coordina con el equipo o retrasa la tarea común.',
-      'crit-rel3-3::lvl-rel3-0':
-        'No colabora, no realiza su parte del trabajo o dificulta la labor del grupo.',
+        'Se limita a leer mecánicamente sin expresividad, no se le entiende, no interviene o no realiza la exposición.',
     },
   };
 }
@@ -228,6 +212,50 @@ export function applyReligiones3EsoMigration(
     });
 
     return recalculateBook({ ...book, tabs: nextTabs }, rubrics);
+  });
+
+  return { rubrics, classes: nextClasses };
+}
+
+/**
+ * Migración v7: actualiza la rúbrica de 3º ESO a 2 criterios (50% Contenido + 50% Comunicación oral),
+ * eliminando el criterio 3 y manteniendo intactos los IDs `crit-rel3-1`, `crit-rel3-2` y `lvl-rel3-*`
+ * para conservar todas las evaluaciones ya marcadas por el docente y recalcular las notas al 50/50.
+ */
+export function applyReligiones3EsoV7RubricUpdate(
+  existingRubrics: RubricEntity[],
+  classes: ClassBook[]
+): { rubrics: RubricEntity[]; classes: ClassBook[] } {
+  const preset = createReligiones3EsoRubric();
+  let targetRubricId = preset.id;
+  let found = false;
+
+  const rubrics = existingRubrics.map((r) => {
+    const norm = normalizeMatch(r.title);
+    const isTarget =
+      r.id === preset.id || (norm.includes('religiones') && norm.includes('3'));
+    if (!isTarget) return r;
+    found = true;
+    targetRubricId = r.id;
+    return {
+      ...r,
+      title: preset.title,
+      description: preset.description,
+      criteria: preset.criteria.map((c) => ({ ...c })),
+      descriptors: { ...preset.descriptors },
+    };
+  });
+
+  if (!found) {
+    rubrics.push(preset);
+  }
+
+  const nextClasses = classes.map((book) => {
+    const usesRubric = (book.tabs ?? []).some((t) =>
+      (t.columns ?? []).some((c) => c.type === 'RUBRIC' && c.rubricId === targetRubricId)
+    );
+    if (!usesRubric) return book;
+    return recalculateBook(book, rubrics);
   });
 
   return { rubrics, classes: nextClasses };

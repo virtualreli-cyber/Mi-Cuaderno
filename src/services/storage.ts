@@ -11,7 +11,10 @@ import {
   DEFAULT_LOMLOE_KEY_COMPETENCES,
   DEFAULT_LOMLOE_RELIGION_CURRICULA,
 } from '../data/lomloeReligion';
-import { applyReligiones3EsoMigration } from '../data/religiones3EsoPreset';
+import {
+  applyReligiones3EsoMigration,
+  applyReligiones3EsoV7RubricUpdate,
+} from '../data/religiones3EsoPreset';
 import {
   ensureFixedTabsForBook,
   isFixedTabKey,
@@ -475,6 +478,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const shouldRecalcRubrics = rawVersion < 4;
   const shouldSyncCatalogLomloe = rawVersion < 5;
   const shouldProvisionReligiones3Eso = rawVersion < 6;
+  const shouldUpdateReligiones3EsoV7 = rawVersion < 7;
   let classes = rawClasses.map((c) =>
     hydrateBook(
       c,
@@ -495,6 +499,11 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     );
     rubrics = migratedV6.rubrics;
     classes = migratedV6.classes;
+  }
+  if (shouldUpdateReligiones3EsoV7) {
+    const migratedV7 = applyReligiones3EsoV7RubricUpdate(rubrics, classes);
+    rubrics = migratedV7.rubrics;
+    classes = migratedV7.classes;
   }
   const templates = toArray<ClassBook>(raw.templates).map((t) =>
     hydrateBook(t, rubrics, true, false, shouldRecalcRubrics, false)
@@ -525,7 +534,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     settings: (raw.settings ?? {}) as GradebookWorkspace['settings'],
   });
   return {
-    version: Math.max(rawVersion, 6),
+    version: Math.max(rawVersion, 7),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',
