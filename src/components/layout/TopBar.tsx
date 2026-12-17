@@ -191,6 +191,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   const localSearchInputRef = useRef<HTMLInputElement>(null);
   const localSearchListRef = useRef<HTMLDivElement>(null);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [globalTabMenuOpen, setGlobalTabMenuOpen] = useState(false);
+  const [globalTabMenuPos, setGlobalTabMenuPos] = useState<{ top: number; right: number }>({
+    top: 56,
+    right: 12,
+  });
+  const globalTabTriggerRef = useRef<HTMLButtonElement>(null);
+  const globalTabMenuRef = useRef<HTMLDivElement>(null);
   const [randomModal, setRandomModal] = useState<
     | {
         kind: 'STUDENT';
@@ -329,11 +336,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const mobileMoreRef = useRef<HTMLDivElement>(null);
+  const overflowBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!mobileMoreOpen) return;
     const onDown = (e: PointerEvent) => {
       if (mobileMoreRef.current?.contains(e.target as Node)) return;
+      if (overflowBtnRef.current?.contains(e.target as Node)) return;
       setMobileMoreOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -346,6 +355,44 @@ export const TopBar: React.FC<TopBarProps> = ({
       window.removeEventListener('keydown', onKey);
     };
   }, [mobileMoreOpen]);
+
+  const updateGlobalTabMenuPosition = () => {
+    const rect = globalTabTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const top = Math.min(window.innerHeight - 220, rect.bottom + 6);
+    const right = Math.max(8, window.innerWidth - rect.right);
+    setGlobalTabMenuPos({ top, right });
+  };
+
+  useEffect(() => {
+    if (!globalTabMenuOpen) return;
+    updateGlobalTabMenuPosition();
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        globalTabTriggerRef.current?.contains(target) ||
+        globalTabMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setGlobalTabMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setGlobalTabMenuOpen(false);
+        globalTabTriggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', updateGlobalTabMenuPosition);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', updateGlobalTabMenuPosition);
+    };
+  }, [globalTabMenuOpen]);
 
   const groupedClasses = useMemo(() => {
     const groups = new Map<string, ClassBook[]>();
@@ -432,12 +479,16 @@ export const TopBar: React.FC<TopBarProps> = ({
     items[next]?.focus({ preventScroll: true });
   };
 
-  const isCompactToolbar = device.isMobile || device.isTabletPortrait;
+  const isCompactToolbar = device.isMobile || device.isTablet;
   const compactBtnSize = device.isMobile ? 'w-9 h-9' : 'w-10 h-10';
   const iconBtnSize = device.isTouch ? 'w-10 h-10' : 'w-8 h-8';
   const searchBtnSize = isCompactToolbar ? compactBtnSize : iconBtnSize;
   const hasLocalSearch = searchQuery.trim().length > 0;
   const syncHasAlert = syncConflicts.length > 0 || !isOnline || (hasPendingSync && Boolean(user));
+  const backupNeedsAttention = autoBackup.status === 'NEEDS_PERMISSION';
+  const overflowHasAlert =
+    syncHasAlert || pwaUpdate.updateAvailable || (device.isTablet && backupNeedsAttention);
+  const activeGlobalTabDef = FIXED_TABS.find((ft) => ft.key === globalTabKey) ?? FIXED_TABS[1];
 
   const localSearchTotalCount = useMemo(() => {
     if (!activeBook) return 0;
@@ -481,6 +532,22 @@ export const TopBar: React.FC<TopBarProps> = ({
     });
   };
 
+  const renderGlobalSearchButton = (sizeClass: string) => (
+    <button
+      type="button"
+      onClick={onOpenGlobalSearch}
+      data-global-search-btn="topbar"
+      title="Buscar alumnos, tareas o carpetas en todas las clases (Ctrl/⌘ + K)"
+      aria-label="Buscar en todas las clases"
+      className={`${sizeClass} shrink-0 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 hover:border-blue-300 text-blue-700 flex items-center justify-center transition-colors`}
+    >
+      <span className="relative inline-flex items-center justify-center" aria-hidden="true">
+        <Search className="w-4 h-4 shrink-0" />
+        <Globe className="w-2.5 h-2.5 absolute -bottom-1 -right-1 text-blue-700 bg-blue-50 rounded-full" />
+      </span>
+    </button>
+  );
+
   const renderSearchButtons = () => (
     <div role="group" aria-label="Buscar" className="shrink-0 flex items-center gap-1">
       <button
@@ -514,20 +581,120 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </button>
 
-      <button
-        type="button"
-        onClick={onOpenGlobalSearch}
-        data-global-search-btn="topbar"
-        title="Buscar alumnos, tareas o carpetas en todas las clases (Ctrl/⌘ + K)"
-        aria-label="Buscar en todas las clases"
-        className={`${searchBtnSize} shrink-0 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 hover:border-blue-300 text-blue-700 flex items-center justify-center transition-colors`}
-      >
-        <span className="relative inline-flex items-center justify-center" aria-hidden="true">
-          <Search className="w-4 h-4 shrink-0" />
-          <Globe className="w-2.5 h-2.5 absolute -bottom-1 -right-1 text-blue-700 bg-blue-50 rounded-full" />
-        </span>
-      </button>
+      {renderGlobalSearchButton(searchBtnSize)}
     </div>
+  );
+
+  const renderCoverButton = (sizeClass: string) => (
+    <button
+      type="button"
+      onClick={onToggleCoverView}
+      aria-pressed={showCoverView}
+      data-cover-btn="topbar"
+      title="Portada del cuaderno: resumen de colegios, cursos, medias y competencias"
+      aria-label="Portada del cuaderno"
+      className={`${sizeClass} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+        showCoverView
+          ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
+          : 'border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-blue-600'
+      }`}
+    >
+      <LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />
+    </button>
+  );
+
+  const renderReportsButton = (sizeClass: string) => (
+    <button
+      type="button"
+      onClick={onToggleReportsView}
+      aria-pressed={showReportsView}
+      data-reports-btn="topbar"
+      title="Centro de Informes configurables y exportación a PDF"
+      aria-label="Centro de Informes"
+      className={`${sizeClass} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
+        showReportsView
+          ? 'bg-indigo-600 border-indigo-600 text-white shadow-2xs'
+          : 'border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-indigo-600'
+      }`}
+    >
+      <FileBarChart2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+    </button>
+  );
+
+  const renderPendingButton = (heightClass: string, showFullLabel: boolean) => (
+    <button
+      type="button"
+      onClick={onTogglePendingView}
+      aria-pressed={showPendingView}
+      data-pending-btn="topbar"
+      title={
+        pendingEducamosCount > 0
+          ? `Centro de Pendientes: ${pendingEducamosCount} cambio(s) pendiente(s) de Educamos`
+          : pendingImmediateCount > 0
+            ? 'Centro de Pendientes: hay avisos o alumnos por evaluar (Educamos al día)'
+            : 'Centro de Pendientes: todo lo inmediato está al día'
+      }
+      aria-label={
+        pendingEducamosCount > 0
+          ? `Centro de Pendientes (${pendingEducamosCount} pendientes de Educamos)`
+          : pendingImmediateCount > 0
+            ? 'Centro de Pendientes (hay avisos o alumnos por evaluar)'
+            : 'Centro de Pendientes (todo al día)'
+      }
+      className={`relative ${heightClass} shrink-0 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-bold transition-colors ${
+        showPendingView
+          ? 'bg-amber-600 border-amber-600 text-white shadow-2xs'
+          : pendingImmediateCount > 0
+            ? 'bg-amber-50 border-amber-300 hover:bg-amber-100 text-amber-900'
+            : 'bg-white border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 text-slate-700'
+      }`}
+    >
+      <ClipboardCheck
+        className={`w-4 h-4 shrink-0 ${
+          showPendingView
+            ? 'text-white'
+            : pendingImmediateCount > 0
+              ? 'text-amber-600'
+              : 'text-emerald-600'
+        }`}
+        aria-hidden="true"
+      />
+      {showFullLabel && <span className="hidden xl:inline">Pendientes</span>}
+      {pendingEducamosCount > 0 ? (
+        <span
+          className={`px-1.5 py-0.2 rounded-full text-[10.5px] font-extrabold tabular-nums ${
+            showPendingView ? 'bg-white/25 text-white' : 'bg-amber-600 text-white'
+          }`}
+        >
+          {pendingEducamosCount > 99 ? '99+' : pendingEducamosCount}
+        </span>
+      ) : (
+        <span
+          aria-hidden="true"
+          className={`w-2 h-2 rounded-full ${
+            showPendingView
+              ? 'bg-white/80'
+              : pendingImmediateCount > 0
+                ? 'bg-amber-500'
+                : 'bg-emerald-500'
+          }`}
+        />
+      )}
+    </button>
+  );
+
+  const renderRandomStudentButton = (sizeClass: string) => (
+    <button
+      type="button"
+      onClick={() => pickRandomStudent()}
+      disabled={!activeBook}
+      title="Elegir alumno al azar (sin repetir hasta completar la vuelta)"
+      aria-label="Alumno al azar"
+      data-random-student-btn="topbar"
+      className={`${sizeClass} shrink-0 rounded-xl border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 disabled:opacity-35 text-amber-600 flex items-center justify-center transition-colors`}
+    >
+      <Dices className="w-4 h-4 shrink-0" aria-hidden="true" />
+    </button>
   );
 
   const renderSyncButton = (sizeClass: string) => (
@@ -643,6 +810,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               aria-expanded={classMenuOpen}
               aria-controls="topbar-class-menu"
               onClick={() => {
+                setGlobalTabMenuOpen(false);
+                setMobileMoreOpen(false);
                 if (!classMenuOpen) updateMenuPosition();
                 setClassMenuOpen((v) => !v);
               }}
@@ -920,78 +1089,144 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right zone: Compact toolbar with overflow menu (Mobile & Tablet Portrait) OR Full icon toolbar (Tablet Landscape & Desktop) */}
+      {/* Right zone: Tablet compact toolbar (essential buttons + global tab dropdown + general menu), Mobile compact bar, OR Desktop full toolbar */}
       {isCompactToolbar ? (
         <div
           role="toolbar"
           aria-label="Acciones del cuaderno"
           className="shrink-0 flex items-center gap-1"
         >
-          {renderSearchButtons()}
+          {device.isTablet ? (
+            <>
+              {!isTemplateMode && (
+                <>
+                  <button
+                    ref={globalTabTriggerRef}
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={globalTabMenuOpen}
+                    data-global-tab-selector="tablet-dropdown"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      setClassMenuOpen(false);
+                      if (!globalTabMenuOpen) updateGlobalTabMenuPosition();
+                      setGlobalTabMenuOpen((v) => !v);
+                    }}
+                    title={`Pestaña global activa: ${activeGlobalTabDef.title}`}
+                    aria-label={`Pestaña activa general: ${activeGlobalTabDef.title}`}
+                    className={`h-10 px-2.5 shrink-0 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-colors ${
+                      globalTabMenuOpen
+                        ? 'bg-blue-50 border-blue-300 text-blue-800'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />
+                    <span className="whitespace-nowrap">{activeGlobalTabDef.shortLabel}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-slate-500 shrink-0 transition-transform ${
+                        globalTabMenuOpen ? 'rotate-180 text-blue-600' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {globalTabMenuOpen &&
+                    createPortal(
+                      <div
+                        ref={globalTabMenuRef}
+                        role="menu"
+                        aria-label="Selector global de pestaña"
+                        style={{ top: globalTabMenuPos.top, right: globalTabMenuPos.right }}
+                        className="fixed z-[80] w-56 rounded-2xl border border-slate-200 bg-white shadow-2xl p-1.5 text-sm font-medium text-slate-800 select-none"
+                      >
+                        <div className="px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                          <Layers className="w-3 h-3 text-blue-600 shrink-0" aria-hidden="true" />
+                          <span>Pestaña al cambiar de clase</span>
+                        </div>
+                        {FIXED_TABS.map((ft) => {
+                          const selected = globalTabKey === ft.key;
+                          return (
+                            <button
+                              key={ft.key}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              data-global-tab-option={ft.key}
+                              onClick={() => {
+                                selectGlobalTab(ft.key);
+                                setGlobalTabMenuOpen(false);
+                              }}
+                              className={`w-full min-h-[44px] px-2.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors ${
+                                selected
+                                  ? 'bg-blue-50 text-blue-900 font-bold'
+                                  : 'hover:bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-black/10 shrink-0"
+                                  style={{ backgroundColor: ft.defaultColor }}
+                                />
+                                <span className="truncate">{ft.title}</span>
+                              </span>
+                              {selected && (
+                                <Check className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>,
+                      document.body
+                    )}
+                </>
+              )}
+
+              {renderGlobalSearchButton(compactBtnSize)}
+              {renderCoverButton(compactBtnSize)}
+              {renderReportsButton(compactBtnSize)}
+              {renderPendingButton('h-10 px-2.5', false)}
+              {renderRandomStudentButton(compactBtnSize)}
+            </>
+          ) : (
+            <>
+              {renderSearchButtons()}
+              {renderPendingButton(`${compactBtnSize}`, false)}
+              <button
+                type="button"
+                onClick={undo}
+                disabled={!canUndo}
+                title="Deshacer último cambio de datos"
+                aria-label="Deshacer último cambio de datos"
+                data-data-undo-btn="topbar"
+                className={`${compactBtnSize} shrink-0 rounded-xl border border-slate-200 bg-white disabled:opacity-35 text-slate-700 flex items-center justify-center`}
+              >
+                <Undo2 className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </>
+          )}
 
           <button
+            ref={overflowBtnRef}
             type="button"
-            onClick={onTogglePendingView}
-            aria-label={
-              pendingEducamosCount > 0
-                ? `Pendientes de Educamos (${pendingEducamosCount})`
-                : pendingImmediateCount > 0
-                  ? 'Pendientes (hay avisos o alumnos por evaluar)'
-                  : 'Pendientes (todo al día)'
-            }
-            aria-pressed={showPendingView}
-            data-pending-btn="topbar-mobile"
-            className={`relative ${compactBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
-              showPendingView
-                ? 'bg-amber-600 border-amber-600 text-white'
-                : pendingImmediateCount > 0
-                  ? 'bg-amber-50 border-amber-300 text-amber-700'
-                  : 'border-slate-200 bg-white text-slate-700'
-            }`}
-          >
-            <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
-            {pendingEducamosCount > 0 && !showPendingView && (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-600 text-white text-[10px] font-extrabold flex items-center justify-center ring-2 ring-white tabular-nums">
-                {pendingEducamosCount > 99 ? '99+' : pendingEducamosCount}
-              </span>
-            )}
-            {pendingEducamosCount === 0 && pendingImmediateCount > 0 && !showPendingView && (
-              <span
-                aria-hidden="true"
-                className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={undo}
-            disabled={!canUndo}
-            title="Deshacer último cambio de datos"
-            aria-label="Deshacer último cambio de datos"
-            data-data-undo-btn="topbar"
-            className={`${compactBtnSize} shrink-0 rounded-xl border border-slate-200 bg-white disabled:opacity-35 text-slate-700 flex items-center justify-center`}
-          >
-            <Undo2 className="w-4 h-4" aria-hidden="true" />
-          </button>
-
-          {device.isTabletPortrait && renderSyncButton(compactBtnSize)}
-
-          <button
-            type="button"
-            onClick={() => setMobileMoreOpen((v) => !v)}
-            aria-label="Más opciones del cuaderno"
+            onClick={() => {
+              setGlobalTabMenuOpen(false);
+              setClassMenuOpen(false);
+              setMobileMoreOpen((v) => !v);
+            }}
+            aria-label={device.isTablet ? 'Menú general del cuaderno' : 'Más opciones del cuaderno'}
+            title={device.isTablet ? 'Menú general' : 'Más opciones'}
             aria-expanded={mobileMoreOpen}
             aria-haspopup="menu"
-            data-mobile-overflow-btn="true"
+            data-mobile-overflow-btn={!device.isTablet ? 'true' : undefined}
+            data-tablet-overflow-btn={device.isTablet ? 'true' : undefined}
             className={`relative ${compactBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
               mobileMoreOpen
                 ? 'bg-slate-100 border-slate-300 text-slate-900'
-                : 'border-slate-200 bg-white text-slate-700'
+                : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
             }`}
           >
             <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
-            {((device.isMobile && syncHasAlert) || pwaUpdate.updateAvailable) && (
+            {overflowHasAlert && (
               <span
                 aria-hidden="true"
                 className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
@@ -1010,77 +1245,149 @@ export const TopBar: React.FC<TopBarProps> = ({
               <div
                 ref={mobileMoreRef}
                 role="menu"
-                aria-label="Más acciones del cuaderno"
+                aria-label={device.isTablet ? 'Menú general del cuaderno' : 'Más acciones del cuaderno'}
                 style={{ top: 'calc(3.6rem + var(--safe-top))', right: 'max(0.75rem, var(--safe-right))' }}
-                className="fixed z-[80] w-64 rounded-2xl border border-slate-200 bg-white shadow-2xl py-1.5 text-sm font-medium text-slate-800"
+                className="fixed z-[80] w-68 max-h-[min(78vh,620px)] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl py-1.5 text-sm font-medium text-slate-800"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    onToggleCoverView();
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
-                >
-                  <LayoutDashboard className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
-                  <span>Portada del cuaderno</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    onToggleReportsView();
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
-                >
-                  <FileBarChart2 className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
-                  <span>Centro de Informes (PDF)</span>
-                </button>
-                <div className="my-1 border-t border-slate-100" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!canUndoAspect}
-                  data-aspect-undo-btn="topbar"
-                  onClick={() => {
-                    undoAspect();
-                    setMobileMoreOpen(false);
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
-                >
-                  <History className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
-                  <span>Deshacer aspecto</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!activeBook}
-                  data-random-student-btn="topbar-mobile"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    pickRandomStudent();
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
-                >
-                  <Dices className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
-                  <span>Alumno al azar</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!activeBook}
-                  data-random-group-btn="topbar-mobile"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    pickRandomGroup();
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
-                >
-                  <Users className="w-4 h-4 text-teal-600 shrink-0" aria-hidden="true" />
-                  <span>Grupo al azar</span>
-                </button>
+                {device.isTablet ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!activeBook}
+                      data-local-search-btn="menu"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        setLocalSearchOpen(true);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Search className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
+                        <span className="truncate">Buscar alumno en esta clase</span>
+                      </span>
+                      {hasLocalSearch && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700 shrink-0">
+                          Activo
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!canUndo}
+                      data-data-undo-btn="menu"
+                      onClick={() => {
+                        undo();
+                        setMobileMoreOpen(false);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <Undo2 className="w-4 h-4 text-slate-700 shrink-0" aria-hidden="true" />
+                      <span>Deshacer cambio de datos</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!canUndoAspect}
+                      data-aspect-undo-btn="topbar"
+                      onClick={() => {
+                        undoAspect();
+                        setMobileMoreOpen(false);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <History className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                      <span>Deshacer aspecto</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!activeBook}
+                      data-random-group-btn="menu"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        pickRandomGroup();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <Users className="w-4 h-4 text-teal-600 shrink-0" aria-hidden="true" />
+                      <span>Grupo al azar</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        onToggleCoverView();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                    >
+                      <LayoutDashboard className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                      <span>Portada del cuaderno</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        onToggleReportsView();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                    >
+                      <FileBarChart2 className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                      <span>Centro de Informes (PDF)</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!canUndoAspect}
+                      data-aspect-undo-btn="topbar"
+                      onClick={() => {
+                        undoAspect();
+                        setMobileMoreOpen(false);
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <History className="w-4 h-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                      <span>Deshacer aspecto</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!activeBook}
+                      data-random-student-btn="topbar-mobile"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        pickRandomStudent();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <Dices className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+                      <span>Alumno al azar</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!activeBook}
+                      data-random-group-btn="topbar-mobile"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        pickRandomGroup();
+                      }}
+                      className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 disabled:opacity-40 text-left"
+                    >
+                      <Users className="w-4 h-4 text-teal-600 shrink-0" aria-hidden="true" />
+                      <span>Grupo al azar</span>
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   role="menuitem"
@@ -1112,11 +1419,71 @@ export const TopBar: React.FC<TopBarProps> = ({
                     setMobileMoreOpen(false);
                     onOpenBackup();
                   }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                  className="w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 text-left"
                 >
-                  <HardDrive className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
-                  <span>Copia de seguridad</span>
+                  <span className="flex items-center gap-3">
+                    <HardDrive className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
+                    <span>Copia de seguridad</span>
+                  </span>
+                  {(autoBackup.status === 'ACTIVE' || autoBackup.status === 'SAVING') && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                  )}
+                  {backupNeedsAttention && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 shrink-0">
+                      Reactivar
+                    </span>
+                  )}
                 </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                {user && vaultStatus === 'UNLOCKED' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      void lockVault();
+                    }}
+                    className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-left"
+                  >
+                    <Lock className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
+                    <span>Bloquear cuaderno cifrado</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    onOpenAuth();
+                  }}
+                  className="w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 text-left"
+                >
+                  <span className="flex items-center gap-3">
+                    {!isOnline ? (
+                      <WifiOff className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+                    ) : user && isFirebaseConfigured ? (
+                      <Cloud className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <UserCheck className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Cuenta y sincronización</span>
+                  </span>
+                  {syncHasAlert ? (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                      {syncConflicts.length > 0
+                        ? `${syncConflicts.length} confl.`
+                        : !isOnline
+                          ? 'Offline'
+                          : 'Pendiente'}
+                    </span>
+                  ) : user && isFirebaseConfigured ? (
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                  ) : null}
+                </button>
+
                 {pwa.canPromptInstall && (
                   <button
                     type="button"
@@ -1146,33 +1513,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span>{pwaUpdate.updating ? 'Actualizando...' : 'Actualizar app'}</span>
                   </button>
                 )}
-                {device.isMobile && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMobileMoreOpen(false);
-                      onOpenAuth();
-                    }}
-                    className="w-full min-h-[44px] px-3.5 flex items-center justify-between gap-2 hover:bg-slate-50 text-left"
-                  >
-                    <span className="flex items-center gap-3">
-                      {!isOnline ? (
-                        <WifiOff className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
-                      ) : user && isFirebaseConfigured ? (
-                        <Cloud className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                      ) : (
-                        <UserCheck className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
-                      )}
-                      <span>Cuenta y sincronización</span>
-                    </span>
-                    {syncHasAlert && (
-                      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
-                        {syncConflicts.length > 0 ? `${syncConflicts.length}` : 'Offline'}
-                      </span>
-                    )}
-                  </button>
-                )}
+
                 <div className="my-1 border-t border-slate-100" />
                 <button
                   type="button"
@@ -1218,13 +1559,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                     data-global-tab-option={ft.key}
                     onClick={() => selectGlobalTab(ft.key)}
                     title={`${ft.title} — al cambiar de clase abrir directamente «${ft.title}»`}
-                    className={`${
-                      device.isTouch ? 'h-8 px-2' : 'h-7 px-2'
-                    } rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+                    className="h-7 px-2 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap text-slate-600 hover:text-slate-900 hover:bg-white/80"
+                    style={
                       selected
-                        ? 'bg-blue-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/80'
-                    }`}
+                        ? { backgroundColor: '#2563EB', color: '#FFFFFF' }
+                        : undefined
+                    }
                   >
                     {ft.shortLabel}
                   </button>
@@ -1241,99 +1581,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="w-px h-5 bg-slate-200 mx-0.5 shrink-0"
           />
 
-          <button
-            type="button"
-            onClick={onToggleCoverView}
-            aria-pressed={showCoverView}
-            data-cover-btn="topbar"
-            title="Portada del cuaderno: resumen de colegios, cursos, medias y competencias"
-            aria-label="Portada del cuaderno"
-            className={`${iconBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
-              showCoverView
-                ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
-                : 'border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-blue-600'
-            }`}
-          >
-            <LayoutDashboard className="w-4 h-4 shrink-0" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleReportsView}
-            aria-pressed={showReportsView}
-            data-reports-btn="topbar"
-            title="Centro de Informes configurables y exportación a PDF"
-            aria-label="Centro de Informes"
-            className={`${iconBtnSize} shrink-0 rounded-xl border flex items-center justify-center transition-colors ${
-              showReportsView
-                ? 'bg-indigo-600 border-indigo-600 text-white shadow-2xs'
-                : 'border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-indigo-600'
-            }`}
-          >
-            <FileBarChart2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onTogglePendingView}
-            aria-pressed={showPendingView}
-            data-pending-btn="topbar"
-            title={
-              pendingEducamosCount > 0
-                ? `Centro de Pendientes: ${pendingEducamosCount} cambio(s) pendiente(s) de Educamos`
-                : pendingImmediateCount > 0
-                  ? 'Centro de Pendientes: hay avisos o alumnos por evaluar (Educamos al día)'
-                  : 'Centro de Pendientes: todo lo inmediato está al día'
-            }
-            aria-label={
-              pendingEducamosCount > 0
-                ? `Centro de Pendientes (${pendingEducamosCount} pendientes de Educamos)`
-                : pendingImmediateCount > 0
-                  ? 'Centro de Pendientes (hay avisos o alumnos por evaluar)'
-                  : 'Centro de Pendientes (todo al día)'
-            }
-            className={`relative ${device.isTouch ? 'h-10 px-2.5' : 'h-8 px-2.5'} shrink-0 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-bold transition-colors ${
-              showPendingView
-                ? 'bg-amber-600 border-amber-600 text-white shadow-2xs'
-                : pendingImmediateCount > 0
-                  ? 'bg-amber-50 border-amber-300 hover:bg-amber-100 text-amber-900'
-                  : 'bg-white border-slate-200 hover:bg-emerald-50 hover:border-emerald-300 text-slate-700'
-            }`}
-          >
-            <ClipboardCheck
-              className={`w-4 h-4 shrink-0 ${
-                showPendingView
-                  ? 'text-white'
-                  : pendingImmediateCount > 0
-                    ? 'text-amber-600'
-                    : 'text-emerald-600'
-              }`}
-              aria-hidden="true"
-            />
-            <span className="hidden xl:inline">Pendientes</span>
-            {pendingEducamosCount > 0 ? (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[10.5px] font-extrabold tabular-nums ${
-                  showPendingView
-                    ? 'bg-white/25 text-white'
-                    : 'bg-amber-600 text-white'
-                }`}
-              >
-                {pendingEducamosCount > 99 ? '99+' : pendingEducamosCount}
-              </span>
-            ) : (
-              <span
-                aria-hidden="true"
-                className={`w-2 h-2 rounded-full ${
-                  showPendingView
-                    ? 'bg-white/80'
-                    : pendingImmediateCount > 0
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-500'
-                }`}
-              />
-            )}
-          </button>
+          {renderCoverButton(iconBtnSize)}
+          {renderReportsButton(iconBtnSize)}
+          {renderPendingButton('h-8 px-2.5', true)}
 
           <button
             type="button"
@@ -1359,17 +1609,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <History className="w-4 h-4 shrink-0" aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => pickRandomStudent()}
-            disabled={!activeBook}
-            title="Elegir alumno al azar (sin repetir hasta completar la vuelta)"
-            aria-label="Alumno al azar"
-            data-random-student-btn="topbar"
-            className={`${iconBtnSize} shrink-0 rounded-xl border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 disabled:opacity-35 text-amber-600 flex items-center justify-center transition-colors`}
-          >
-            <Dices className="w-4 h-4 shrink-0" aria-hidden="true" />
-          </button>
+          {renderRandomStudentButton(iconBtnSize)}
 
           <button
             type="button"
