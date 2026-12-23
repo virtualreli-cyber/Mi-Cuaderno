@@ -660,7 +660,7 @@ function isNPCell(comment?: string, grade?: number | null): boolean {
 function isParticipationColumn(col: ColumnEntity): boolean {
   if (col.type === 'TEXT') return false;
   const norm = normalizeTextForMatch(col.title);
-  if (/(participa|actitud|intervenci|interes|esfuerzo|positivos)/i.test(norm)) {
+  if (/(participa|actitud|convivencia|intervenci|interes|esfuerzo|positivos)/i.test(norm)) {
     return true;
   }
   return col.editorMode === 'COUNTER_POS' || col.editorMode === 'QUICK_COUNTER';
@@ -793,7 +793,10 @@ function buildFolderInstrumentTree(
   for (const st of activeStudents) {
     const val = computeFolderSummary(folder, directCols, st.id, book);
     if (val !== null && Number.isFinite(val)) {
-      const firstGradable = directCols.find((c) => c.type !== 'TEXT');
+      const firstGradable =
+        folder.summaryMode === 'BASE_MODULATOR'
+          ? null
+          : directCols.find((c) => c.type !== 'TEXT') ?? null;
       const norm = firstGradable ? normalizeGradeTo10(val, firstGradable) : val;
       if (norm !== null) folderGrades.push(norm);
     }
@@ -840,6 +843,8 @@ function buildFolderInstrumentTree(
   }
 
   const criteriaSet = new Set<string>();
+  const folderLomloeSummary = resolveColumnLomloeSummary(folder, curriculum, kcCatalog);
+  for (const code of folderLomloeSummary.criteriaCodes) criteriaSet.add(code);
   for (const ch of children) {
     for (const code of ch.lomloeCriteriaCodes) criteriaSet.add(code);
   }
@@ -970,6 +975,13 @@ export function computeClassAnalytics(
     for (const col of tab.columns ?? []) {
       if (!col.lomloeCriteriaIds?.length) continue;
       const summary = resolveColumnLomloeSummary(col, curriculum, kcCatalog);
+      for (const kc of summary.keyCompetences) {
+        kcColumnCounts.set(kc.id, (kcColumnCounts.get(kc.id) ?? 0) + 1);
+      }
+    }
+    for (const folder of tab.folders ?? []) {
+      if (!folder.lomloeCriteriaIds?.length) continue;
+      const summary = resolveColumnLomloeSummary(folder, curriculum, kcCatalog);
       for (const kc of summary.keyCompetences) {
         kcColumnCounts.set(kc.id, (kcColumnCounts.get(kc.id) ?? 0) + 1);
       }

@@ -9,7 +9,7 @@ import { compareLomloeCodes } from '../../engine/lomloe';
 import { LomloeCompetenceBadge } from './LomloeCompetenceBadge';
 
 interface LomloeCriteriaPickerPopoverProps {
-  column: ColumnEntity;
+  column: Pick<ColumnEntity, 'title' | 'lomloeCriteriaIds'>;
   curriculum: LomloeCurriculum | null;
   keyCompetences: LomloeKeyCompetenceDef[];
   anchorRect: { top: number; left: number; width: number; bottom: number };

@@ -399,7 +399,35 @@ function mergeTab(
     baseFoldersData,
     localFoldersData,
     remoteFoldersData,
-    preferLocal
+    preferLocal,
+    (baseFolder, localFolder, remoteFolder) => {
+      const chosen = preferLocal ? localFolder : remoteFolder;
+      const baseCriteria = baseFolder?.lomloeCriteriaIds ?? [];
+      const localCriteria = localFolder.lomloeCriteriaIds ?? [];
+      const remoteCriteria = remoteFolder.lomloeCriteriaIds ?? [];
+      let mergedCriteria = chosen.lomloeCriteriaIds;
+      if (baseFolder) {
+        const localChangedCrit = !sameValue(localCriteria, baseCriteria);
+        const remoteChangedCrit = !sameValue(remoteCriteria, baseCriteria);
+        if (localChangedCrit && !remoteChangedCrit) {
+          mergedCriteria = localFolder.lomloeCriteriaIds;
+        } else if (!localChangedCrit && remoteChangedCrit) {
+          mergedCriteria = remoteFolder.lomloeCriteriaIds;
+        }
+      } else if (
+        (!mergedCriteria || mergedCriteria.length === 0) &&
+        (localCriteria.length > 0 || remoteCriteria.length > 0)
+      ) {
+        mergedCriteria =
+          localCriteria.length > 0 ? localFolder.lomloeCriteriaIds : remoteFolder.lomloeCriteriaIds;
+      }
+      if (mergedCriteria !== undefined) {
+        return { ...chosen, lomloeCriteriaIds: mergedCriteria };
+      }
+      const next = { ...chosen };
+      delete next.lomloeCriteriaIds;
+      return next;
+    }
   );
   const restoredFolders = folderMerge.items.map((f) => {
     const localF = localFolderMap.get(f.id);

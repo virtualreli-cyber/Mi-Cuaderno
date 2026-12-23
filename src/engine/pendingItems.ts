@@ -731,10 +731,24 @@ export function collectPendingItems(
         }
 
         // 5. Planning: Missing LOMLOE criteria on graded task columns
+        // (skip if the column's containing folder or an ancestor folder already defines LOMLOE criteria)
+        const hasAncestorFolderLomloe = (() => {
+          let curFid = col.folderId ?? null;
+          const seen = new Set<string>();
+          while (curFid && !seen.has(curFid)) {
+            seen.add(curFid);
+            const f = (tab.folders ?? []).find((item) => item.id === curFid);
+            if (!f) break;
+            if (f.lomloeCriteriaIds && f.lomloeCriteriaIds.length > 0) return true;
+            curFid = f.parentFolderId ?? null;
+          }
+          return false;
+        })();
         if (
           curriculum &&
           isGradableTaskColumn(col) &&
           gradedCount > 0 &&
+          !hasAncestorFolderLomloe &&
           (!col.lomloeCriteriaIds || col.lomloeCriteriaIds.length === 0)
         ) {
           missingLomloe.push({

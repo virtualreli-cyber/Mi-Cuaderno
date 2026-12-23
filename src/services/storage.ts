@@ -15,6 +15,7 @@ import {
   applyReligiones3EsoMigration,
   applyReligiones3EsoV7RubricUpdate,
 } from '../data/religiones3EsoPreset';
+import { applyEsoEval23RestructureV8 } from '../data/esoEval23Restructure';
 import {
   ensureFixedTabsForBook,
   isFixedTabKey,
@@ -316,9 +317,15 @@ function hydrateBook(
             orderIndex: typeof f.orderIndex === 'number' ? f.orderIndex : fIdx,
             isCollapsed: Boolean(f.isCollapsed),
             summaryMode: f.summaryMode ?? 'ARITHMETIC_MEAN',
+            ...(typeof f.baseScore === 'number' && Number.isFinite(f.baseScore)
+              ? { baseScore: f.baseScore }
+              : {}),
             ignoreEmpty: f.ignoreEmpty ?? true,
             columnWeights: f.columnWeights ?? undefined,
             colorMode: f.colorMode ?? undefined,
+            ...(f.lomloeCriteriaIds && toArray<string>(f.lomloeCriteriaIds).length > 0
+              ? { lomloeCriteriaIds: toArray<string>(f.lomloeCriteriaIds) }
+              : {}),
             summaryRowOverrides: f.summaryRowOverrides ?? undefined,
             groupSummaryRowOverrides: f.groupSummaryRowOverrides ?? undefined,
           };
@@ -479,6 +486,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const shouldSyncCatalogLomloe = rawVersion < 5;
   const shouldProvisionReligiones3Eso = rawVersion < 6;
   const shouldUpdateReligiones3EsoV7 = rawVersion < 7;
+  const shouldRestructureEsoEval23V8 = rawVersion < 8;
   let classes = rawClasses.map((c) =>
     hydrateBook(
       c,
@@ -504,6 +512,15 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     const migratedV7 = applyReligiones3EsoV7RubricUpdate(rubrics, classes);
     rubrics = migratedV7.rubrics;
     classes = migratedV7.classes;
+  }
+  if (shouldRestructureEsoEval23V8) {
+    classes = applyEsoEval23RestructureV8(
+      rubrics,
+      classes,
+      typeof raw.settings?.defaultColumnWidth === 'number'
+        ? raw.settings.defaultColumnWidth
+        : 108
+    );
   }
   const templates = toArray<ClassBook>(raw.templates).map((t) =>
     hydrateBook(t, rubrics, true, false, shouldRecalcRubrics, false)
@@ -534,7 +551,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     settings: (raw.settings ?? {}) as GradebookWorkspace['settings'],
   });
   return {
-    version: Math.max(rawVersion, 7),
+    version: Math.max(rawVersion, 8),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',

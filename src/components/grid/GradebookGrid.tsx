@@ -371,6 +371,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     deleteFolder,
     toggleFolderCollapse,
     setColumnLomloeCriteria,
+    setFolderLomloeCriteria,
     setColumnEducamosStatus,
     markCellEducamosUpdated,
     addSummaryRow,
@@ -532,10 +533,19 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
   const [dragStudentId, setDragStudentId] = useState<string | null>(null);
   const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
   const dragAutoScrollRafRef = useRef<number | null>(null);
-  const [lomloePicker, setLomloePicker] = useState<{
-    colId: string;
-    rect: { top: number; left: number; width: number; bottom: number };
-  } | null>(null);
+  const [lomloePicker, setLomloePicker] = useState<
+    | {
+        kind: 'COL';
+        colId: string;
+        rect: { top: number; left: number; width: number; bottom: number };
+      }
+    | {
+        kind: 'FOLDER';
+        folderId: string;
+        rect: { top: number; left: number; width: number; bottom: number };
+      }
+    | null
+  >(null);
   const [educamosMenu, setEducamosMenu] = useState<{
     colId: string;
     rect: { top: number; bottom: number; left: number; right: number };
@@ -2657,6 +2667,16 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     [activeBook, activeTab?.isLocked, setCellData]
   );
 
+  const setQuickStampGrade = useCallback(
+    (studentId: string, col: ColumnEntity, rawValue: number) => {
+      if (!activeBook || activeTab?.isLocked || col.isLocked || col.type !== 'NUMERIC') return;
+      const existing = activeBook.cells[cellKey(studentId, col.id)];
+      const clamped = clampGradeForColumn(rawValue, col);
+      setCellData(studentId, col.id, clamped, existing?.comment ?? '');
+    },
+    [activeBook, activeTab?.isLocked, setCellData]
+  );
+
   const copySelectionToClipboard = useCallback(() => {
     if (selectedColumnTarget) {
       return copyColumnAlphabetical(selectedColumnTarget);
@@ -3818,8 +3838,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
       if (slot.kind === 'FOLDER_SUMMARY') {
         if (!slot.isOpen) {
           const fldW = slot.folder.width ?? 68;
-          const bonusH = showLomloeBar ? baseLomloeRowH : 0;
-          const availH = Math.max(18, workspace.settings.headerHeight + bonusH - 44);
+          const availH = Math.max(18, workspace.settings.headerHeight - 44);
           const fit = computeHorizontalHeaderLayout({
             title: slot.folder.title,
             availableWidthPx: Math.max(20, fldW - 12),
@@ -3829,7 +3848,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             measureText: measureHeaderTitleText,
           });
           if (fit.requiredTextHeightPx > availH) {
-            needed = Math.max(needed, fit.requiredTextHeightPx + 44 - bonusH);
+            needed = Math.max(needed, fit.requiredTextHeightPx + 44);
           }
         }
       } else if (slot.kind === 'COL') {
@@ -4926,9 +4945,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         selectedColumnTarget?.kind === 'FOLDER' &&
         selectedColumnTarget.folder.id === folder.id;
       const extraCanopyRows = Math.max(0, canopyRowCount - depth);
-      const fldH = extraCanopyRows * canopyH + headerH + (showLomloeBar ? lomloeRowH : 0);
-      const unzoomedFldSummaryH =
-        extraCanopyRows * baseCanopyH + baseHeaderH + (showLomloeBar ? baseLomloeRowH : 0);
+      const fldH = extraCanopyRows * canopyH + headerH;
+      const unzoomedFldSummaryH = extraCanopyRows * baseCanopyH + baseHeaderH;
       const fldTitleLayout = !isOpen
         ? computeHorizontalHeaderLayout({
             title: folder.title,
@@ -4939,8 +4957,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             measureText: measureHeaderTitleText,
           })
         : null;
-      const fldRowSpan =
-        extraCanopyRows + (hasExpandedChildRubric ? 2 : 1) + (showLomloeBar ? 1 : 0);
+      const fldRowSpan = extraCanopyRows + (hasExpandedChildRubric ? 2 : 1);
 
       return (
         <th
@@ -6385,9 +6402,122 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           {showLomloeBar && activeCurriculum && (
             <tr data-lomloe-row="true">
               {displaySlots.map((slot) => {
-                if (slot.kind === 'FOLDER_SUMMARY' || slot.kind === 'RUBRIC_CRITERION') {
-                  // Covered seamlessly by FOLDER_SUMMARY / RUBRIC_CRITERION rowSpan={2}
+                if (slot.kind === 'RUBRIC_CRITERION') {
+                  // Covered seamlessly by RUBRIC_CRITERION rowSpan={2}
                   return null;
+                }
+                if (slot.kind === 'FOLDER_SUMMARY') {
+                  const { folder } = slot;
+                  const summary = resolveColumnLomloeSummary(
+                    folder,
+                    activeCurriculum,
+                    keyCompetencesCatalog
+                  );
+                  const isPickerOpen =
+                    lomloePicker?.kind === 'FOLDER' && lomloePicker.folderId === folder.id;
+                  const badgePx = Math.max(12, Math.round(16 * gridZoom));
+                  const codesText = summary.criteriaCodes.join(' ');
+                  const ceNumsText = summary.specificNumbers.join(' ');
+                  const isFldSelected =
+                    selectedColumnTarget?.kind === 'FOLDER' &&
+                    selectedColumnTarget.folder.id === folder.id;
+
+                  return (
+                    <th
+                      key={`lomloe-fld-${folder.id}`}
+                      data-lomloe-folder-cell={folder.id}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        if (justResizedRef.current) return;
+                        e.stopPropagation();
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setLomloePicker((prev) =>
+                          prev?.kind === 'FOLDER' && prev.folderId === folder.id
+                            ? null
+                            : {
+                                kind: 'FOLDER',
+                                folderId: folder.id,
+                                rect: {
+                                  top: r.top,
+                                  left: r.left,
+                                  width: r.width,
+                                  bottom: r.bottom,
+                                },
+                              }
+                        );
+                      }}
+                      onContextMenu={(e) => {
+                        if (justResizedRef.current) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const r = e.currentTarget.getBoundingClientRect();
+                        setLomloePicker({
+                          kind: 'FOLDER',
+                          folderId: folder.id,
+                          rect: {
+                            top: r.top,
+                            left: r.left,
+                            width: r.width,
+                            bottom: r.bottom,
+                          },
+                        });
+                      }}
+                      style={{
+                        height: lomloeRowH,
+                        maxHeight: lomloeRowH,
+                        backgroundColor: isPickerOpen
+                          ? '#eef2ff'
+                          : blendWithWhite(folder.color, 0.72),
+                      }}
+                      title={
+                        summary.criteria.length > 0
+                          ? `Carpeta "${folder.title}"\n` +
+                            summary.criteria
+                              .map((cr) => `${cr.code}: ${cr.description}`)
+                              .join('\n')
+                          : `Conectar criterios LOMLOE a la carpeta "${folder.title}"`
+                      }
+                      className={`border-r border-b border-t-0 border-slate-300 px-1 py-1 align-middle text-center cursor-pointer relative group transition-colors hover:bg-indigo-50/70 ${
+                        isPickerOpen
+                          ? 'ring-2 ring-inset ring-indigo-500'
+                          : isFldSelected
+                            ? 'col-cell-tint'
+                            : ''
+                      }`}
+                    >
+                      {summary.criteria.length === 0 ? (
+                        <div className="h-full w-full flex items-center justify-center">
+                          <span className="opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 rounded-md bg-white/90 border border-indigo-200 text-indigo-700 font-semibold text-[0.72em] leading-none shadow-2xs">
+                            + Criterios
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="h-full w-full flex flex-col items-center justify-center gap-0.5 overflow-hidden leading-none">
+                          <div
+                            style={{ fontSize: `${Math.max(8, Math.round(9.5 * gridZoom))}px` }}
+                            className="font-medium text-slate-600 truncate max-w-full tracking-tight"
+                          >
+                            {codesText}
+                          </div>
+                          <div
+                            style={{ fontSize: `${Math.max(10, Math.round(11.5 * gridZoom))}px` }}
+                            className="font-extrabold text-slate-900 tracking-wider leading-tight"
+                          >
+                            {ceNumsText}
+                          </div>
+                          <div className="flex flex-wrap items-center justify-center gap-0.5 max-w-full overflow-hidden pt-0.5">
+                            {summary.keyCompetences.map((kc) => (
+                              <LomloeCompetenceBadge
+                                key={kc.id}
+                                competence={kc}
+                                sizePx={badgePx}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </th>
+                  );
                 }
                 const { col } = slot;
                 if (col.type === 'TEXT') {
@@ -6412,7 +6542,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                   activeCurriculum,
                   keyCompetencesCatalog
                 );
-                const isPickerOpen = lomloePicker?.colId === col.id;
+                const isPickerOpen =
+                  lomloePicker?.kind === 'COL' && lomloePicker.colId === col.id;
                 const badgePx = Math.max(12, Math.round(16 * gridZoom));
                 const codesText = summary.criteriaCodes.join(' ');
                 const ceNumsText = summary.specificNumbers.join(' ');
@@ -6427,9 +6558,10 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       e.stopPropagation();
                       const r = e.currentTarget.getBoundingClientRect();
                       setLomloePicker((prev) =>
-                        prev?.colId === col.id
+                        prev?.kind === 'COL' && prev.colId === col.id
                           ? null
                           : {
+                              kind: 'COL',
                               colId: col.id,
                               rect: {
                                 top: r.top,
@@ -6446,6 +6578,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                       e.stopPropagation();
                       const r = e.currentTarget.getBoundingClientRect();
                       setLomloePicker({
+                        kind: 'COL',
                         colId: col.id,
                         rect: {
                           top: r.top,
@@ -7989,7 +8122,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                           stepCellByDelta(student.id, col, counterStepVal);
                         } else if (editorMode === 'COUNTER_NEG') {
                           stepCellByDelta(student.id, col, -counterStepVal);
-                        } else if (editorMode === 'QUICK_COUNTER') {
+                        } else if (editorMode === 'QUICK_COUNTER' || editorMode === 'QUICK_STAMP') {
                           if (!activeTab?.isLocked && !col.isLocked) {
                             setQuickCounterColumnId(col.id);
                           }
@@ -9050,6 +9183,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
           }}
         >
           {quickCounterPopup.rows.map(({ student, top, height }) => {
+            const isQuickStamp = quickCounterPopup.col.editorMode === 'QUICK_STAMP';
             const stepVal =
               typeof quickCounterPopup.col.counterStep === 'number' &&
               quickCounterPopup.col.counterStep > 0
@@ -9065,6 +9199,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             const pillTop = Math.round(top + (height - pillH) / 2);
             const btnSize = device.isTouch ? Math.max(32, pillH - 4) : Math.max(22, pillH - 4);
             const btnH = device.isTouch ? Math.max(30, pillH - 6) : Math.max(20, pillH - 6);
+            const curVal = activeBook.cells[cellKey(student.id, quickCounterPopup.col.id)]?.grade ?? null;
 
             return (
               <div
@@ -9080,36 +9215,80 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 onClick={(e) => e.stopPropagation()}
                 className="flex items-center gap-1 px-1 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-300 shadow-lg"
               >
-                <button
-                  type="button"
-                  data-quick-counter-btn="minus"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectSingleCell(student.id, quickCounterPopup.col.id);
-                    stepCellByDelta(student.id, quickCounterPopup.col, -stepVal);
-                  }}
-                  title={`Restar ${stepVal} a ${dName}`}
-                  aria-label={`Restar ${stepVal} a ${dName}`}
-                  style={{ width: btnSize, height: btnH }}
-                  className="rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 border border-rose-200 text-rose-700 flex items-center justify-center shadow-2xs transition-all"
-                >
-                  <Minus className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  data-quick-counter-btn="plus"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    selectSingleCell(student.id, quickCounterPopup.col.id);
-                    stepCellByDelta(student.id, quickCounterPopup.col, stepVal);
-                  }}
-                  title={`Sumar ${stepVal} a ${dName}`}
-                  aria-label={`Sumar ${stepVal} a ${dName}`}
-                  style={{ width: btnSize, height: btnH }}
-                  className="rounded-lg bg-emerald-50 hover:bg-emerald-100 active:scale-95 border border-emerald-200 text-emerald-700 flex items-center justify-center shadow-2xs transition-all"
-                >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+                {isQuickStamp ? (
+                  ([
+                    {
+                      val: 10,
+                      activeCls: 'bg-emerald-600 text-white border-emerald-600',
+                      idleCls: 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200',
+                    },
+                    {
+                      val: 5,
+                      activeCls: 'bg-amber-500 text-white border-amber-500',
+                      idleCls: 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200',
+                    },
+                    {
+                      val: 0,
+                      activeCls: 'bg-rose-600 text-white border-rose-600',
+                      idleCls: 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200',
+                    },
+                  ] as const).map((opt) => {
+                    const isActive = curVal === opt.val;
+                    return (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        data-quick-stamp-btn={opt.val}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selectSingleCell(student.id, quickCounterPopup.col.id);
+                          setQuickStampGrade(student.id, quickCounterPopup.col, opt.val);
+                        }}
+                        title={`Poner ${opt.val} a ${dName}`}
+                        aria-label={`Poner ${opt.val} a ${dName}`}
+                        style={{ minWidth: btnSize + 4, height: btnH }}
+                        className={`px-1.5 rounded-lg border font-bold text-[11px] tabular-nums active:scale-95 flex items-center justify-center shadow-2xs transition-all ${
+                          isActive ? opt.activeCls : opt.idleCls
+                        }`}
+                      >
+                        {opt.val}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      data-quick-counter-btn="minus"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectSingleCell(student.id, quickCounterPopup.col.id);
+                        stepCellByDelta(student.id, quickCounterPopup.col, -stepVal);
+                      }}
+                      title={`Restar ${stepVal} a ${dName}`}
+                      aria-label={`Restar ${stepVal} a ${dName}`}
+                      style={{ width: btnSize, height: btnH }}
+                      className="rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 border border-rose-200 text-rose-700 flex items-center justify-center shadow-2xs transition-all"
+                    >
+                      <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-quick-counter-btn="plus"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectSingleCell(student.id, quickCounterPopup.col.id);
+                        stepCellByDelta(student.id, quickCounterPopup.col, stepVal);
+                      }}
+                      title={`Sumar ${stepVal} a ${dName}`}
+                      aria-label={`Sumar ${stepVal} a ${dName}`}
+                      style={{ width: btnSize, height: btnH }}
+                      className="rounded-lg bg-emerald-50 hover:bg-emerald-100 active:scale-95 border border-emerald-200 text-emerald-700 flex items-center justify-center shadow-2xs transition-all"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
               </div>
             );
           })}
@@ -10839,6 +11018,25 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 </button>
               )}
 
+              {col.type === 'NUMERIC' && edMode === 'QUICK_STAMP' && !col.isLocked && !activeTab.isLocked && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {([
+                    { val: 10, cls: 'bg-emerald-50 border-emerald-200 text-emerald-800' },
+                    { val: 5, cls: 'bg-amber-50 border-amber-200 text-amber-800' },
+                    { val: 0, cls: 'bg-rose-50 border-rose-200 text-rose-800' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => setQuickStampGrade(st.id, col, opt.val)}
+                      className={`min-h-[38px] min-w-[38px] px-2 rounded-xl border font-bold tabular-nums shrink-0 ${opt.cls}`}
+                    >
+                      {opt.val}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {commentTxt && (
                 <button
                   type="button"
@@ -12069,8 +12267,25 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
         />
       )}
 
-      {/* iDoceo-style LOMLOE Criteria Picker Popover */}
+      {/* iDoceo-style LOMLOE Criteria Picker Popover (Columns & Folders) */}
       {lomloePicker && (() => {
+        if (lomloePicker.kind === 'FOLDER') {
+          const targetFolder = activeTab.folders.find((f) => f.id === lomloePicker.folderId);
+          if (!targetFolder) return null;
+          return (
+            <LomloeCriteriaPickerPopover
+              column={targetFolder}
+              curriculum={activeCurriculum}
+              keyCompetences={keyCompetencesCatalog}
+              anchorRect={lomloePicker.rect}
+              clipboardCriteriaIds={copiedLomloeCriteria}
+              onChangeCriteria={(ids) => setFolderLomloeCriteria(activeTab.id, targetFolder.id, ids)}
+              onCopyCriteria={(ids) => setCopiedLomloeCriteria([...ids])}
+              onOpenLomloeManager={() => onOpenLomloeManager?.()}
+              onClose={() => setLomloePicker(null)}
+            />
+          );
+        }
         const targetCol = activeTab.columns.find((c) => c.id === lomloePicker.colId);
         if (!targetCol) return null;
         return (

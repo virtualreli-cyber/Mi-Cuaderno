@@ -1,0 +1,481 @@
+import { describe, expect, it } from 'vitest';
+import {
+  applyEsoEval23RestructureV8,
+  ESO_CONVIVENCIA_BASE_SCORE,
+  ESO_CONVIVENCIA_LOMLOE_CRITERIA,
+  ESO_EVAL_WEIGHTS,
+  ESO_LIBRETA_LOMLOE_CRITERIA,
+} from '../../data/esoEval23Restructure';
+import { DEFAULT_LOMLOE_KEY_COMPETENCES, DEFAULT_LOMLOE_RELIGION_CURRICULA } from '../../data/lomloeReligion';
+import { hydrateWorkspace } from '../../services/storage';
+import {
+  cellKey,
+  type ClassBook,
+  type GradebookWorkspace,
+  type RubricEntity,
+} from '../../types/gradebook';
+import { findFixedTabInBook } from '../fixedTabs';
+import { computeFolderSummary, recalculateBook } from '../gradeMath';
+import { computeStudentLomloeStats, resolveBookCurriculum } from '../lomloe';
+import { collectPendingItems } from '../pendingItems';
+import { mergeWorkspaces3Way } from '../syncEngine';
+
+const EXISTING_LIBRETA_RUBRIC: RubricEntity = {
+  id: 'rub-libreta-oficial',
+  title: 'Rúbrica de Libreta',
+  description: 'Rúbrica existente en el cuaderno',
+  minScore: 0,
+  maxScore: 10,
+  decimals: 2,
+  levels: [
+    { id: 'l-100', title: 'Excelente', percentage: 100, color: '#DCFCE7' },
+    { id: 'l-50', title: 'Suficiente', percentage: 50, color: '#FEF9C3' },
+    { id: 'l-0', title: 'Insuficiente', percentage: 0, color: '#FFE4E6' },
+  ],
+  criteria: [{ id: 'c-1', title: 'Orden y tareas', weight: 100 }],
+  descriptors: {},
+};
+
+function makeBook(overrides: Partial<ClassBook>): ClassBook {
+  return {
+    id: 'cls-base',
+    name: '2º ESO A · Manises',
+    subject: 'Religión Católica',
+    year: '2026-2027',
+    color: '#93C5FD',
+    passThreshold: 5,
+    sortMode: 'LAST_ASC',
+    students: [
+      { id: 'st-1', firstName: 'Ana', lastName: 'García', tags: [], orderIndex: 0 },
+      { id: 'st-2', firstName: 'Luis', lastName: 'Pérez', tags: [], orderIndex: 1 },
+    ],
+    tabs: [],
+    cells: {},
+    ...overrides,
+  };
+}
+
+describe('Reestructuración ESO 2ª y 3ª Evaluación (v8) + Convivencia BASE_MODULATOR + LOMLOE en carpetas', () => {
+  it('computes Convivencia BASE_MODULATOR (base 8) accurately across all stamp and ±0.5 cases', () => {
+    const raw: Partial<GradebookWorkspace> = {
+      version: 7,
+      rubrics: [EXISTING_LIBRETA_RUBRIC],
+      classes: [makeBook({ id: 'cls-2a', name: '2º ESO A' })],
+    };
+
+    const ws = hydrateWorkspace(raw)!;
+    const book = ws.classes[0];
+    const eval2 = findFixedTabInBook(book, 'EVAL_2')!;
+    const eval3 = findFixedTabInBook(book, 'EVAL_3')!;
+
+    const convFolder = eval2.folders.find((f) => f.title === 'Convivencia')!;
+    const visado1 = eval2.columns.find((c) => c.folderId === convFolder.id && c.editorMode === 'QUICK_STAMP')!;
+    const ajustes = eval2.columns.find((c) => c.folderId === convFolder.id && c.editorMode === 'QUICK_COUNTER')!;
+    const notaEv2 = eval2.columns.find((c) => c.type === 'AVERAGE')!;
+
+    expect(convFolder.summaryMode).toBe('BASE_MODULATOR');
+    expect(convFolder.baseScore).toBe(ESO_CONVIVENCIA_BASE_SCORE);
+    expect(visado1.editorMode).toBe('QUICK_STAMP');
+    expect(ajustes.editorMode).toBe('QUICK_COUNTER');
+    expect(ajustes.counterStep).toBe(0.5);
+
+    // 1. Completely empty -> null (so 3ª Ev. never shows phantom 8.00 before starting)
+    const convChildren = eval2.columns.filter((c) => c.folderId === convFolder.id);
+    expect(computeFolderSummary(convFolder, convChildren, 'st-1', book)).toBeNull();
+    const conv3 = eval3.folders.find((f) => f.title === 'Convivencia')!;
+    const conv3Children = eval3.columns.filter((c) => c.folderId === conv3.id);
+    expect(computeFolderSummary(conv3, conv3Children, 'st-1', book)).toBeNull();
+
+    // Add a second Visado column to test multi-session averages
+    const visado2 = { ...visado1, id: 'col-visado-2', title: 'Visado 2', orderIndex: 2 };
+    eval2.columns.push(visado2);
+    const allConvChildren = eval2.columns.filter((c) => c.folderId === convFolder.id);
+
+    // 2. All 10s keep base 8.00
+    book.cells[cellKey('st-1', visado1.id)] = { grade: 10, comment: '' };
+    book.cells[cellKey('st-1', visado2.id)] = { grade: 10, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(8);
+
+    // 3. Lower stamp drops base proportionally: (10 + 5)/2 = 7.5 -> 8 * 0.75 = 6.00
+    book.cells[cellKey('st-1', visado2.id)] = { grade: 5, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(6);
+
+    // 4. Zero stamp: (10 + 0)/2 = 5 -> 8 * 0.5 = 4.00
+    book.cells[cellKey('st-1', visado2.id)] = { grade: 0, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(4);
+
+    // 5. Plus modulator +0.5 / +1.5 / clamping at 10
+    book.cells[cellKey('st-1', visado2.id)] = { grade: 10, comment: '' };
+    book.cells[cellKey('st-1', ajustes.id)] = { grade: 0.5, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(8.5);
+    book.cells[cellKey('st-1', ajustes.id)] = { grade: 3, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(10);
+
+    // 6. Minus modulator and clamping at 0
+    book.cells[cellKey('st-1', ajustes.id)] = { grade: -1.5, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(6.5);
+    book.cells[cellKey('st-1', ajustes.id)] = { grade: -9, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-1', book)).toBe(0);
+
+    // 7. Modulator alone without any visado yet starts from base 8
+    book.cells[cellKey('st-2', ajustes.id)] = { grade: -0.5, comment: '' };
+    expect(computeFolderSummary(convFolder, allConvChildren, 'st-2', book)).toBe(7.5);
+
+    // 8. Feeds into Nota 2.ª Ev. on 0–10 scale (25/20/15/40 weights)
+    const libretaCol = eval2.columns.find((c) => c.title === 'Libreta')!;
+    const trabajoCol = eval2.columns.find((c) => c.title === 'Trabajo 1')!;
+    const examenCol = eval2.columns.find((c) => c.title === 'Examen')!;
+    book.cells[cellKey('st-1', libretaCol.id)] = { grade: 8, comment: '' };
+    book.cells[cellKey('st-1', trabajoCol.id)] = { grade: 10, comment: '' };
+    book.cells[cellKey('st-1', visado1.id)] = { grade: 10, comment: '' };
+    book.cells[cellKey('st-1', visado2.id)] = { grade: 10, comment: '' };
+    book.cells[cellKey('st-1', ajustes.id)] = { grade: 0, comment: '' }; // Convivencia = 8.00
+    book.cells[cellKey('st-1', examenCol.id)] = { grade: 6, comment: '' };
+    const recalc = recalculateBook(book, ws.rubrics);
+    // 8*0.25 (2.0) + 10*0.20 (2.0) + 8*0.15 (1.2) + 6*0.40 (2.4) = 7.60
+    expect(recalc.cells[cellKey('st-1', notaEv2.id)]?.grade).toBe(7.6);
+  });
+
+  it('restructures ONLY 2ª & 3ª Ev. of ESO, leaves 1ª Ev. and 1º BAC untouched, preserves graded/scheduled tasks and reuses existing Libreta rubric', () => {
+    const raw: Partial<GradebookWorkspace> = {
+      version: 7,
+      rubrics: [EXISTING_LIBRETA_RUBRIC],
+      classes: [
+        makeBook({
+          id: 'cls-1eso',
+          name: '1º ESO A · Manises',
+          tabs: [
+            {
+              id: 'tab-1-gen',
+              fixedKey: 'GENERAL',
+              title: 'General',
+              color: '#E2E8F0',
+              orderIndex: 0,
+              folders: [],
+              columns: [
+                {
+                  id: 'col-final-global',
+                  folderId: null,
+                  title: 'Media Curso',
+                  color: '#E2E8F0',
+                  width: 108,
+                  orderIndex: 0,
+                  type: 'AVERAGE',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                  averageConfig: {
+                    sourceColumnIds: ['col-nota-ev1', 'col-nota-ev2-existing'],
+                    weights: { 'col-nota-ev1': 50, 'col-nota-ev2-existing': 50 },
+                    ignoreEmpty: true,
+                  },
+                },
+              ],
+            },
+            {
+              id: 'tab-1-ev1',
+              fixedKey: 'EVAL_1',
+              title: '1.ª Evaluación',
+              color: '#DCFCE7',
+              orderIndex: 1,
+              folders: [],
+              columns: [
+                {
+                  id: 'col-ev1-libreta',
+                  folderId: null,
+                  title: 'Libreta',
+                  color: '#FFFFFF',
+                  width: 108,
+                  orderIndex: 0,
+                  type: 'RUBRIC',
+                  rubricId: EXISTING_LIBRETA_RUBRIC.id,
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                },
+                {
+                  id: 'col-nota-ev1',
+                  folderId: null,
+                  title: 'Nota 1.ª Ev.',
+                  color: '#DCFCE7',
+                  width: 108,
+                  orderIndex: 1,
+                  type: 'AVERAGE',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                  averageConfig: {
+                    sourceColumnIds: ['col-ev1-libreta'],
+                    weights: { 'col-ev1-libreta': 100 },
+                    ignoreEmpty: true,
+                  },
+                },
+              ],
+            },
+            {
+              id: 'tab-1-ev2',
+              fixedKey: 'EVAL_2',
+              title: '2.ª Evaluación',
+              color: '#FEF9C3',
+              orderIndex: 2,
+              folders: [
+                {
+                  id: 'fld-old-empty-prueba',
+                  title: 'Actitud',
+                  color: '#FEF3C7',
+                  orderIndex: 0,
+                  isCollapsed: false,
+                  summaryMode: 'ARITHMETIC_MEAN',
+                  ignoreEmpty: true,
+                },
+              ],
+              columns: [
+                // Empty test placeholder -> should be replaced cleanly
+                {
+                  id: 'col-old-placeholder',
+                  folderId: 'fld-old-empty-prueba',
+                  title: 'Actividad 1',
+                  color: '#FFFFFF',
+                  width: 108,
+                  orderIndex: 0,
+                  type: 'NUMERIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'NONE',
+                },
+                // Real scheduled task with grade -> must be preserved inside Trabajos
+                {
+                  id: 'col-real-work',
+                  folderId: null,
+                  title: 'Mural Parábolas',
+                  color: '#DBEAFE',
+                  width: 108,
+                  orderIndex: 1,
+                  type: 'NUMERIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                },
+                // Scheduled exam with comment -> must be preserved inside Examen
+                {
+                  id: 'col-real-exam',
+                  folderId: null,
+                  title: 'Examen Tema 3',
+                  color: '#FFE4E6',
+                  width: 108,
+                  orderIndex: 2,
+                  type: 'NUMERIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                },
+                // Existing primary Nota Ev. -> ID must be preserved for General tab link
+                {
+                  id: 'col-nota-ev2-existing',
+                  folderId: null,
+                  title: 'Nota 2.ª Ev.',
+                  color: '#FEF9C3',
+                  width: 108,
+                  orderIndex: 3,
+                  type: 'AVERAGE',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'CELL_BG',
+                  averageConfig: { sourceColumnIds: [], weights: {}, ignoreEmpty: true },
+                },
+              ],
+            },
+          ],
+          cells: {
+            [cellKey('st-1', 'col-real-work')]: { grade: 9, comment: 'Excelente mural' },
+            [cellKey('st-1', 'col-real-exam')]: { grade: null, comment: 'Pendiente recuperación' },
+          },
+        }),
+        makeBook({
+          id: 'cls-1bac',
+          name: '1º BAC A · Manises',
+          subject: 'Religión Católica',
+          tabs: [
+            {
+              id: 'tab-bac-ev2',
+              fixedKey: 'EVAL_2',
+              title: '2.ª Evaluación',
+              color: '#FEF9C3',
+              orderIndex: 2,
+              folders: [],
+              columns: [
+                {
+                  id: 'col-bac-cuad',
+                  folderId: null,
+                  title: 'Cuaderno Personal',
+                  color: '#FFFFFF',
+                  width: 108,
+                  orderIndex: 0,
+                  type: 'NUMERIC',
+                  minValue: 0,
+                  maxValue: 10,
+                  decimals: 2,
+                  passThreshold: 5,
+                  colorMode: 'NONE',
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    };
+
+    const hydrated = hydrateWorkspace(raw)!;
+    expect(hydrated.version).toBe(8);
+    // Did NOT create any new rubric for Libreta
+    expect(hydrated.rubrics.filter((r) => r.title.toLowerCase().includes('libreta'))).toHaveLength(1);
+
+    // 1º BAC completely untouched
+    const bac = hydrated.classes.find((c) => c.id === 'cls-1bac')!;
+    const bacEv2 = findFixedTabInBook(bac, 'EVAL_2')!;
+    expect(bacEv2.folders).toHaveLength(0);
+    expect(bacEv2.columns.map((c) => c.id)).toEqual(['col-bac-cuad']);
+
+    // 1º ESO: 1ª Evaluación untouched
+    const eso1 = hydrated.classes.find((c) => c.id === 'cls-1eso')!;
+    const ev1 = findFixedTabInBook(eso1, 'EVAL_1')!;
+    expect(ev1.folders).toHaveLength(0);
+    expect(ev1.columns.map((c) => c.id)).toEqual(['col-ev1-libreta', 'col-nota-ev1']);
+
+    // 1º ESO: 2ª Evaluación restructured cleanly
+    const ev2 = findFixedTabInBook(eso1, 'EVAL_2')!;
+    expect(ev2.folders.map((f) => f.title)).toEqual(['Libreta', 'Trabajos', 'Convivencia', 'Examen']);
+
+    const fLib = ev2.folders.find((f) => f.title === 'Libreta')!;
+    const fTrab = ev2.folders.find((f) => f.title === 'Trabajos')!;
+    const fConv = ev2.folders.find((f) => f.title === 'Convivencia')!;
+    const fExam = ev2.folders.find((f) => f.title === 'Examen')!;
+
+    expect(fLib.lomloeCriteriaIds).toEqual([...ESO_LIBRETA_LOMLOE_CRITERIA]);
+    expect(fConv.lomloeCriteriaIds).toEqual([...ESO_CONVIVENCIA_LOMLOE_CRITERIA]);
+    expect(fConv.summaryMode).toBe('BASE_MODULATOR');
+    expect(fConv.baseScore).toBe(8);
+
+    // Empty placeholder removed; real scheduled/graded tasks moved to Trabajos and Examen
+    expect(ev2.columns.some((c) => c.id === 'col-old-placeholder')).toBe(false);
+    const workCol = ev2.columns.find((c) => c.id === 'col-real-work')!;
+    expect(workCol.folderId).toBe(fTrab.id);
+    expect(eso1.cells[cellKey('st-1', 'col-real-work')]).toEqual({ grade: 9, comment: 'Excelente mural' });
+
+    const examCol = ev2.columns.find((c) => c.id === 'col-real-exam')!;
+    expect(examCol.folderId).toBe(fExam.id);
+    expect(eso1.cells[cellKey('st-1', 'col-real-exam')]).toEqual({ grade: null, comment: 'Pendiente recuperación' });
+
+    // Libreta rubric column linked to existing rubric
+    const libCol = ev2.columns.find((c) => c.folderId === fLib.id)!;
+    expect(libCol.type).toBe('RUBRIC');
+    expect(libCol.rubricId).toBe(EXISTING_LIBRETA_RUBRIC.id);
+
+    // Primary Nota 2ª Ev. reused ID and updated weights 25/20/15/40
+    const notaEv2 = ev2.columns.find((c) => c.id === 'col-nota-ev2-existing')!;
+    expect(notaEv2).toBeDefined();
+    expect(notaEv2.averageConfig?.sourceColumnIds).toEqual([fLib.id, fTrab.id, fConv.id, fExam.id]);
+    expect(notaEv2.averageConfig?.weights).toEqual({
+      [fLib.id]: ESO_EVAL_WEIGHTS.libreta,
+      [fTrab.id]: ESO_EVAL_WEIGHTS.trabajos,
+      [fConv.id]: ESO_EVAL_WEIGHTS.convivencia,
+      [fExam.id]: ESO_EVAL_WEIGHTS.examen,
+    });
+
+    // 3ª Evaluación (previously empty) receives exact default tasks: Libreta, Trabajo 1, Visado 1, Ajustes ±0,5, Examen, Nota 3.ª Ev.
+    const ev3 = findFixedTabInBook(eso1, 'EVAL_3')!;
+    expect(ev3.folders.map((f) => f.title)).toEqual(['Libreta', 'Trabajos', 'Convivencia', 'Examen']);
+    const fTrab3 = ev3.folders.find((f) => f.title === 'Trabajos')!;
+    const fExam3 = ev3.folders.find((f) => f.title === 'Examen')!;
+    expect(ev3.columns.filter((c) => c.folderId === fTrab3.id).map((c) => c.title)).toEqual(['Trabajo 1']);
+    expect(ev3.columns.filter((c) => c.folderId === fExam3.id).map((c) => c.title)).toEqual(['Examen']);
+  });
+
+  it('computes LOMLOE stats from folder criteria without raising false MISSING_LOMLOE pending alerts', () => {
+    const raw: Partial<GradebookWorkspace> = {
+      version: 7,
+      rubrics: [EXISTING_LIBRETA_RUBRIC],
+      classes: [makeBook({ id: 'cls-4eso', name: '4º ESO B' })],
+    };
+
+    const ws = hydrateWorkspace(raw)!;
+    const book = ws.classes[0];
+    const eval2 = findFixedTabInBook(book, 'EVAL_2')!;
+    const fLib = eval2.folders.find((f) => f.title === 'Libreta')!;
+    const fConv = eval2.folders.find((f) => f.title === 'Convivencia')!;
+    const libCol = eval2.columns.find((c) => c.folderId === fLib.id)!;
+    const visado1 = eval2.columns.find((c) => c.folderId === fConv.id && c.editorMode === 'QUICK_STAMP')!;
+
+    book.cells[cellKey('st-1', libCol.id)] = { grade: 9, comment: '' };
+    book.cells[cellKey('st-1', visado1.id)] = { grade: 10, comment: '' }; // Convivencia = 8.00
+
+    const curr = resolveBookCurriculum(book, DEFAULT_LOMLOE_RELIGION_CURRICULA)!;
+    expect(curr.id).toBe('lomloe-rel-eso-3-4');
+
+    const stats = computeStudentLomloeStats('st-1', [eval2], book.cells, curr, DEFAULT_LOMLOE_KEY_COMPETENCES);
+    expect(stats.byCriterion['1.1']?.avg).toBe(9);
+    expect(stats.byCriterion['3.1']?.avg).toBe(9);
+    expect(stats.byCriterion['5.1']?.avg).toBe(9);
+    expect(stats.byCriterion['2.1']?.avg).toBe(8);
+    expect(stats.byCriterion['2.2']?.avg).toBe(8);
+
+    // Neither Libreta child nor Visado 1 should trigger MISSING_LOMLOE because their folders hold the criteria
+    const pending = collectPendingItems(ws);
+    const missingIds = pending.missingLomloe.map((item) => item.column.id);
+    expect(missingIds).not.toContain(libCol.id);
+    expect(missingIds).not.toContain(visado1.id);
+  });
+
+  it('is idempotent and merges deterministically across two offline devices including folder LOMLOE criteria', () => {
+    const raw: Partial<GradebookWorkspace> = {
+      version: 7,
+      rubrics: [EXISTING_LIBRETA_RUBRIC],
+      classes: [makeBook({ id: 'cls-2b', name: '2º ESO B' })],
+    };
+
+    const devA = hydrateWorkspace(structuredClone(raw))!;
+    const devB = hydrateWorkspace(structuredClone(raw))!;
+
+    // Re-running v8 directly does not duplicate folders or columns
+    const reRun = applyEsoEval23RestructureV8(devA.rubrics, devA.classes);
+    const ev2Before = findFixedTabInBook(devA.classes[0], 'EVAL_2')!;
+    const ev2After = findFixedTabInBook(reRun[0], 'EVAL_2')!;
+    expect(ev2After.folders.map((f) => f.id)).toEqual(ev2Before.folders.map((f) => f.id));
+    expect(ev2After.columns.map((c) => c.id)).toEqual(ev2Before.columns.map((c) => c.id));
+
+    // Remote edits a folder's LOMLOE criteria while local only toggles collapse -> 3-way merge preserves remote criteria
+    const devBEdited = structuredClone(devB);
+    const remoteConv = findFixedTabInBook(devBEdited.classes[0], 'EVAL_2')!.folders.find(
+      (f) => f.title === 'Convivencia'
+    )!;
+    remoteConv.lomloeCriteriaIds = ['2.1', '2.2', '3.1'];
+
+    const devAEdited = structuredClone(devA);
+    const localConv = findFixedTabInBook(devAEdited.classes[0], 'EVAL_2')!.folders.find(
+      (f) => f.title === 'Convivencia'
+    )!;
+    localConv.isCollapsed = true;
+
+    const merged = mergeWorkspaces3Way(devA, devAEdited, devBEdited);
+    expect(merged.cellConflicts).toHaveLength(0);
+    const mergedConv = findFixedTabInBook(merged.workspace.classes[0], 'EVAL_2')!.folders.find(
+      (f) => f.title === 'Convivencia'
+    )!;
+    expect(mergedConv.lomloeCriteriaIds).toEqual(['2.1', '2.2', '3.1']);
+    expect(mergedConv.isCollapsed).toBe(true);
+  });
+});

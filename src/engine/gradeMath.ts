@@ -933,6 +933,20 @@ function getDirectChildSubfolders(
 }
 
 /**
+ * Identifies whether a direct child column inside a BASE_MODULATOR folder acts as an
+ * additive delta modulator (+/- 0.5, counters, or negative-min scales) rather than
+ * a proportional base-retaining stamp/visado column (0–10).
+ */
+export function isBaseModulatorDeltaColumn(col: ColumnEntity): boolean {
+  return (
+    col.editorMode === 'QUICK_COUNTER' ||
+    col.editorMode === 'COUNTER_POS' ||
+    col.editorMode === 'COUNTER_NEG' ||
+    col.minValue < 0
+  );
+}
+
+/**
  * Infers the numeric [min, max] scale for a folder from its first direct gradable column,
  * or recursively from its first descendant subfolder, defaulting to [0, 10].
  */
@@ -942,6 +956,9 @@ function getFolderScaleRange(
   book: ClassBook,
   visitedIds: Set<string> = new Set()
 ): { min: number; max: number } {
+  if (folder.summaryMode === 'BASE_MODULATOR') {
+    return { min: 0, max: 10 };
+  }
   const firstGradable = childCols.find((c) => c.type !== 'TEXT');
   if (firstGradable) {
     return { min: firstGradable.minValue, max: firstGradable.maxValue };
@@ -989,7 +1006,8 @@ export function computeFolderSourceSignature(
     return `fld:${sub.folder.id}:${subScale.min}-${subScale.max}:${w}:${subVal ?? ''}`;
   });
 
-  return `${mode}|${ignoreEmpty ? 1 : 0}|${[...colParts, ...subParts].join('|')}`;
+  const basePart = mode === 'BASE_MODULATOR' ? `base:${folder.baseScore ?? 8}|` : '';
+  return `${mode}|${basePart}${ignoreEmpty ? 1 : 0}|${[...colParts, ...subParts].join('|')}`;
 }
 
 /**
@@ -1009,6 +1027,51 @@ export function computeFolderFormulaValue(
   const nextVisited = new Set(visitedIds);
   nextVisited.add(folder.id);
   const directSubfolders = getDirectChildSubfolders(folder, book, nextVisited);
+
+  if (folder.summaryMode === 'BASE_MODULATOR') {
+    const baseScore =
+      typeof folder.baseScore === 'number' && Number.isFinite(folder.baseScore)
+        ? folder.baseScore
+        : 8;
+    const stampNorms: number[] = [];
+    const deltaVals: number[] = [];
+
+    for (const col of gradableChildren) {
+      const cell = book.cells[cellKey(studentId, col.id)];
+      if (cell?.grade === null || cell?.grade === undefined || Number.isNaN(cell.grade)) {
+        continue;
+      }
+      if (isBaseModulatorDeltaColumn(col)) {
+        deltaVals.push(cell.grade);
+      } else {
+        const span = col.maxValue - col.minValue;
+        const norm = span > 0 ? (cell.grade - col.minValue) / span : cell.grade / 10;
+        stampNorms.push(Math.max(0, Math.min(1, norm)));
+      }
+    }
+
+    for (const sub of directSubfolders) {
+      const subGrade = computeFolderSummary(sub.folder, sub.childCols, studentId, book, nextVisited);
+      if (subGrade === null || Number.isNaN(subGrade)) continue;
+      const scale = getFolderScaleRange(sub.folder, sub.childCols, book, nextVisited);
+      const span = scale.max - scale.min;
+      const norm = span > 0 ? (subGrade - scale.min) / span : subGrade / 10;
+      stampNorms.push(Math.max(0, Math.min(1, norm)));
+    }
+
+    // Keep folder empty until the student has at least one stamp or modulator entry
+    if (stampNorms.length === 0 && deltaVals.length === 0) {
+      return null;
+    }
+
+    const visadoRatio =
+      stampNorms.length > 0
+        ? stampNorms.reduce((acc, v) => acc + v, 0) / stampNorms.length
+        : 1;
+    const deltaSum = deltaVals.reduce((acc, v) => acc + v, 0);
+    const raw = baseScore * visadoRatio + deltaSum;
+    return roundTo(Math.max(0, Math.min(10, raw)), 2);
+  }
 
   const totalDirectCount = gradableChildren.length + directSubfolders.length;
   const defaultWeight = totalDirectCount > 0 ? 100 / totalDirectCount : 1;

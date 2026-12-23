@@ -8,17 +8,20 @@ import {
   Folder,
   FolderClosed,
   FolderOpen,
+  GraduationCap,
   RotateCcw,
   Scale,
   Trash2,
 } from 'lucide-react';
 import { PASTEL_SWATCHES } from '../../constants/colors';
+import { DEFAULT_LOMLOE_KEY_COMPETENCES } from '../../data/lomloeReligion';
 import { useGradebook } from '../../context/GradebookContext';
 import { findCopyConflicts } from '../../engine/copyConflictEngine';
 import {
   countEmptyGradesInColumns,
   countFolderOverridesAndNotices,
 } from '../../engine/gradeMath';
+import { compareLomloeCodes, resolveBookCurriculum } from '../../engine/lomloe';
 import {
   getCanonicalItemOrder,
   getFolderAllDescendantColumns,
@@ -29,6 +32,7 @@ import {
 import type { ColorMode, FolderEntity, FolderSummaryMode } from '../../types/gradebook';
 import { Modal } from '../common/Modal';
 import { NumericInput } from '../common/NumericInput';
+import { LomloeCompetenceBadge } from '../lomloe/LomloeCompetenceBadge';
 import { CopyConflictModal, type PendingCopyConflict } from './CopyConflictModal';
 
 interface FolderModalProps {
@@ -41,6 +45,7 @@ interface FolderModalProps {
 const MODES: { value: FolderSummaryMode; label: string }[] = [
   { value: 'ARITHMETIC_MEAN', label: 'Media aritmética' },
   { value: 'WEIGHTED_MEAN', label: 'Media ponderada' },
+  { value: 'BASE_MODULATOR', label: 'Base + visados y ±' },
   { value: 'SUM', label: 'Suma total' },
   { value: 'MAX', label: 'Nota máxima' },
   { value: 'MIN', label: 'Nota mínima' },
@@ -64,9 +69,11 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
   const [color, setColor] = useState('#FFFFFF');
   const [width, setWidth] = useState(64);
   const [summaryMode, setSummaryMode] = useState<FolderSummaryMode>('ARITHMETIC_MEAN');
+  const [baseScore, setBaseScore] = useState<number>(8);
   const [colorMode, setColorMode] = useState<ColorMode>('CELL_BG');
   const [ignoreEmpty, setIgnoreEmpty] = useState(true);
   const [weights, setWeights] = useState<Record<string, number>>({});
+  const [lomloeCriteriaIds, setLomloeCriteriaIds] = useState<string[]>([]);
 
   // Copy folder to another class
   const [copyClassId, setCopyClassId] = useState('');
@@ -146,8 +153,10 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
     setColor(folder.color);
     setWidth(folder.width ?? 80);
     setSummaryMode(folder.summaryMode ?? 'ARITHMETIC_MEAN');
+    setBaseScore(typeof folder.baseScore === 'number' && Number.isFinite(folder.baseScore) ? folder.baseScore : 8);
     setColorMode(folder.colorMode ?? 'NONE');
     setIgnoreEmpty(folder.ignoreEmpty ?? true);
+    setLomloeCriteriaIds(folder.lomloeCriteriaIds ?? []);
     setCopyDoneMsg(null);
     setActionPopupMsg(null);
     setPendingConflict(null);
@@ -200,9 +209,11 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
       color,
       width: Math.max(38, Math.min(280, Number(width) || 64)),
       summaryMode,
+      baseScore: summaryMode === 'BASE_MODULATOR' ? Math.max(0, Math.min(10, Number(baseScore) || 8)) : undefined,
       colorMode,
       ignoreEmpty,
       columnWeights: weights,
+      lomloeCriteriaIds,
     });
     onClose();
   };
@@ -364,6 +375,43 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
             </div>
           </div>
 
+          {summaryMode === 'BASE_MODULATOR' && (
+            <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-bold text-indigo-950">Nota base de partida (0–10)</label>
+                <div className="flex items-center gap-1.5">
+                  <NumericInput
+                    min={0}
+                    max={10}
+                    emptyValue={8}
+                    value={baseScore}
+                    aria-label="Nota base de partida"
+                    onChange={(val) => setBaseScore(val)}
+                    className="w-18 border border-indigo-300 rounded-lg px-2 py-1 text-right font-bold bg-white tabular-nums"
+                  />
+                  {[7, 8, 9, 10].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setBaseScore(preset)}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold tabular-nums ${
+                        baseScore === preset
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug">
+                Fórmula: <strong>Base × (media de visados / 10) + ajustes (±)</strong>, topado entre 0 y 10.
+                Los dieces mantienen la base ({baseScore}); notas menores la reducen proporcionalmente; las columnas contador suman/restan directamente.
+              </p>
+            </div>
+          )}
+
           {summaryMode === 'WEIGHTED_MEAN' && (
             <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -477,6 +525,84 @@ export const FolderModal: React.FC<FolderModalProps> = ({ open, onClose, tabId, 
               </div>
             )}
           </div>
+
+          {/* LOMLOE Criteria selector for Folder */}
+          {(() => {
+            const bookCurr = resolveBookCurriculum(activeBook, workspace.lomloeCurricula);
+            if (!bookCurr) return null;
+            const kcs =
+              workspace.lomloeKeyCompetences && workspace.lomloeKeyCompetences.length > 0
+                ? workspace.lomloeKeyCompetences
+                : DEFAULT_LOMLOE_KEY_COMPETENCES;
+            const kcMap = new Map(kcs.map((k) => [k.id, k]));
+            const selectedSet = new Set(lomloeCriteriaIds);
+            const sortedCriteria = [...bookCurr.criteria].sort((a, b) =>
+              compareLomloeCodes(a.code, b.code)
+            );
+            return (
+              <div className="p-3.5 rounded-2xl border border-indigo-200 bg-indigo-50/40 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold text-indigo-950">
+                    <GraduationCap className="w-4 h-4 text-indigo-600" />
+                    <span>Criterios de evaluación LOMLOE ({bookCurr.name})</span>
+                  </div>
+                  {lomloeCriteriaIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLomloeCriteriaIds([])}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                    >
+                      Limpiar ({lomloeCriteriaIds.length})
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {sortedCriteria.map((cr) => {
+                    const active = selectedSet.has(cr.id) || selectedSet.has(cr.code);
+                    const ce = bookCurr.specificCompetences.find(
+                      (c) => c.id === cr.specificCompetenceId
+                    );
+                    const kcIds =
+                      cr.keyCompetenceIds && cr.keyCompetenceIds.length > 0
+                        ? cr.keyCompetenceIds
+                        : ce?.keyCompetenceIds ?? [];
+                    return (
+                      <button
+                        key={cr.id}
+                        type="button"
+                        title={cr.description}
+                        onClick={() =>
+                          setLomloeCriteriaIds((prev) =>
+                            prev.includes(cr.id)
+                              ? prev.filter((id) => id !== cr.id)
+                              : [...prev, cr.id]
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-[11px] font-bold transition-all ${
+                          active
+                            ? 'bg-indigo-600 border-indigo-600 text-white shadow-2xs'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-indigo-300'
+                        }`}
+                      >
+                        <span>{cr.code}</span>
+                        {!active &&
+                          kcIds.slice(0, 2).map((kid) => {
+                            const kc = kcMap.get(kid);
+                            return kc ? (
+                              <LomloeCompetenceBadge
+                                key={kid}
+                                competence={kc}
+                                sizePx={11}
+                              />
+                            ) : null;
+                          })}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
             <input

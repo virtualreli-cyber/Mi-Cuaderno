@@ -351,6 +351,12 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
     onClose();
   };
 
+  const applyOneClickStamp = (value: number) => {
+    const clamped = clampGradeForColumn(value, column);
+    setCellData(student.id, column.id, clamped, comment, { bookId });
+    onClose();
+  };
+
   const handleKeypadDigit = (digit: string) => {
     setReplaceOnFirstKey(false);
     setGradeStr((prev) => {
@@ -444,6 +450,59 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
             >
               Quitar
             </button>
+          </div>
+        )}
+
+        {/* Quick 10 / 5 / 0 stamp selector */}
+        {editorMode === 'QUICK_STAMP' && (
+          <div className="p-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/50 space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-950">
+              <span>Visado rápido (1 toque aplica la nota)</span>
+              <span className="tabular-nums text-slate-500">
+                Actual: {currentNumericGrade !== null ? currentNumericGrade : '—'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                {
+                  val: 10,
+                  label: '10',
+                  sub: 'OK',
+                  activeCls: 'bg-emerald-600 text-white border-emerald-600 ring-2 ring-emerald-300',
+                  idleCls: 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200',
+                },
+                {
+                  val: 5,
+                  label: '5',
+                  sub: 'A medias',
+                  activeCls: 'bg-amber-500 text-white border-amber-500 ring-2 ring-amber-300',
+                  idleCls: 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200',
+                },
+                {
+                  val: 0,
+                  label: '0',
+                  sub: 'Sin hacer',
+                  activeCls: 'bg-rose-600 text-white border-rose-600 ring-2 ring-rose-300',
+                  idleCls: 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200',
+                },
+              ] as const).map((opt) => {
+                const isActive = currentNumericGrade === opt.val;
+                return (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    data-quick-stamp-modal-btn={opt.val}
+                    onClick={() => applyOneClickStamp(opt.val)}
+                    className={`py-2 px-2 rounded-xl border font-bold shadow-2xs transition-all flex flex-col items-center justify-center leading-tight ${
+                      isActive ? opt.activeCls : opt.idleCls
+                    }`}
+                  >
+                    <span className="text-base tabular-nums">{opt.label}</span>
+                    <span className="text-[10px] font-medium opacity-85">{opt.sub}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

@@ -178,38 +178,44 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6/v7)'
     };
 
     const hydrated = hydrateWorkspace(raw)!;
-    expect(hydrated.version).toBe(7);
+    expect(hydrated.version).toBe(8);
 
     // Rubric added once with 2 criteria at 50%/50%
     const rubricsMatch = hydrated.rubrics.filter((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID);
     expect(rubricsMatch).toHaveLength(1);
     expect(rubricsMatch[0].criteria).toHaveLength(2);
 
-    // 3º ESO A (with Proyectos folder): placed inside Proyectos folder
+    // 3º ESO A: "Trabajo: Las religiones" preserved inside Trabajos folder after v6+v7+v8
     const cls3a = hydrated.classes.find((c) => c.id === 'cls-3a-m')!;
     const eval2A = findFixedTabInBook(cls3a, 'EVAL_2')!;
+    const trabajosA = eval2A.folders.find((f) => f.title === 'Trabajos')!;
     const col3a = eval2A.columns.find((c) => c.id === makeReligiones3EsoColumnId('cls-3a-m'))!;
     expect(col3a).toBeDefined();
     expect(col3a.title).toBe(RELIGIONES_3ESO_TASK_TITLE);
     expect(col3a.type).toBe('RUBRIC');
     expect(col3a.rubricId).toBe(RUBRIC_3ESO_RELIGIONES_ID);
-    expect(col3a.folderId).toBe('fld-proy-3a');
+    expect(col3a.folderId).toBe(trabajosA.id);
     expect(col3a.lomloeCriteriaIds).toEqual(RELIGIONES_3ESO_LOMLOE_CRITERIA);
 
-    // 3º ESO B (without Proyectos folder): placed top-level BEFORE Nota Ev. / Media AVERAGE column
+    // 3º ESO B: "Trabajo: Las religiones" also preserved inside Trabajos folder and Nota column kept
     const cls3b = hydrated.classes.find((c) => c.id === 'cls-3b-r')!;
     const eval2B = findFixedTabInBook(cls3b, 'EVAL_2')!;
+    const trabajosB = eval2B.folders.find((f) => f.title === 'Trabajos')!;
     const col3bId = makeReligiones3EsoColumnId('cls-3b-r');
     const col3b = eval2B.columns.find((c) => c.id === col3bId)!;
     expect(col3b).toBeDefined();
-    expect(col3b.folderId).toBeNull();
-    expect(eval2B.itemOrder).toEqual([col3bId, 'col-nota-3b']);
+    expect(col3b.folderId).toBe(trabajosB.id);
+    expect(eval2B.itemOrder).toContain('col-nota-3b');
 
-    // Other courses and templates were NOT modified
+    // Other ESO courses do NOT receive the 3º ESO religions rubric task, and templates are untouched
     const cls2a = hydrated.classes.find((c) => c.id === 'cls-2a-m')!;
-    expect(findFixedTabInBook(cls2a, 'EVAL_2')!.columns).toHaveLength(0);
+    expect(
+      findFixedTabInBook(cls2a, 'EVAL_2')!.columns.some((c) => c.rubricId === RUBRIC_3ESO_RELIGIONES_ID)
+    ).toBe(false);
     const cls4a = hydrated.classes.find((c) => c.id === 'cls-4a-r')!;
-    expect(findFixedTabInBook(cls4a, 'EVAL_2')!.columns).toHaveLength(0);
+    expect(
+      findFixedTabInBook(cls4a, 'EVAL_2')!.columns.some((c) => c.rubricId === RUBRIC_3ESO_RELIGIONES_ID)
+    ).toBe(false);
     expect(hydrated.templates[0].tabs).toHaveLength(0);
   });
 
@@ -324,7 +330,7 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6/v7)'
     };
 
     const migrated = hydrateWorkspace(v6Workspace)!;
-    expect(migrated.version).toBe(7);
+    expect(migrated.version).toBe(8);
 
     const rubric = migrated.rubrics.find((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID)!;
     expect(rubric.criteria).toEqual([
@@ -373,18 +379,19 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6/v7)'
     const devA = hydrateWorkspace(structuredClone(raw))!;
     const devB = hydrateWorkspace(structuredClone(raw))!;
 
-    // Re-running migration directly or hydrating v7 does not duplicate
+    // Re-running migration directly or hydrating v8 does not duplicate
+    const beforeCount = findFixedTabInBook(devA.classes[0], 'EVAL_2')!.columns.length;
     const reMigrated = applyReligiones3EsoMigration(devA.rubrics, devA.classes);
     expect(reMigrated.rubrics).toHaveLength(1);
-    expect(findFixedTabInBook(reMigrated.classes[0], 'EVAL_2')!.columns).toHaveLength(1);
+    expect(findFixedTabInBook(reMigrated.classes[0], 'EVAL_2')!.columns).toHaveLength(beforeCount);
 
     // 3-way merge of two independently hydrated devices yields 0 duplicates and 0 conflicts
     const merged = mergeWorkspaces3Way(devA, devA, devB);
     expect(merged.cellConflicts).toHaveLength(0);
     expect(merged.workspace.rubrics).toHaveLength(1);
-    expect(findFixedTabInBook(merged.workspace.classes[0], 'EVAL_2')!.columns).toHaveLength(1);
+    expect(findFixedTabInBook(merged.workspace.classes[0], 'EVAL_2')!.columns).toHaveLength(beforeCount);
 
-    // Once at v7, deleting the column is respected on subsequent hydrations
+    // Once at v8, deleting the column is respected on subsequent hydrations
     const withoutCol = structuredClone(devA);
     const ev2 = findFixedTabInBook(withoutCol.classes[0], 'EVAL_2')!;
     ev2.columns = [];

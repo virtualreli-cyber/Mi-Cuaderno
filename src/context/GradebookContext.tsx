@@ -518,6 +518,7 @@ interface GradebookContextValue {
 
   // LOMLOE Curricula & Criteria
   setColumnLomloeCriteria: (columnId: string, criteriaIds: string[], bookId?: string) => void;
+  setFolderLomloeCriteria: (tabId: string, folderId: string, criteriaIds: string[]) => void;
   saveLomloeCurriculum: (curriculum: import('../types/gradebook').LomloeCurriculum) => void;
   deleteLomloeCurriculum: (curriculumId: string) => void;
   resetDefaultLomloeCurricula: () => void;
@@ -5435,6 +5436,16 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     [updateColumn]
   );
 
+  const setFolderLomloeCriteria = useCallback<
+    GradebookContextValue['setFolderLomloeCriteria']
+  >(
+    (tabId, folderId, criteriaIds) => {
+      const unique = Array.from(new Set(criteriaIds.filter(Boolean)));
+      updateFolder(tabId, folderId, { lomloeCriteriaIds: unique });
+    },
+    [updateFolder]
+  );
+
   const saveLomloeCurriculum = useCallback<
     GradebookContextValue['saveLomloeCurriculum']
   >(
@@ -6008,6 +6019,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     saveRubric,
     deleteRubric,
     setColumnLomloeCriteria,
+    setFolderLomloeCriteria,
     saveLomloeCurriculum,
     deleteLomloeCurriculum,
     resetDefaultLomloeCurricula,

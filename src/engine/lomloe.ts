@@ -6,11 +6,13 @@ import {
   LOMLOE_ACTIVITY_CATALOG,
   type ReligionCourseKey,
 } from '../data/lomloeActivityCatalog';
+import { computeFolderSummary } from './gradeMath';
 import {
   cellKey,
   type CellEntity,
   type ClassBook,
   type ColumnEntity,
+  type FolderEntity,
   type LomloeCriterion,
   type LomloeCurriculum,
   type LomloeKeyCompetenceDef,
@@ -300,7 +302,7 @@ export interface ColumnLomloeSummary {
 }
 
 export function resolveColumnLomloeSummary(
-  column: Pick<ColumnEntity, 'lomloeCriteriaIds'> | null | undefined,
+  column: Pick<ColumnEntity, 'lomloeCriteriaIds'> | Pick<FolderEntity, 'lomloeCriteriaIds'> | null | undefined,
   curriculum: LomloeCurriculum | null | undefined,
   keyCompetencesCatalog?: LomloeKeyCompetenceDef[]
 ): ColumnLomloeSummary {
@@ -389,7 +391,7 @@ export interface StudentLomloeStats {
 
 /**
  * Calcula las medias (escala 0–10) por Criterio, Competencia Específica y Competencia Clave
- * para un alumno dado, usando todas las columnas con criterios LOMLOE en las pestañas indicadas.
+ * para un alumno dado, usando todas las columnas y carpetas con criterios LOMLOE en las pestañas indicadas.
  */
 export function computeStudentLomloeStats(
   studentId: string,
@@ -406,8 +408,25 @@ export function computeStudentLomloeStats(
     return { byCriterion: {}, bySpecificCompetence: {}, byKeyCompetence: {} };
   }
 
+  const folderBookView = {
+    tabs,
+    cells,
+  } as ClassBook;
+
+  const recordSummary = (summary: ColumnLomloeSummary, normalized: number) => {
+    for (const cr of summary.criteria) {
+      (byCriterionAcc[cr.id] ??= []).push(normalized);
+    }
+    for (const ce of summary.specificCompetences) {
+      (byCeAcc[ce.id] ??= []).push(normalized);
+    }
+    for (const kc of summary.keyCompetences) {
+      (byKcAcc[kc.id] ??= []).push(normalized);
+    }
+  };
+
   for (const tab of tabs) {
-    for (const col of tab.columns) {
+    for (const col of tab.columns ?? []) {
       if (!col.lomloeCriteriaIds?.length) continue;
       const rawCell = cells[cellKey(studentId, col.id)];
       const normalized = normalizeGradeTo10(rawCell?.grade, col);
@@ -418,15 +437,29 @@ export function computeStudentLomloeStats(
         curriculum,
         keyCompetencesCatalog
       );
-      for (const cr of summary.criteria) {
-        (byCriterionAcc[cr.id] ??= []).push(normalized);
-      }
-      for (const ce of summary.specificCompetences) {
-        (byCeAcc[ce.id] ??= []).push(normalized);
-      }
-      for (const kc of summary.keyCompetences) {
-        (byKcAcc[kc.id] ??= []).push(normalized);
-      }
+      recordSummary(summary, normalized);
+    }
+
+    for (const folder of tab.folders ?? []) {
+      if (!folder.lomloeCriteriaIds?.length) continue;
+      const childCols = (tab.columns ?? [])
+        .filter((c) => c.folderId === folder.id)
+        .sort((a, b) => a.orderIndex - b.orderIndex);
+      const rawVal = computeFolderSummary(folder, childCols, studentId, folderBookView);
+      if (rawVal === null || Number.isNaN(rawVal)) continue;
+      const firstGradable =
+        folder.summaryMode === 'BASE_MODULATOR'
+          ? null
+          : childCols.find((c) => c.type !== 'TEXT') ?? null;
+      const normalized = firstGradable ? normalizeGradeTo10(rawVal, firstGradable) : rawVal;
+      if (normalized === null) continue;
+
+      const summary = resolveColumnLomloeSummary(
+        folder,
+        curriculum,
+        keyCompetencesCatalog
+      );
+      recordSummary(summary, normalized);
     }
   }
 

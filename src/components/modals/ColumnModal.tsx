@@ -351,7 +351,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
     })();
     const rawDecimals = Math.max(0, Math.min(3, Number(decimals)));
     const effectiveDecimals =
-      type === 'NUMERIC' && editorMode !== 'STANDARD'
+      type === 'NUMERIC' && editorMode !== 'STANDARD' && editorMode !== 'QUICK_STAMP'
         ? Math.max(rawDecimals, stepDecs)
         : rawDecimals;
 
@@ -371,7 +371,10 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
       headerOrientation: 'HORIZONTAL' as const,
       isLocked,
       editorMode: type === 'NUMERIC' ? editorMode : undefined,
-      counterStep: type === 'NUMERIC' && editorMode !== 'STANDARD' ? safeStep : undefined,
+      counterStep:
+        type === 'NUMERIC' && editorMode !== 'STANDARD' && editorMode !== 'QUICK_STAMP'
+          ? safeStep
+          : undefined,
       minValue: isTextCol ? 0 : Number(minValue),
       maxValue: isTextCol ? 10 : Number(maxValue),
       decimals: isTextCol ? 0 : effectiveDecimals,
@@ -547,13 +550,18 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
               <label className="block font-bold text-slate-800 mb-1.5">
                 Forma de edición de las celdas
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {(
                   [
                     {
                       v: 'STANDARD',
                       label: 'Estándar',
                       desc: 'Doble clic abre el editor',
+                    },
+                    {
+                      v: 'QUICK_STAMP',
+                      label: 'Visado 10 / 5 / 0',
+                      desc: 'Selector rápido de 3 notas en toda la columna',
                     },
                     {
                       v: 'COUNTER_POS',
@@ -594,7 +602,7 @@ export const ColumnModal: React.FC<ColumnModalProps> = ({
               </div>
             </div>
 
-            {editorMode !== 'STANDARD' && (
+            {editorMode !== 'STANDARD' && editorMode !== 'QUICK_STAMP' && (
               <div className="pt-2 border-t border-indigo-200/70 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="font-semibold text-slate-700">

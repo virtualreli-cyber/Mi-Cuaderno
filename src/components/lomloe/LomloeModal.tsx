@@ -141,6 +141,11 @@ export const LomloeModal: React.FC<LomloeModalProps> = ({ isOpen, onClose }) => 
           usedIds.add(id);
         }
       }
+      for (const folder of t.folders ?? []) {
+        for (const id of folder.lomloeCriteriaIds ?? []) {
+          usedIds.add(id);
+        }
+      }
     }
     return resolvedBookCurriculum.criteria
       .filter((cr) => usedIds.has(cr.id) || usedIds.has(cr.code))

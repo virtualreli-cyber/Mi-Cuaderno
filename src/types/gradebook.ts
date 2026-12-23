@@ -8,7 +8,8 @@ export type ColumnEditorMode =
   | 'STANDARD'
   | 'COUNTER_POS'
   | 'COUNTER_NEG'
-  | 'QUICK_COUNTER';
+  | 'QUICK_COUNTER'
+  | 'QUICK_STAMP';
 
 export type ColorMode = 'NONE' | 'TEXT_ONLY' | 'CELL_BG';
 
@@ -17,7 +18,8 @@ export type FolderSummaryMode =
   | 'WEIGHTED_MEAN'
   | 'SUM'
   | 'MAX'
-  | 'MIN';
+  | 'MIN'
+  | 'BASE_MODULATOR';
 
 export type StudentSortMode =
   | 'LAST_ASC'
@@ -233,11 +235,15 @@ export interface FolderEntity {
   orderIndex: number;
   isCollapsed: boolean;
   summaryMode: FolderSummaryMode;
+  /** Nota base para el modo BASE_MODULATOR (p. ej. 8 en Convivencia) */
+  baseScore?: number;
   /** Pesos porcentuales por hijo directo (IDs de columnas directas y/o subcarpetas directas) */
   columnWeights?: Record<string, number>;
   ignoreEmpty?: boolean;
   /** Modo de coloración de las notas resumen de la carpeta (NONE, TEXT_ONLY, CELL_BG) */
   colorMode?: ColorMode;
+  /** Criterios de evaluación LOMLOE conectados directamente a esta carpeta (e.g. ['2.1', '2.2']) */
+  lomloeCriteriaIds?: string[];
   summaryRowOverrides?: Record<number, ColumnSummaryMetric>;
   groupSummaryRowOverrides?: Record<number, ColumnSummaryMetric>;
 }
