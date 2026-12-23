@@ -11,7 +11,6 @@ import {
   LogOut,
   Mail,
   RefreshCw,
-  RotateCcw,
   Smartphone,
   Trash2,
   Undo2,
@@ -530,7 +529,6 @@ export const ViewSettingsModal: React.FC<{
     canUndoAspect,
     undoAspect,
     beginAspectChange,
-    loadDemoData,
     resetAll,
   } = useGradebook();
   const s = workspace.settings;
@@ -1018,21 +1016,7 @@ export const ViewSettingsModal: React.FC<{
           </ul>
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200">
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('¿Cargar clases de ejemplo iniciales?')) {
-                loadDemoData();
-                onClose();
-              }
-            }}
-            className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 font-semibold flex items-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-blue-600" />
-            <span>Restaurar datos demo</span>
-          </button>
-
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
           <button
             type="button"
             onClick={() => {

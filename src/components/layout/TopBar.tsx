@@ -164,7 +164,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     syncConflicts,
     isFirebaseConfigured,
     autoBackup,
-    loadDemoData,
   } = useGradebook();
 
   const pwaUpdate = usePwaUpdateStatus();
@@ -1513,22 +1512,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span>{pwaUpdate.updating ? 'Actualizando...' : 'Actualizar app'}</span>
                   </button>
                 )}
-
-                <div className="my-1 border-t border-slate-100" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    if (window.confirm('¿Restaurar las clases y alumnos de demostración iniciales?')) {
-                      loadDemoData();
-                    }
-                  }}
-                  className="w-full min-h-[44px] px-3.5 flex items-center gap-3 hover:bg-slate-50 text-slate-600 text-left"
-                >
-                  <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Restaurar datos demo</span>
-                </button>
               </div>,
               document.body
             )}
@@ -1684,20 +1667,6 @@ export const TopBar: React.FC<TopBarProps> = ({
               <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm('¿Restaurar las clases y alumnos de demostración iniciales?')) {
-                loadDemoData();
-              }
-            }}
-            title="Restaurar datos de demostración iniciales"
-            aria-label="Restaurar datos demo"
-            className={`${iconBtnSize} shrink-0 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors`}
-          >
-            <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
-          </button>
 
           {pwaUpdate.updateAvailable && (
             <button
