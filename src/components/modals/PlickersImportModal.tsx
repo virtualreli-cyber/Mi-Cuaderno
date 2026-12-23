@@ -18,6 +18,7 @@ import {
   type ParsedPlickersCsv,
   type PlickersScoreMode,
 } from '../../engine/plickersParser';
+import { findTargetFolderForRecurringKind } from '../../engine/quickRecurringTasks';
 import { getOrderedFolderOptions } from '../../engine/tabLayout';
 import { Modal } from '../common/Modal';
 
@@ -96,7 +97,10 @@ export const PlickersImportModal: React.FC<PlickersImportModalProps> = ({ open, 
         : (defaultBook?.tabs[0] ?? null);
     setTargetTabId(defaultTab?.id ?? '');
     setTargetMode('NEW');
-    setTargetFolderId('');
+    const defaultPlickersFolder = defaultTab
+      ? findTargetFolderForRecurringKind(defaultTab, 'PLICKERS')
+      : null;
+    setTargetFolderId(defaultPlickersFolder?.id ?? '');
     setTargetColumnId('');
     setRawCsv('');
     setFileName(null);

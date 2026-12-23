@@ -18,6 +18,7 @@ import {
 import {
   applyEsoEval23RestructureV8,
   applyEsoFolderOrderV9,
+  applyV10RemoveAusenciasAndAddPlickers,
 } from '../data/esoEval23Restructure';
 import {
   ensureFixedTabsForBook,
@@ -491,6 +492,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const shouldUpdateReligiones3EsoV7 = rawVersion < 7;
   const shouldRestructureEsoEval23V8 = rawVersion < 8;
   const shouldOrderEsoFoldersV9 = rawVersion < 9;
+  const shouldApplyAusenciasAndPlickersV10 = rawVersion < 10;
   let classes = rawClasses.map((c) =>
     hydrateBook(
       c,
@@ -529,6 +531,15 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   if (shouldOrderEsoFoldersV9) {
     classes = applyEsoFolderOrderV9(classes);
   }
+  if (shouldApplyAusenciasAndPlickersV10) {
+    classes = applyV10RemoveAusenciasAndAddPlickers(
+      rubrics,
+      classes,
+      typeof raw.settings?.defaultColumnWidth === 'number'
+        ? raw.settings.defaultColumnWidth
+        : 108
+    );
+  }
   const templates = toArray<ClassBook>(raw.templates).map((t) =>
     hydrateBook(t, rubrics, true, false, shouldRecalcRubrics, false)
   );
@@ -558,7 +569,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     settings: (raw.settings ?? {}) as GradebookWorkspace['settings'],
   });
   return {
-    version: Math.max(rawVersion, 9),
+    version: Math.max(rawVersion, 10),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',

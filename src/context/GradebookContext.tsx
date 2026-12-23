@@ -58,6 +58,7 @@ import {
   fillColumnsEmptyWithNP,
   getEffectiveBookGroups,
   getStudentActiveGroup,
+  isBaseModulatorDeltaColumn,
   makeId,
   normalizeRubricLevels,
   pruneOrphanAverageSources,
@@ -65,6 +66,10 @@ import {
   restoreFolderCellsCalculation,
   roundTo,
 } from '../engine/gradeMath';
+import {
+  buildQuickRecurringColumnPayload,
+  type QuickRecurringKind,
+} from '../engine/quickRecurringTasks';
 import {
   aspectSnapshotsEqual,
   applyAspectSnapshot,
@@ -322,6 +327,10 @@ interface GradebookContextValue {
 
   // Columns CRUD, Resize & Drag Reorder
   addColumn: (col: Omit<ColumnEntity, 'id' | 'orderIndex'>) => ColumnEntity | null;
+  addQuickRecurringColumn: (
+    kind: QuickRecurringKind,
+    overrideFolderId?: string | null
+  ) => ColumnEntity | null;
   updateColumn: (columnId: string, patch: Partial<ColumnEntity>, bookId?: string) => void;
   deleteColumn: (columnId: string) => void;
   clearColumnCells: (columnId: string) => void;
@@ -3047,6 +3056,66 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
       return newCol;
     },
     [activeTab, mutateActiveBook]
+  );
+
+  const addQuickRecurringColumn = useCallback<GradebookContextValue['addQuickRecurringColumn']>(
+    (kind, overrideFolderId) => {
+      if (!activeBook || !activeTab || activeTab.isLocked) return null;
+      const spec = buildQuickRecurringColumnPayload(activeTab, kind, {
+        overrideFolderId,
+        defaultColumnWidth: workspace.settings.defaultColumnWidth,
+        passThreshold: activeBook.passThreshold ?? 5,
+      });
+      const newCol: ColumnEntity = {
+        ...spec.payload,
+        id: makeId('col'),
+        orderIndex: activeTab.columns.length,
+      };
+      const expandSet = new Set(spec.ancestorFolderIdsToExpand);
+
+      mutateActiveBook((book, ws) => {
+        const nextBook: ClassBook = {
+          ...book,
+          tabs: book.tabs.map((t) => {
+            if (t.id !== activeTab.id) return t;
+            const nextFolders = t.folders.map((f) =>
+              expandSet.has(f.id) ? { ...f, isCollapsed: false } : f
+            );
+            let nextColumns = [...t.columns, newCol];
+
+            // For VISADO inside Convivencia, insert before modulator (+/- 0.5) columns so Visados stay grouped together
+            if (spec.insertBeforeModulator && newCol.folderId) {
+              const siblings = t.columns
+                .filter((c) => c.folderId === newCol.folderId)
+                .sort((a, b) => a.orderIndex - b.orderIndex);
+              const firstModIdx = siblings.findIndex((c) => isBaseModulatorDeltaColumn(c));
+              if (firstModIdx >= 0) {
+                const orderedSiblings = [
+                  ...siblings.slice(0, firstModIdx),
+                  newCol,
+                  ...siblings.slice(firstModIdx),
+                ];
+                const orderRank = new Map(orderedSiblings.map((c, idx) => [c.id, idx]));
+                nextColumns = nextColumns.map((c) =>
+                  orderRank.has(c.id) ? { ...c, orderIndex: orderRank.get(c.id)! } : c
+                );
+              }
+            }
+
+            const currentOrder = getCanonicalItemOrder(t);
+            const nextOrder =
+              newCol.folderId === null ? [...currentOrder, newCol.id] : currentOrder;
+            return syncTabOrderIndices(
+              { ...t, folders: nextFolders, columns: nextColumns },
+              nextOrder
+            );
+          }),
+        };
+        return recalculateBook(pruneOrphanAverageSources(nextBook).book, ws.rubrics);
+      });
+      return newCol;
+    },
+    [activeBook, activeTab, workspace.settings.defaultColumnWidth, mutateActiveBook]
   );
 
   const updateColumn = useCallback<GradebookContextValue['updateColumn']>(
@@ -5958,6 +6027,7 @@ function resolveGlobalSummaryRows(ws: GradebookWorkspace): ColumnSummaryMetric[]
     stepFolder,
     resizeFolder,
     addColumn,
+    addQuickRecurringColumn,
     updateColumn,
     deleteColumn,
     clearColumnCells,

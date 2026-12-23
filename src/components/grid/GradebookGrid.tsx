@@ -102,6 +102,12 @@ import {
   resolveColumnLomloeSummary,
 } from '../../engine/lomloe';
 import {
+  detectFolderQuickRecurringKind,
+  getQuickRecurringSuggestion,
+  getQuickRecurringSuggestionsForTab,
+  type QuickRecurringKind,
+} from '../../engine/quickRecurringTasks';
+import {
   getFolderAllDescendantColumns,
   getMaxFolderDepth,
   getTabDisplayOrder,
@@ -368,6 +374,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     moveColumnToFolder,
     moveColumnsToTab,
     addFolder,
+    addQuickRecurringColumn,
     deleteFolder,
     toggleFolderCollapse,
     setColumnLomloeCriteria,
@@ -2677,6 +2684,29 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
     [activeBook, activeTab?.isLocked, setCellData]
   );
 
+  const handleQuickAddRecurring = useCallback(
+    (kind: QuickRecurringKind, overrideFolderId?: string | null) => {
+      const created = addQuickRecurringColumn(kind, overrideFolderId);
+      if (!created) return;
+      const targetFolderName = created.folderId
+        ? activeTab?.folders.find((f) => f.id === created.folderId)?.title ?? null
+        : null;
+      showCopyToast(
+        targetFolderName
+          ? `${created.title} añadido en «${targetFolderName}»`
+          : `${created.title} añadido`
+      );
+      requestAnimationFrame(() => {
+        const firstStudent = visibleStudents[0];
+        if (firstStudent) {
+          selectSingleCell(firstStudent.id, created.id);
+          ensureCellVisible(firstStudent.id, created.id, 'smooth');
+        }
+      });
+    },
+    [addQuickRecurringColumn, activeTab, showCopyToast, visibleStudents, selectSingleCell, ensureCellVisible]
+  );
+
   const copySelectionToClipboard = useCallback(() => {
     if (selectedColumnTarget) {
       return copyColumnAlphabetical(selectedColumnTarget);
@@ -4903,6 +4933,29 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 </span>
               )}
             </span>
+            {(() => {
+              const recKind = !activeTab.isLocked ? detectFolderQuickRecurringKind(folder) : null;
+              if (!recKind) return null;
+              const recSugg = getQuickRecurringSuggestion(activeTab, recKind, folder.id);
+              return (
+                <button
+                  type="button"
+                  data-quick-add-folder-btn={folder.id}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleQuickAddRecurring(recKind, folder.id);
+                  }}
+                  title={`Añadir rápido: ${recSugg.title}`}
+                  aria-label={`Añadir rápido ${recSugg.title} en ${folder.title}`}
+                  className="p-0.5 rounded hover:bg-black/15 text-slate-800 shrink-0"
+                >
+                  <Plus style={baseSmallIconStyle} />
+                </button>
+              );
+            })()}
             <button
               type="button"
               onClick={(e) => {
@@ -5098,13 +5151,15 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                 </button>
               ) : (
                 <span className="text-[0.76em] font-semibold text-slate-600/85 text-center whitespace-normal break-normal [overflow-wrap:normal] [word-break:normal] leading-tight px-0.5">
-                  {folder.summaryMode === 'SUM'
-                    ? 'Suma'
-                    : folder.summaryMode === 'MAX'
-                      ? 'Máx.'
-                      : folder.summaryMode === 'MIN'
-                        ? 'Mín.'
-                        : 'Media'}
+                  {folder.summaryMode === 'BASE_MODULATOR'
+                    ? `Base ${folder.baseScore ?? 8}`
+                    : folder.summaryMode === 'SUM'
+                      ? 'Suma'
+                      : folder.summaryMode === 'MAX'
+                        ? 'Máx.'
+                        : folder.summaryMode === 'MIN'
+                          ? 'Mín.'
+                          : 'Media'}
                 </span>
               )}
             </div>
@@ -6158,8 +6213,8 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     e.stopPropagation();
                     if (!showAddColMenu && addBtnRef.current) {
                       const rect = addBtnRef.current.getBoundingClientRect();
-                      const menuW = 248;
-                      const menuH = 260;
+                      const menuW = 264;
+                      const menuH = 420;
                       const pad = 12;
                       // Prefer right-aligned or left-aligned right next to the + button without clipping
                       let left = rect.left;
@@ -6193,10 +6248,36 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
                     onMouseDown={(e) => e.stopPropagation()}
                     onPointerDown={(e) => e.stopPropagation()}
                     style={{ top: addMenuPos.top, left: addMenuPos.left }}
-                    className="fixed w-62 bg-white border border-slate-200 rounded-2xl shadow-2xl py-2 z-[90] text-left text-xs font-normal"
+                    className="fixed w-66 max-h-[min(86dvh,480px)] overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-2xl py-2 z-[90] text-left text-xs font-normal"
                   >
+                    <div className="px-3.5 py-1.5 font-bold text-indigo-950 bg-indigo-50/60 border-b border-indigo-100">
+                      Añadir rápido (1 clic)
+                    </div>
+                    <div className="p-1.5 grid grid-cols-2 gap-1 border-b border-slate-100 bg-indigo-50/25">
+                      {getQuickRecurringSuggestionsForTab(activeTab).map((sugg) => (
+                        <button
+                          key={sugg.kind}
+                          type="button"
+                          data-quick-add-menu-btn={sugg.kind}
+                          onClick={() => {
+                            setShowAddColMenu(false);
+                            handleQuickAddRecurring(sugg.kind);
+                          }}
+                          title={`${sugg.title} (${sugg.subtitle})`}
+                          className="px-2 py-1.5 rounded-xl border border-indigo-200/80 bg-white hover:bg-indigo-50 hover:border-indigo-400 text-left transition-colors"
+                        >
+                          <div className="font-bold text-slate-900 flex items-center gap-1 leading-tight">
+                            <Plus className="w-3 h-3 text-indigo-600 shrink-0" />
+                            <span className="truncate">{sugg.title}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                            {sugg.subtitle}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                     <div className="px-3.5 py-1.5 font-bold text-slate-900 border-b border-slate-100">
-                      Añadir al cuaderno
+                      Añadir columna personalizada
                     </div>
                     <button
                       type="button"
@@ -12029,6 +12110,7 @@ export const GradebookGrid: React.FC<GradebookGridProps> = ({
             isTabLocked={Boolean(activeTab.isLocked)}
             onClose={() => setHeaderContextMenu(null)}
             onNewColumn={(presetType, folderId) => onNewColumn(presetType, folderId)}
+            onQuickAddRecurring={(kind, folderId) => handleQuickAddRecurring(kind, folderId)}
             onEditColumn={(col) => onEditColumn(col)}
             onCopyColumnsToClass={onCopyColumnsToClass}
             onMoveColumnsToTab={(colIds, targetTabId) => {

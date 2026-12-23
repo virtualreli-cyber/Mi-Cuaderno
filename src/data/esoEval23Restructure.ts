@@ -1,6 +1,6 @@
 import { parseClassCourseMeta } from '../engine/analytics';
 import { findFixedTabInBook, getTabFixedKey } from '../engine/fixedTabs';
-import { recalculateBook } from '../engine/gradeMath';
+import { pruneOrphanAverageSources, recalculateBook } from '../engine/gradeMath';
 import { inferReligionCourseKey } from '../engine/lomloe';
 import { syncTabOrderIndices } from '../engine/tabLayout';
 import type {
@@ -22,6 +22,12 @@ export const ESO_EVAL_WEIGHTS = {
   trabajos: 20,
   convivencia: 15,
   examen: 40,
+} as const;
+
+/** Pesos internos dentro de la carpeta Libreta (25% global = 20% rúbrica + 5% Plickers) */
+export const ESO_LIBRETA_INTERNAL_WEIGHTS = {
+  rubric: 80,
+  plickers: 20,
 } as const;
 
 const TARGET_ESO_LEVELS = new Set(['1_ESO', '2_ESO', '3_ESO', '4_ESO']);
@@ -753,5 +759,239 @@ export function applyEsoFolderOrderV9(classes: ClassBook[]): ClassBook[] {
     });
 
     return bookChanged ? { ...book, tabs: nextTabs } : book;
+  });
+}
+
+export function makeV10PlickersFolderId(
+  bookId: string,
+  evalKey: 'EVAL_2' | 'EVAL_3'
+): string {
+  return `fld_v10_plickers_${evalKey.toLowerCase()}_${safeIdSegment(bookId)}`;
+}
+
+export function makeV10Plickers1ColumnId(
+  bookId: string,
+  evalKey: 'EVAL_2' | 'EVAL_3'
+): string {
+  return `col_v10_plickers1_${evalKey.toLowerCase()}_${safeIdSegment(bookId)}`;
+}
+
+export function isAusenciasColumnTitle(title: string | null | undefined): boolean {
+  const norm = normalizeMatch(title);
+  if (!norm) return false;
+  return /^(?:ausencias?|faltas?(?:\s+de\s+asistencia)?|asistencia|control\s+de\s+(?:asistencia|ausencias|faltas))(?:\s+\d+|\s*[-–:.]\s*.*)?$/.test(
+    norm
+  );
+}
+
+/**
+ * Migración v10:
+ * 1. Elimina las columnas de ausencias/faltas de asistencia que no se utilizan en todas las clases.
+ * 2. En todas las clases reales de ESO (2.ª y 3.ª Evaluación), añade dentro de la carpeta `Libreta`
+ *    una subcarpeta `Plickers` (media aritmética de todos los Plickers) con `Plickers 1`, y configura
+ *    `Libreta` como media ponderada: 80% rúbrica Libreta (20% global) + 20% Plickers (5% global).
+ */
+export function applyV10RemoveAusenciasAndAddPlickers(
+  rubrics: RubricEntity[],
+  classes: ClassBook[],
+  defaultColumnWidth = 108
+): ClassBook[] {
+  const colWidth = Math.max(96, Math.min(200, defaultColumnWidth));
+  const targetKeys = new Set<FixedTabKey>(['EVAL_2', 'EVAL_3']);
+
+  return classes.map((book) => {
+    if (book.isTemplate) return book;
+
+    let bookChanged = false;
+    const removedColIds = new Set<string>();
+    const isEso = isTargetEsoClass(book);
+
+    const nextTabs = (book.tabs ?? []).map((tab) => {
+      let tabChanged = false;
+      let nextFolders = [...(tab.folders ?? [])];
+      let nextColumns = [...(tab.columns ?? [])];
+      let nextItemOrder = tab.itemOrder ? [...tab.itemOrder] : undefined;
+
+      // 1. Remove attendance / ausencias columns across all tabs
+      const keptCols: ColumnEntity[] = [];
+      for (const col of nextColumns) {
+        if (isAusenciasColumnTitle(col.title)) {
+          removedColIds.add(col.id);
+          tabChanged = true;
+        } else {
+          keptCols.push(col);
+        }
+      }
+      if (tabChanged) {
+        nextColumns = keptCols;
+        // Remove empty attendance-only folders if any
+        const removedFolderIds = new Set<string>();
+        nextFolders = nextFolders.filter((f) => {
+          const hasChildren =
+            nextColumns.some((c) => c.folderId === f.id) ||
+            nextFolders.some((sf) => sf.parentFolderId === f.id);
+          if (!hasChildren && isAusenciasColumnTitle(f.title)) {
+            removedFolderIds.add(f.id);
+            return false;
+          }
+          return true;
+        });
+        nextFolders = nextFolders.map((f) => {
+          if (!f.columnWeights) return f;
+          const cleanedW: Record<string, number> = {};
+          let wChanged = false;
+          for (const [k, v] of Object.entries(f.columnWeights)) {
+            if (removedColIds.has(k) || removedFolderIds.has(k)) {
+              wChanged = true;
+            } else {
+              cleanedW[k] = v;
+            }
+          }
+          return wChanged ? { ...f, columnWeights: cleanedW } : f;
+        });
+        if (nextItemOrder) {
+          nextItemOrder = nextItemOrder.filter(
+            (id) => !removedColIds.has(id) && !removedFolderIds.has(id)
+          );
+        }
+      }
+
+      // 2. For ESO 2ª & 3ª Evaluación: ensure Plickers subfolder inside Libreta with 80/20 weighted mean
+      const fKey = getTabFixedKey(tab);
+      if (isEso && fKey && targetKeys.has(fKey)) {
+        const evalKey = fKey as 'EVAL_2' | 'EVAL_3';
+        const libretaFolder = nextFolders.find(
+          (f) => !f.parentFolderId && resolveExistingFolderRole(f) === 'libreta'
+        );
+
+        if (libretaFolder) {
+          const detPlickersFolderId = makeV10PlickersFolderId(book.id, evalKey);
+          let plickersFolder = nextFolders.find(
+            (f) =>
+              f.id === detPlickersFolderId ||
+              (f.parentFolderId === libretaFolder.id && /\bplickers\b/.test(normalizeMatch(f.title)))
+          );
+
+          if (!plickersFolder) {
+            plickersFolder = {
+              id: detPlickersFolderId,
+              parentFolderId: libretaFolder.id,
+              title: 'Plickers',
+              color: '#CCFBF1',
+              orderIndex: 99,
+              isCollapsed: false,
+              summaryMode: 'ARITHMETIC_MEAN',
+              ignoreEmpty: true,
+              colorMode: 'CELL_BG',
+            };
+            nextFolders.push(plickersFolder);
+            tabChanged = true;
+          } else {
+            nextFolders = nextFolders.map((f) =>
+              f.id === plickersFolder!.id
+                ? {
+                    ...f,
+                    parentFolderId: libretaFolder.id,
+                    summaryMode: f.summaryMode ?? 'ARITHMETIC_MEAN',
+                    ignoreEmpty: f.ignoreEmpty ?? true,
+                    colorMode: f.colorMode ?? 'CELL_BG',
+                  }
+                : f
+            );
+            tabChanged = true;
+          }
+
+          // Ensure at least "Plickers 1" exists inside the Plickers subfolder
+          const plickersCols = nextColumns.filter((c) => c.folderId === plickersFolder!.id);
+          if (plickersCols.length === 0) {
+            nextColumns.push({
+              id: makeV10Plickers1ColumnId(book.id, evalKey),
+              folderId: plickersFolder.id,
+              title: 'Plickers 1',
+              description: 'Cuestionario Plickers (cuenta dentro del 5% de la nota global).',
+              color: '#FFFFFF',
+              width: Math.min(colWidth, 104),
+              orderIndex: 0,
+              type: 'NUMERIC',
+              headerOrientation: 'HORIZONTAL',
+              minValue: 0,
+              maxValue: 10,
+              decimals: 2,
+              passThreshold: book.passThreshold ?? 5,
+              colorMode: 'CELL_BG',
+            });
+            tabChanged = true;
+          }
+
+          // Configure Libreta folder as WEIGHTED_MEAN: 80% Libreta rubric (20% global) + 20% Plickers (5% global)
+          const libretaDirectCols = nextColumns
+            .filter((c) => c.folderId === libretaFolder.id && c.type !== 'TEXT')
+            .sort((a, b) => a.orderIndex - b.orderIndex);
+          const rubricLibretaCol =
+            libretaDirectCols.find((c) => c.type === 'RUBRIC') ??
+            libretaDirectCols.find((c) => isLibretaLikeTitle(c.title)) ??
+            libretaDirectCols[0];
+
+          const nextWeights: Record<string, number> = {
+            ...(libretaFolder.columnWeights ?? {}),
+            [plickersFolder.id]: ESO_LIBRETA_INTERNAL_WEIGHTS.plickers,
+          };
+          if (rubricLibretaCol) {
+            nextWeights[rubricLibretaCol.id] = ESO_LIBRETA_INTERNAL_WEIGHTS.rubric;
+          }
+
+          nextFolders = nextFolders.map((f) => {
+            if (f.id === libretaFolder.id) {
+              return {
+                ...f,
+                summaryMode: 'WEIGHTED_MEAN',
+                ignoreEmpty: true,
+                columnWeights: nextWeights,
+              };
+            }
+            if (f.id === plickersFolder!.id) {
+              return {
+                ...f,
+                orderIndex: Math.max(...libretaDirectCols.map((c) => c.orderIndex), 0) + 1,
+              };
+            }
+            return f;
+          });
+          tabChanged = true;
+        }
+      }
+
+      if (!tabChanged) return tab;
+      bookChanged = true;
+      return syncTabOrderIndices(
+        {
+          ...tab,
+          folders: nextFolders,
+          columns: nextColumns,
+          itemOrder: nextItemOrder,
+        },
+        nextItemOrder
+      );
+    });
+
+    if (!bookChanged) return book;
+
+    let nextCells = book.cells;
+    if (removedColIds.size > 0) {
+      nextCells = {};
+      for (const [k, cell] of Object.entries(book.cells ?? {})) {
+        const colId = k.split('::')[1];
+        if (colId && removedColIds.has(colId)) continue;
+        nextCells[k] = cell;
+      }
+    }
+
+    const updatedBook: ClassBook = {
+      ...book,
+      tabs: nextTabs,
+      cells: nextCells,
+    };
+    const { book: pruned } = pruneOrphanAverageSources(updatedBook);
+    return recalculateBook(pruned, rubrics);
   });
 }

@@ -34,6 +34,11 @@ import {
   type ColumnFilterCriterion,
   type FolderFilterCriterion,
 } from '../../engine/studentFilters';
+import {
+  detectFolderQuickRecurringKind,
+  getQuickRecurringSuggestion,
+  type QuickRecurringKind,
+} from '../../engine/quickRecurringTasks';
 import { getFolderHierarchyLabel, getValidParentFolderId } from '../../engine/tabLayout';
 import type { ColumnEntity, ColumnType, FolderEntity, TabEntity } from '../../types/gradebook';
 
@@ -69,6 +74,7 @@ interface HeaderContextMenuProps {
   isTabLocked: boolean;
   onClose: () => void;
   onNewColumn: (presetType: ColumnType, folderId: string | null) => void;
+  onQuickAddRecurring?: (kind: QuickRecurringKind, folderId: string | null) => void;
   onEditColumn: (col: ColumnEntity) => void;
   onCopyColumnsToClass?: (columnIds: string[]) => void;
   onMoveColumnsToTab: (columnIds: string[], targetTabId: string) => void;
@@ -101,6 +107,7 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
   isTabLocked,
   onClose,
   onNewColumn,
+  onQuickAddRecurring,
   onEditColumn,
   onCopyColumnsToClass,
   onMoveColumnsToTab,
@@ -729,6 +736,10 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
         const directSubfolderCount = activeTab.folders.filter(
           (f) => getValidParentFolderId(activeTab, f.id) === folder.id
         ).length;
+        const folderRecurringKind = detectFolderQuickRecurringKind(folder);
+        const folderRecurringSuggestion = folderRecurringKind
+          ? getQuickRecurringSuggestion(activeTab, folderRecurringKind, folder.id)
+          : null;
         return (
           <>
             {/* Folder Header Strip */}
@@ -748,6 +759,31 @@ export const HeaderContextMenu: React.FC<HeaderContextMenuProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* 1-click Recurring Quick Add for Convivencia / Plickers / Trabajos / Exámenes */}
+            {folderRecurringSuggestion && onQuickAddRecurring && !isTabLocked && (
+              <div className="px-2.5 pt-2 pb-1.5 border-b border-indigo-100 bg-indigo-50/55">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onClose();
+                    onQuickAddRecurring(folderRecurringSuggestion.kind, folder.id);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center justify-between gap-2 shadow-2xs transition-colors"
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">Añadir rápido: {folderRecurringSuggestion.title}</span>
+                  </span>
+                  {folderRecurringSuggestion.kind === 'VISADO' && (
+                    <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-white/20 shrink-0">
+                      10/5/0
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
 
             {/* Quick Add inside Folder */}
             {renderQuickAddRow(folder.id, `Añadir columna en «${folder.title}»`)}
