@@ -340,7 +340,7 @@ describe('Reestructuración ESO 2ª y 3ª Evaluación (v8) + Convivencia BASE_MO
     };
 
     const hydrated = hydrateWorkspace(raw)!;
-    expect(hydrated.version).toBe(8);
+    expect(hydrated.version).toBe(9);
     // Did NOT create any new rubric for Libreta
     expect(hydrated.rubrics.filter((r) => r.title.toLowerCase().includes('libreta'))).toHaveLength(1);
 
@@ -356,14 +356,14 @@ describe('Reestructuración ESO 2ª y 3ª Evaluación (v8) + Convivencia BASE_MO
     expect(ev1.folders).toHaveLength(0);
     expect(ev1.columns.map((c) => c.id)).toEqual(['col-ev1-libreta', 'col-nota-ev1']);
 
-    // 1º ESO: 2ª Evaluación restructured cleanly
+    // 1º ESO: 2ª Evaluación restructured cleanly in order Convivencia, Libreta, Trabajos, Exámenes
     const ev2 = findFixedTabInBook(eso1, 'EVAL_2')!;
-    expect(ev2.folders.map((f) => f.title)).toEqual(['Libreta', 'Trabajos', 'Convivencia', 'Examen']);
+    expect(ev2.folders.map((f) => f.title)).toEqual(['Convivencia', 'Libreta', 'Trabajos', 'Exámenes']);
 
+    const fConv = ev2.folders.find((f) => f.title === 'Convivencia')!;
     const fLib = ev2.folders.find((f) => f.title === 'Libreta')!;
     const fTrab = ev2.folders.find((f) => f.title === 'Trabajos')!;
-    const fConv = ev2.folders.find((f) => f.title === 'Convivencia')!;
-    const fExam = ev2.folders.find((f) => f.title === 'Examen')!;
+    const fExam = ev2.folders.find((f) => f.title === 'Exámenes')!;
 
     expect(fLib.lomloeCriteriaIds).toEqual([...ESO_LIBRETA_LOMLOE_CRITERIA]);
     expect(fConv.lomloeCriteriaIds).toEqual([...ESO_CONVIVENCIA_LOMLOE_CRITERIA]);
@@ -385,22 +385,22 @@ describe('Reestructuración ESO 2ª y 3ª Evaluación (v8) + Convivencia BASE_MO
     expect(libCol.type).toBe('RUBRIC');
     expect(libCol.rubricId).toBe(EXISTING_LIBRETA_RUBRIC.id);
 
-    // Primary Nota 2ª Ev. reused ID and updated weights 25/20/15/40
+    // Primary Nota 2ª Ev. reused ID and updated weights 15/25/20/40
     const notaEv2 = ev2.columns.find((c) => c.id === 'col-nota-ev2-existing')!;
     expect(notaEv2).toBeDefined();
-    expect(notaEv2.averageConfig?.sourceColumnIds).toEqual([fLib.id, fTrab.id, fConv.id, fExam.id]);
+    expect(notaEv2.averageConfig?.sourceColumnIds).toEqual([fConv.id, fLib.id, fTrab.id, fExam.id]);
     expect(notaEv2.averageConfig?.weights).toEqual({
+      [fConv.id]: ESO_EVAL_WEIGHTS.convivencia,
       [fLib.id]: ESO_EVAL_WEIGHTS.libreta,
       [fTrab.id]: ESO_EVAL_WEIGHTS.trabajos,
-      [fConv.id]: ESO_EVAL_WEIGHTS.convivencia,
       [fExam.id]: ESO_EVAL_WEIGHTS.examen,
     });
 
-    // 3ª Evaluación (previously empty) receives exact default tasks: Libreta, Trabajo 1, Visado 1, Ajustes ±0,5, Examen, Nota 3.ª Ev.
+    // 3ª Evaluación (previously empty) receives exact default tasks in order Convivencia, Libreta, Trabajos, Exámenes
     const ev3 = findFixedTabInBook(eso1, 'EVAL_3')!;
-    expect(ev3.folders.map((f) => f.title)).toEqual(['Libreta', 'Trabajos', 'Convivencia', 'Examen']);
+    expect(ev3.folders.map((f) => f.title)).toEqual(['Convivencia', 'Libreta', 'Trabajos', 'Exámenes']);
     const fTrab3 = ev3.folders.find((f) => f.title === 'Trabajos')!;
-    const fExam3 = ev3.folders.find((f) => f.title === 'Examen')!;
+    const fExam3 = ev3.folders.find((f) => f.title === 'Exámenes')!;
     expect(ev3.columns.filter((c) => c.folderId === fTrab3.id).map((c) => c.title)).toEqual(['Trabajo 1']);
     expect(ev3.columns.filter((c) => c.folderId === fExam3.id).map((c) => c.title)).toEqual(['Examen']);
   });
@@ -477,5 +477,44 @@ describe('Reestructuración ESO 2ª y 3ª Evaluación (v8) + Convivencia BASE_MO
     )!;
     expect(mergedConv.lomloeCriteriaIds).toEqual(['2.1', '2.2', '3.1']);
     expect(mergedConv.isCollapsed).toBe(true);
+  });
+
+  it('migrates an already-v8 workspace to v9 placing Convivencia before Libreta and renaming Examen -> Exámenes', () => {
+    const v8Workspace: Partial<GradebookWorkspace> = {
+      version: 8,
+      rubrics: [EXISTING_LIBRETA_RUBRIC],
+      classes: [
+        makeBook({
+          id: 'cls-3a',
+          name: '3º ESO A',
+          tabs: [
+            {
+              id: 'tab-3a-ev2',
+              fixedKey: 'EVAL_2',
+              title: '2.ª Evaluación',
+              color: '#FEF9C3',
+              orderIndex: 2,
+              itemOrder: ['f-lib', 'f-trab', 'f-conv', 'f-ex', 'c-nota'],
+              folders: [
+                { id: 'f-lib', title: 'Libreta', color: '#DCFCE7', orderIndex: 0, isCollapsed: false, summaryMode: 'ARITHMETIC_MEAN', lomloeCriteriaIds: ['1.1', '3.1', '5.1'] },
+                { id: 'f-trab', title: 'Trabajos', color: '#DBEAFE', orderIndex: 1, isCollapsed: false, summaryMode: 'ARITHMETIC_MEAN' },
+                { id: 'f-conv', title: 'Convivencia', color: '#FEF3C7', orderIndex: 2, isCollapsed: false, summaryMode: 'BASE_MODULATOR', baseScore: 8, lomloeCriteriaIds: ['2.1', '2.2'] },
+                { id: 'f-ex', title: 'Examen', color: '#FFE4E6', orderIndex: 3, isCollapsed: false, summaryMode: 'ARITHMETIC_MEAN' },
+              ],
+              columns: [
+                { id: 'c-nota', folderId: null, title: 'Nota 2.ª Ev.', color: '#FEF9C3', width: 108, orderIndex: 4, type: 'AVERAGE', minValue: 0, maxValue: 10, decimals: 2, passThreshold: 5, colorMode: 'CELL_BG', averageConfig: { sourceColumnIds: ['f-lib', 'f-trab', 'f-conv', 'f-ex'], weights: { 'f-lib': 25, 'f-trab': 20, 'f-conv': 15, 'f-ex': 40 }, ignoreEmpty: true } },
+              ],
+            },
+          ],
+        }),
+      ],
+    };
+
+    const migrated = hydrateWorkspace(v8Workspace)!;
+    expect(migrated.version).toBe(9);
+    const ev2 = findFixedTabInBook(migrated.classes[0], 'EVAL_2')!;
+    expect(ev2.itemOrder).toEqual(['f-conv', 'f-lib', 'f-trab', 'f-ex', 'c-nota']);
+    expect(ev2.folders.map((f) => f.title)).toEqual(['Convivencia', 'Libreta', 'Trabajos', 'Exámenes']);
+    expect(ev2.columns[0].averageConfig?.sourceColumnIds).toEqual(['f-conv', 'f-lib', 'f-trab', 'f-ex']);
   });
 });

@@ -262,12 +262,27 @@ function restructureEsoEvalTab(
   const existingConvivenciaFolder = oldFolderById.get(convivenciaFolderId);
   const existingExamenFolder = oldFolderById.get(examenFolderId);
 
+  const convivenciaFolder: FolderEntity = {
+    ...(existingConvivenciaFolder ?? {}),
+    id: convivenciaFolderId,
+    title: 'Convivencia',
+    color: existingConvivenciaFolder?.color || '#FEF3C7',
+    orderIndex: 0,
+    isCollapsed: existingConvivenciaFolder?.isCollapsed ?? false,
+    summaryMode: 'BASE_MODULATOR',
+    baseScore: ESO_CONVIVENCIA_BASE_SCORE,
+    ignoreEmpty: true,
+    colorMode: existingConvivenciaFolder?.colorMode ?? 'CELL_BG',
+    lomloeCriteriaIds: [...ESO_CONVIVENCIA_LOMLOE_CRITERIA],
+  };
+  delete convivenciaFolder.parentFolderId;
+
   const libretaFolder: FolderEntity = {
     ...(existingLibretaFolder ?? {}),
     id: libretaFolderId,
     title: 'Libreta',
     color: existingLibretaFolder?.color || '#DCFCE7',
-    orderIndex: 0,
+    orderIndex: 1,
     isCollapsed: existingLibretaFolder?.isCollapsed ?? false,
     summaryMode: existingLibretaFolder?.summaryMode ?? 'ARITHMETIC_MEAN',
     ignoreEmpty: existingLibretaFolder?.ignoreEmpty ?? true,
@@ -281,7 +296,7 @@ function restructureEsoEvalTab(
     id: trabajosFolderId,
     title: 'Trabajos',
     color: existingTrabajosFolder?.color || '#DBEAFE',
-    orderIndex: 1,
+    orderIndex: 2,
     isCollapsed: existingTrabajosFolder?.isCollapsed ?? false,
     summaryMode: existingTrabajosFolder?.summaryMode ?? 'ARITHMETIC_MEAN',
     ignoreEmpty: existingTrabajosFolder?.ignoreEmpty ?? true,
@@ -289,25 +304,10 @@ function restructureEsoEvalTab(
   };
   delete trabajosFolder.parentFolderId;
 
-  const convivenciaFolder: FolderEntity = {
-    ...(existingConvivenciaFolder ?? {}),
-    id: convivenciaFolderId,
-    title: 'Convivencia',
-    color: existingConvivenciaFolder?.color || '#FEF3C7',
-    orderIndex: 2,
-    isCollapsed: existingConvivenciaFolder?.isCollapsed ?? false,
-    summaryMode: 'BASE_MODULATOR',
-    baseScore: ESO_CONVIVENCIA_BASE_SCORE,
-    ignoreEmpty: true,
-    colorMode: existingConvivenciaFolder?.colorMode ?? 'CELL_BG',
-    lomloeCriteriaIds: [...ESO_CONVIVENCIA_LOMLOE_CRITERIA],
-  };
-  delete convivenciaFolder.parentFolderId;
-
   const examenFolder: FolderEntity = {
     ...(existingExamenFolder ?? {}),
     id: examenFolderId,
-    title: 'Examen',
+    title: 'Exámenes',
     color: existingExamenFolder?.color || '#FFE4E6',
     orderIndex: 3,
     isCollapsed: existingExamenFolder?.isCollapsed ?? false,
@@ -565,13 +565,13 @@ function restructureEsoEvalTab(
     });
   }
 
-  // Build/update the main evaluation AVERAGE column with official ESO weights (25/20/15/40)
+  // Build/update the main evaluation AVERAGE column with official ESO weights (15/25/20/40)
   const primaryAvgCol: ColumnEntity = {
     ...(existingPrimaryAvg ?? {}),
     id: primaryAvgId,
     folderId: null,
     title: existingPrimaryAvg?.title?.trim() || defaultEvalAvgTitle,
-    description: '25% Libreta · 20% Trabajos · 15% Convivencia · 40% Examen',
+    description: '15% Convivencia · 25% Libreta · 20% Trabajos · 40% Exámenes',
     color: existingPrimaryAvg?.color || '#FEF9C3',
     width: existingPrimaryAvg?.width ?? Math.max(96, colWidth),
     orderIndex: 99,
@@ -583,11 +583,11 @@ function restructureEsoEvalTab(
     passThreshold: existingPrimaryAvg?.passThreshold ?? book.passThreshold ?? 5,
     colorMode: existingPrimaryAvg?.colorMode ?? 'CELL_BG',
     averageConfig: {
-      sourceColumnIds: [libretaFolderId, trabajosFolderId, convivenciaFolderId, examenFolderId],
+      sourceColumnIds: [convivenciaFolderId, libretaFolderId, trabajosFolderId, examenFolderId],
       weights: {
+        [convivenciaFolderId]: ESO_EVAL_WEIGHTS.convivencia,
         [libretaFolderId]: ESO_EVAL_WEIGHTS.libreta,
         [trabajosFolderId]: ESO_EVAL_WEIGHTS.trabajos,
-        [convivenciaFolderId]: ESO_EVAL_WEIGHTS.convivencia,
         [examenFolderId]: ESO_EVAL_WEIGHTS.examen,
       },
       ignoreEmpty: true,
@@ -596,9 +596,9 @@ function restructureEsoEvalTab(
 
   // Re-index child columns sequentially inside each folder
   const orderedColumns: ColumnEntity[] = [
+    ...convivenciaCols.map((c, idx) => ({ ...c, orderIndex: idx })),
     ...libretaCols.map((c, idx) => ({ ...c, orderIndex: idx })),
     ...trabajosCols.map((c, idx) => ({ ...c, orderIndex: idx })),
-    ...convivenciaCols.map((c, idx) => ({ ...c, orderIndex: idx })),
     ...examenCols.map((c, idx) => ({ ...c, orderIndex: idx })),
     ...subFolderCols,
     primaryAvgCol,
@@ -606,9 +606,9 @@ function restructureEsoEvalTab(
   ];
 
   const desiredTopOrder: string[] = [
+    convivenciaFolderId,
     libretaFolderId,
     trabajosFolderId,
-    convivenciaFolderId,
     examenFolderId,
     primaryAvgId,
     ...standalonePreservedCols.map((c) => c.id),
@@ -617,9 +617,9 @@ function restructureEsoEvalTab(
   const rebuiltTab: TabEntity = {
     ...tab,
     folders: [
+      convivenciaFolder,
       libretaFolder,
       trabajosFolder,
-      convivenciaFolder,
       examenFolder,
       ...preservedSubfolders,
     ],
@@ -672,5 +672,86 @@ export function applyEsoEval23RestructureV8(
 
     if (!bookChanged) return book;
     return recalculateBook({ ...book, tabs: nextTabs }, rubrics);
+  });
+}
+
+/**
+ * Migración v9: Coloca en 2.ª y 3.ª Evaluación de todos los cursos de ESO las carpetas
+ * en el orden: Convivencia, Libreta, Trabajos, Exámenes (renombrando "Examen" -> "Exámenes"),
+ * preservando intactos todos los IDs, notas, comentarios, rúbricas y criterios.
+ */
+export function applyEsoFolderOrderV9(classes: ClassBook[]): ClassBook[] {
+  const targetKeys = new Set<FixedTabKey>(['EVAL_2', 'EVAL_3']);
+
+  return classes.map((book) => {
+    if (!isTargetEsoClass(book)) return book;
+
+    let bookChanged = false;
+    const nextTabs = (book.tabs ?? []).map((tab) => {
+      const fKey = getTabFixedKey(tab);
+      if (!fKey || !targetKeys.has(fKey)) return tab;
+
+      const rootFolders = (tab.folders ?? []).filter((f) => !f.parentFolderId);
+      const findByRole = (role: 'convivencia' | 'libreta' | 'trabajos' | 'examen') =>
+        rootFolders.find((f) => resolveExistingFolderRole(f) === role);
+
+      const fConv = findByRole('convivencia');
+      const fLib = findByRole('libreta');
+      const fTrab = findByRole('trabajos');
+      const fExam = findByRole('examen');
+
+      const priorityFolderIds = [fConv?.id, fLib?.id, fTrab?.id, fExam?.id].filter(
+        (id): id is string => Boolean(id)
+      );
+      if (priorityFolderIds.length === 0) return tab;
+
+      const prioritySet = new Set(priorityFolderIds);
+      const currentOrder =
+        tab.itemOrder && tab.itemOrder.length > 0
+          ? tab.itemOrder
+          : [
+              ...rootFolders.map((f) => f.id),
+              ...(tab.columns ?? []).filter((c) => !c.folderId).map((c) => c.id),
+            ];
+      const remainingTopIds = currentOrder.filter((id) => !prioritySet.has(id));
+      const desiredOrder = [...priorityFolderIds, ...remainingTopIds];
+
+      const nextFolders = (tab.folders ?? []).map((f) => {
+        if (fExam && f.id === fExam.id && normalizeMatch(f.title) === 'examen') {
+          return { ...f, title: 'Exámenes' };
+        }
+        return f;
+      });
+
+      const nextColumns = (tab.columns ?? []).map((c) => {
+        if (c.type !== 'AVERAGE' || !c.averageConfig) return c;
+        const src = c.averageConfig.sourceColumnIds ?? [];
+        const hasAll = priorityFolderIds.every((id) => src.includes(id));
+        if (!hasAll) return c;
+        const restSrc = src.filter((id) => !prioritySet.has(id));
+        return {
+          ...c,
+          ...(c.description?.includes('25% Libreta · 20% Trabajos · 15% Convivencia · 40% Examen')
+            ? { description: '15% Convivencia · 25% Libreta · 20% Trabajos · 40% Exámenes' }
+            : {}),
+          averageConfig: {
+            ...c.averageConfig,
+            sourceColumnIds: [...priorityFolderIds, ...restSrc],
+          },
+        };
+      });
+
+      bookChanged = true;
+      return syncTabOrderIndices(
+        {
+          ...tab,
+          folders: nextFolders,
+          columns: nextColumns,
+        },
+        desiredOrder
+      );
+    });
+
+    return bookChanged ? { ...book, tabs: nextTabs } : book;
   });
 }

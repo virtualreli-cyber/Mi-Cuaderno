@@ -178,7 +178,7 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6/v7)'
     };
 
     const hydrated = hydrateWorkspace(raw)!;
-    expect(hydrated.version).toBe(8);
+    expect(hydrated.version).toBe(9);
 
     // Rubric added once with 2 criteria at 50%/50%
     const rubricsMatch = hydrated.rubrics.filter((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID);
@@ -330,7 +330,7 @@ describe('Rúbrica y tarea Las religiones (3º ESO · 2ª Evaluación · v6/v7)'
     };
 
     const migrated = hydrateWorkspace(v6Workspace)!;
-    expect(migrated.version).toBe(8);
+    expect(migrated.version).toBe(9);
 
     const rubric = migrated.rubrics.find((r) => r.id === RUBRIC_3ESO_RELIGIONES_ID)!;
     expect(rubric.criteria).toEqual([

@@ -15,7 +15,10 @@ import {
   applyReligiones3EsoMigration,
   applyReligiones3EsoV7RubricUpdate,
 } from '../data/religiones3EsoPreset';
-import { applyEsoEval23RestructureV8 } from '../data/esoEval23Restructure';
+import {
+  applyEsoEval23RestructureV8,
+  applyEsoFolderOrderV9,
+} from '../data/esoEval23Restructure';
 import {
   ensureFixedTabsForBook,
   isFixedTabKey,
@@ -487,6 +490,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
   const shouldProvisionReligiones3Eso = rawVersion < 6;
   const shouldUpdateReligiones3EsoV7 = rawVersion < 7;
   const shouldRestructureEsoEval23V8 = rawVersion < 8;
+  const shouldOrderEsoFoldersV9 = rawVersion < 9;
   let classes = rawClasses.map((c) =>
     hydrateBook(
       c,
@@ -522,6 +526,9 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
         : 108
     );
   }
+  if (shouldOrderEsoFoldersV9) {
+    classes = applyEsoFolderOrderV9(classes);
+  }
   const templates = toArray<ClassBook>(raw.templates).map((t) =>
     hydrateBook(t, rubrics, true, false, shouldRecalcRubrics, false)
   );
@@ -551,7 +558,7 @@ export function hydrateWorkspace(raw: Partial<GradebookWorkspace>): GradebookWor
     settings: (raw.settings ?? {}) as GradebookWorkspace['settings'],
   });
   return {
-    version: Math.max(rawVersion, 8),
+    version: Math.max(rawVersion, 9),
     classes,
     templates,
     activeMode: raw.activeMode ?? 'CLASS',
