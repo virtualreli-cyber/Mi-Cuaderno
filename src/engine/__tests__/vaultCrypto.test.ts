@@ -5,8 +5,10 @@ import {
   encryptWithSessionKey,
   evaluatePassphraseStrength,
   isEncryptedEnvelope,
+  isVaultSessionExpired,
   unlockEncryptedEnvelope,
   VAULT_ENVELOPE_MARKER,
+  VAULT_SESSION_TTL_MS,
 } from '../../services/vaultCrypto';
 
 const TEST_ITERATIONS = 100_000; // fast in unit tests while staying >= min guard
@@ -168,5 +170,14 @@ describe('vaultCrypto (Zero-Knowledge E2EE)', () => {
     expect(evaluatePassphraseStrength('corta').valid).toBe(false);
     expect(evaluatePassphraseStrength('diezletras').valid).toBe(true);
     expect(evaluatePassphraseStrength('MiFraseMuyFuerte2026!').score).toBe(3);
+  });
+
+  it('keeps persisted vault sessions alive up to 48 hours of inactivity and expires at >= 48h', () => {
+    expect(VAULT_SESSION_TTL_MS).toBe(48 * 60 * 60 * 1000);
+    const t0 = 1_700_000_000_000;
+    expect(isVaultSessionExpired(t0, t0 + 47 * 60 * 60 * 1000 + 59 * 60 * 1000)).toBe(false);
+    expect(isVaultSessionExpired(t0, t0 + 48 * 60 * 60 * 1000)).toBe(true);
+    expect(isVaultSessionExpired(t0, t0 + 72 * 60 * 60 * 1000)).toBe(true);
+    expect(isVaultSessionExpired(0, t0)).toBe(true);
   });
 });

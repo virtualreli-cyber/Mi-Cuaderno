@@ -15,6 +15,12 @@
 export const VAULT_ENVELOPE_MARKER = 'CUADERNO_E2EE_V1' as const;
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
 export const MIN_PASSPHRASE_LENGTH = 10;
+/** Tiempo máximo de inactividad antes de volver a pedir la contraseña maestra (48 horas) */
+export const VAULT_SESSION_TTL_MS = 48 * 60 * 60 * 1000;
+
+const VAULT_SESSION_IDB_NAME = 'cuaderno_vault_session_v1';
+const VAULT_SESSION_IDB_STORE = 'sessions';
+const VAULT_SESSION_IDB_KEY = 'active';
 
 const SALT_BYTE_LENGTH = 32; // 256-bit salt
 const IV_BYTE_LENGTH = 12; // 96-bit GCM nonce
@@ -42,6 +48,14 @@ export interface VaultSessionKey {
 // Strict RAM-only vault session holder (cleared on lock & signOut)
 let activeVaultSession: VaultSessionKey | null = null;
 
+interface PersistedVaultSessionRecord {
+  key: CryptoKey;
+  salt: string;
+  iterations: number;
+  scope: string;
+  lastActivityAt: number;
+}
+
 export function getActiveVaultSession(): VaultSessionKey | null {
   return activeVaultSession;
 }
@@ -52,6 +66,142 @@ export function setActiveVaultSession(session: VaultSessionKey | null): void {
 
 export function clearActiveVaultSession(): void {
   activeVaultSession = null;
+}
+
+export function isVaultSessionExpired(
+  lastActivityAt: number,
+  now: number = Date.now(),
+  ttlMs: number = VAULT_SESSION_TTL_MS
+): boolean {
+  if (typeof lastActivityAt !== 'number' || !Number.isFinite(lastActivityAt) || lastActivityAt <= 0) {
+    return true;
+  }
+  return now - lastActivityAt >= ttlMs;
+}
+
+function openVaultSessionDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(VAULT_SESSION_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(VAULT_SESSION_IDB_STORE)) {
+          req.result.createObjectStore(VAULT_SESSION_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Persists the NON-EXTRACTABLE AES-256-GCM CryptoKey inside this origin's IndexedDB
+ * (structured clone preserves `extractable: false`) along with `lastActivityAt` so page reloads,
+ * PWA updates, and iOS/iPadOS background suspension stay unlocked up to 48h of inactivity.
+ */
+export async function persistVaultSession(
+  session: VaultSessionKey,
+  now: number = Date.now()
+): Promise<void> {
+  const db = await openVaultSessionDb();
+  if (!db) return;
+  const record: PersistedVaultSessionRecord = {
+    key: session.key,
+    salt: session.salt,
+    iterations: session.iterations,
+    scope: session.scope,
+    lastActivityAt: now,
+  };
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_SESSION_IDB_STORE, 'readwrite');
+      tx.objectStore(VAULT_SESSION_IDB_STORE).put(record, VAULT_SESSION_IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function touchPersistedVaultSession(now: number = Date.now()): Promise<void> {
+  const cur = activeVaultSession;
+  if (!cur) return;
+  await persistVaultSession(cur, now);
+}
+
+export async function clearPersistedVaultSession(): Promise<void> {
+  const db = await openVaultSessionDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_SESSION_IDB_STORE, 'readwrite');
+      tx.objectStore(VAULT_SESSION_IDB_STORE).delete(VAULT_SESSION_IDB_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Attempts to restore a previously persisted non-extractable vault session from IndexedDB
+ * if it matches `expectedScope`/`expectedSalt` and has been active within the last 48 hours.
+ * Expired sessions are automatically purged.
+ */
+export async function restorePersistedVaultSession(
+  expectedScope?: string,
+  expectedSalt?: string,
+  now: number = Date.now()
+): Promise<VaultSessionKey | null> {
+  const db = await openVaultSessionDb();
+  if (!db) return null;
+  const raw = await new Promise<unknown>((resolve) => {
+    try {
+      const tx = db.transaction(VAULT_SESSION_IDB_STORE, 'readonly');
+      const req = tx.objectStore(VAULT_SESSION_IDB_STORE).get(VAULT_SESSION_IDB_KEY);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Partial<PersistedVaultSessionRecord>;
+  if (
+    !rec.key ||
+    typeof rec.salt !== 'string' ||
+    typeof rec.iterations !== 'number' ||
+    typeof rec.scope !== 'string' ||
+    typeof rec.lastActivityAt !== 'number'
+  ) {
+    await clearPersistedVaultSession();
+    return null;
+  }
+  if (isVaultSessionExpired(rec.lastActivityAt, now)) {
+    await clearPersistedVaultSession();
+    return null;
+  }
+  if (expectedScope && rec.scope !== expectedScope) {
+    return null;
+  }
+  if (expectedSalt && rec.salt !== expectedSalt) {
+    await clearPersistedVaultSession();
+    return null;
+  }
+  const restored: VaultSessionKey = {
+    key: rec.key,
+    salt: rec.salt,
+    iterations: rec.iterations,
+    scope: rec.scope,
+  };
+  setActiveVaultSession(restored);
+  await persistVaultSession(restored, now);
+  return restored;
 }
 
 export function isEncryptedEnvelope(value: unknown): value is EncryptedEnvelope {

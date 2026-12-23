@@ -130,10 +130,16 @@ import {
 } from '../services/storage';
 import {
   clearActiveVaultSession,
+  clearPersistedVaultSession,
   createEncryptedVault,
+  decryptWithSessionKey,
   getActiveVaultSession,
+  persistVaultSession,
+  restorePersistedVaultSession,
   setActiveVaultSession,
+  touchPersistedVaultSession,
   unlockEncryptedEnvelope,
+  VAULT_SESSION_TTL_MS,
   type EncryptedEnvelope,
 } from '../services/vaultCrypto';
 import {
@@ -174,7 +180,8 @@ export type SyncStatus = 'local' | 'offline' | 'syncing' | 'synced' | 'error';
 
 export type VaultStatus = 'CHECKING' | 'NEEDS_SETUP' | 'LOCKED' | 'UNLOCKED';
 
-const VAULT_AUTO_LOCK_MS = 30 * 60 * 1000; // 30 min inactivity auto-lock
+const VAULT_AUTO_LOCK_MS = VAULT_SESSION_TTL_MS; // 48h inactivity auto-lock
+const VAULT_ACTIVITY_TOUCH_INTERVAL_MS = 60 * 1000; // throttle IDB timestamp writes to 1/min
 
 export interface GridNavigationTarget {
   seq: number;
@@ -1004,6 +1011,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           // Master passphrase was rotated on another device -> lock cleanly and ask for new key
           pendingVaultEnvelopeRef.current = newEnvelope;
           clearActiveVaultSession();
+          void clearPersistedVaultSession();
           cloudReadyRef.current = false;
           setWorkspace(createSeedWorkspace());
           setUndoStack([]);
@@ -1055,6 +1063,18 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // ignore if no pending redirect
     });
 
+    const resolveSessionForEnvelope = async (
+      env: EncryptedEnvelope,
+      expectedScope?: string
+    ) => {
+      const scope = expectedScope ?? env.scope;
+      const inRam = getActiveVaultSession();
+      if (inRam && inRam.scope === scope && inRam.salt === env.salt) {
+        return inRam;
+      }
+      return restorePersistedVaultSession(scope, env.salt);
+    };
+
     const unsubAuth = onAuthStateChanged(firebaseAuth, async (nextUser) => {
       cloudReadyRef.current = false;
       lastRemoteUpdatedAtRef.current = null;
@@ -1069,9 +1089,20 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (!nextUser) {
         const localEnc = await loadLocalEncryptedEnvelope();
-        if (localEnc && !getActiveVaultSession()) {
+        if (localEnc) {
           pendingVaultEnvelopeRef.current = localEnc;
-          setVaultStatus('LOCKED');
+          const restored = await resolveSessionForEnvelope(localEnc, localEnc.scope);
+          if (restored) {
+            const localWs = await loadLocalWorkspace();
+            if (localWs && localWs.classes.length > 0) {
+              const mergedLocal = mergeNewerLocalUiPrefs(localWs, loadUiMenuPrefs()).workspace;
+              workspaceRef.current = mergedLocal;
+              setWorkspace(mergedLocal);
+            }
+            setVaultStatus('UNLOCKED');
+          } else {
+            setVaultStatus('LOCKED');
+          }
         } else {
           setVaultStatus('UNLOCKED');
         }
@@ -1089,8 +1120,8 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const localEnc = await loadLocalEncryptedEnvelope();
         if (localEnc && localEnc.scope === nextUser.uid) {
           pendingVaultEnvelopeRef.current = localEnc;
-          const activeSession = getActiveVaultSession();
-          if (activeSession && activeSession.scope === nextUser.uid && activeSession.salt === localEnc.salt) {
+          const activeSession = await resolveSessionForEnvelope(localEnc, nextUser.uid);
+          if (activeSession) {
             const localWs = await loadLocalWorkspace();
             if (localWs && localWs.classes.length > 0) {
               const mergedLocal = mergeNewerLocalUiPrefs(localWs, loadUiMenuPrefs()).workspace;
@@ -1114,19 +1145,40 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (remoteState.kind === 'ENCRYPTED') {
           pendingVaultEnvelopeRef.current = remoteState.envelope;
           pendingLegacyWorkspaceRef.current = null;
-          const activeSession = getActiveVaultSession();
-          if (
-            activeSession &&
-            activeSession.scope === nextUser.uid &&
-            activeSession.salt === remoteState.envelope.salt
-          ) {
-            setVaultStatus('UNLOCKED');
-            await reconcileWithCloud(nextUser.uid);
-            attachCloudSubscription(nextUser.uid);
-          } else {
-            setWorkspace(createSeedWorkspace());
-            setVaultStatus('LOCKED');
+          const activeSession = await resolveSessionForEnvelope(
+            remoteState.envelope,
+            nextUser.uid
+          );
+          if (activeSession) {
+            try {
+              const decryptedRemote = await decryptWithSessionKey<Partial<GradebookWorkspace>>(
+                remoteState.envelope,
+                activeSession,
+                nextUser.uid
+              );
+              const hydratedRemote = hydrateWorkspace(decryptedRemote);
+              if (hydratedRemote) {
+                const localDecrypted = await loadLocalWorkspace();
+                const baseDisplay =
+                  localDecrypted && loadSyncMeta().hasPendingLocalChanges
+                    ? localDecrypted
+                    : hydratedRemote;
+                const uiMerged = mergeNewerLocalUiPrefs(baseDisplay, loadUiMenuPrefs()).workspace;
+                workspaceRef.current = uiMerged;
+                setWorkspace(uiMerged);
+                await saveLocalWorkspace(uiMerged);
+                setVaultStatus('UNLOCKED');
+                await reconcileWithCloud(nextUser.uid, hydratedRemote);
+                attachCloudSubscription(nextUser.uid);
+                return;
+              }
+            } catch {
+              clearActiveVaultSession();
+              await clearPersistedVaultSession();
+            }
           }
+          setWorkspace(createSeedWorkspace());
+          setVaultStatus('LOCKED');
         } else if (remoteState.kind === 'LEGACY_PLAINTEXT') {
           pendingLegacyWorkspaceRef.current = remoteState.workspace;
           pendingVaultEnvelopeRef.current = null;
@@ -1146,7 +1198,18 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const localEnc = await loadLocalEncryptedEnvelope();
         if (localEnc) {
           pendingVaultEnvelopeRef.current = localEnc;
-          setVaultStatus('LOCKED');
+          const restored = await resolveSessionForEnvelope(localEnc, nextUser.uid);
+          if (restored) {
+            const localWs = await loadLocalWorkspace();
+            if (localWs && localWs.classes.length > 0) {
+              const mergedLocal = mergeNewerLocalUiPrefs(localWs, loadUiMenuPrefs()).workspace;
+              workspaceRef.current = mergedLocal;
+              setWorkspace(mergedLocal);
+            }
+            setVaultStatus('UNLOCKED');
+          } else {
+            setVaultStatus('LOCKED');
+          }
         } else {
           setVaultStatus('UNLOCKED');
         }
@@ -1581,6 +1644,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cleanWs.updatedAt
       );
       setActiveVaultSession(session);
+      await persistVaultSession(session);
       pendingVaultEnvelopeRef.current = envelope;
       pendingLegacyWorkspaceRef.current = null;
 
@@ -1641,6 +1705,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       setActiveVaultSession(session);
+      await persistVaultSession(session);
       await purgeUnencryptedLocalArtifacts();
 
       const localDecrypted = await loadLocalWorkspace();
@@ -1680,6 +1745,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (localEnc) pendingVaultEnvelopeRef.current = localEnc;
 
     clearActiveVaultSession();
+    await clearPersistedVaultSession();
     cloudReadyRef.current = false;
     setUndoStack([]);
     setAspectUndoStack([]);
@@ -1710,6 +1776,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         cleanWs.updatedAt
       );
       setActiveVaultSession(nextSession);
+      await persistVaultSession(nextSession);
       pendingVaultEnvelopeRef.current = nextEnv;
       if (currentUser && isFirebaseConfigured && navigator.onLine) {
         await saveFirebaseEncryptedEnvelopeDirect(currentUser.uid, nextEnv);
@@ -1727,29 +1794,52 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [markCloudSynced]
   );
 
-  // Automatic inactivity lock (30 minutes) when vault is unlocked with a signed-in account
+  // Automatic inactivity lock (48 hours) with persisted non-extractable session touch
   useEffect(() => {
     if (vaultStatus !== 'UNLOCKED' || !user || !getActiveVaultSession()) return;
-    let timer = window.setTimeout(() => {
-      void lockVault();
-    }, VAULT_AUTO_LOCK_MS);
+    let lastActivityAt = Date.now();
+    let lastTouchAt = lastActivityAt;
 
-    const resetTimer = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
+    const checkInactivity = () => {
+      if (Date.now() - lastActivityAt >= VAULT_AUTO_LOCK_MS) {
         void lockVault();
-      }, VAULT_AUTO_LOCK_MS);
+      }
     };
 
+    const recordActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityAt >= VAULT_AUTO_LOCK_MS) {
+        void lockVault();
+        return;
+      }
+      lastActivityAt = now;
+      if (now - lastTouchAt >= VAULT_ACTIVITY_TOUCH_INTERVAL_MS) {
+        lastTouchAt = now;
+        void touchPersistedVaultSession(now);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkInactivity();
+      }
+    };
+
+    const intervalId = window.setInterval(checkInactivity, 5 * 60 * 1000);
     const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
     for (const ev of events) {
-      window.addEventListener(ev, resetTimer, { passive: true });
+      window.addEventListener(ev, recordActivity, { passive: true });
     }
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
-      window.clearTimeout(timer);
+      window.clearInterval(intervalId);
       for (const ev of events) {
-        window.removeEventListener(ev, resetTimer);
+        window.removeEventListener(ev, recordActivity);
       }
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [vaultStatus, user, lockVault]);
 
@@ -1764,6 +1854,7 @@ export const GradebookProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubDbRef.current = null;
     }
     clearActiveVaultSession();
+    await clearPersistedVaultSession();
     pendingVaultEnvelopeRef.current = null;
     pendingLegacyWorkspaceRef.current = null;
     cloudReadyRef.current = false;
